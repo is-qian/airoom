@@ -10,6 +10,48 @@ import type {
   UpsertAgentInput,
 } from '../types';
 
+const AVATAR_PRESETS: { emoji: string; defaultColor: string }[] = [
+  { emoji: '🤖', defaultColor: '#3b82f6' },
+  { emoji: '🧠', defaultColor: '#8b5cf6' },
+  { emoji: '🔌', defaultColor: '#10b981' },
+  { emoji: '📋', defaultColor: '#f59e0b' },
+  { emoji: '⚡', defaultColor: '#eab308' },
+  { emoji: '🛸', defaultColor: '#6366f1' },
+  { emoji: '🛠️', defaultColor: '#f97316' },
+  { emoji: '🦊', defaultColor: '#ef4444' },
+  { emoji: '🐙', defaultColor: '#ec4899' },
+  { emoji: '🦉', defaultColor: '#06b6d4' },
+  { emoji: '🦁', defaultColor: '#f59e0b' },
+  { emoji: '🐼', defaultColor: '#14b8a6' },
+  { emoji: '🐸', defaultColor: '#84cc16' },
+  { emoji: '🦋', defaultColor: '#38bdf8' },
+  { emoji: '🐝', defaultColor: '#eab308' },
+  { emoji: '🚀', defaultColor: '#3b82f6' },
+  { emoji: '🎯', defaultColor: '#f43f5e' },
+  { emoji: '🔬', defaultColor: '#06b6d4' },
+  { emoji: '🛡️', defaultColor: '#10b981' },
+  { emoji: '💎', defaultColor: '#a855f7' },
+  { emoji: '🔥', defaultColor: '#f97316' },
+  { emoji: '🌿', defaultColor: '#22c55e' },
+  { emoji: '🎨', defaultColor: '#ec4899' },
+  { emoji: '🧩', defaultColor: '#6366f1' },
+];
+
+const COLOR_PRESETS = [
+  '#3b82f6',
+  '#06b6d4',
+  '#10b981',
+  '#22c55e',
+  '#84cc16',
+  '#eab308',
+  '#f59e0b',
+  '#f97316',
+  '#ef4444',
+  '#ec4899',
+  '#8b5cf6',
+  '#6366f1',
+];
+
 export const AgentModal: React.FC<{
   initialAgent: Agent | null;
   providers: ProviderConfig[];
@@ -85,7 +127,7 @@ export const AgentModal: React.FC<{
       onClose={onClose}
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-xs">
-        <div className="grid grid-cols-4 gap-2">
+        <div className="grid grid-cols-4 gap-2 items-end">
           <div className="col-span-2">
             <label className="block text-slate-300 mb-1">名字（用于 @ 呼叫）</label>
             <input
@@ -97,21 +139,92 @@ export const AgentModal: React.FC<{
             />
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">头像 Emoji</label>
-            <input
-              value={avatar}
-              onChange={(e) => setAvatar(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none text-center"
-            />
+            <label className="block text-slate-300 mb-1">自定义头像</label>
+            <div className="flex items-center gap-1.5">
+              <span
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-base shrink-0"
+                style={{ backgroundColor: `${color}28`, border: `1.5px solid ${color}` }}
+              >
+                {avatar || '🤖'}
+              </span>
+              <input
+                value={avatar}
+                onChange={(e) => setAvatar(e.target.value)}
+                className="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-1.5 py-1.5 text-slate-100 outline-none text-center"
+              />
+            </div>
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">标识色</label>
+            <label className="block text-slate-300 mb-1">自定义颜色</label>
             <input
               type="color"
               value={color}
               onChange={(e) => setColor(e.target.value)}
               className="w-full h-8 bg-slate-950 border border-slate-700 rounded-lg p-0.5 cursor-pointer"
             />
+          </div>
+        </div>
+
+        {/* Preset Avatar Emoji Grid (24 options) + Multi-color Palette (12 colors) */}
+        <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] text-slate-300 font-medium">选择头像 Emoji（24 款）</span>
+            <span className="text-[10px] text-slate-400">点击即选中</span>
+          </div>
+          <div className="grid grid-cols-12 gap-1">
+            {AVATAR_PRESETS.map((item) => {
+              const selected = avatar === item.emoji;
+              return (
+                <button
+                  key={item.emoji}
+                  type="button"
+                  onClick={() => {
+                    setAvatar(item.emoji);
+                    if (!initialAgent) {
+                      setColor(item.defaultColor);
+                    }
+                  }}
+                  style={
+                    selected
+                      ? {
+                          backgroundColor: `${color}33`,
+                          borderColor: color,
+                        }
+                      : undefined
+                  }
+                  className={`h-7 rounded-lg text-sm flex items-center justify-center border transition-all cursor-pointer ${
+                    selected
+                      ? 'scale-110 shadow'
+                      : 'border-slate-800 bg-slate-900/80 hover:bg-slate-800 hover:border-slate-600'
+                  }`}
+                >
+                  {item.emoji}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-between pt-1">
+            <span className="text-[11px] text-slate-300 font-medium">标识色板</span>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {COLOR_PRESETS.map((c) => {
+                const selected = color.toLowerCase() === c.toLowerCase();
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setColor(c)}
+                    title={c}
+                    style={{ backgroundColor: c }}
+                    className={`w-4 h-4 rounded-full transition-transform cursor-pointer ${
+                      selected
+                        ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-950 scale-115'
+                        : 'opacity-80 hover:opacity-100 hover:scale-110'
+                    }`}
+                  />
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -656,8 +769,8 @@ const ModalShell: React.FC<{
   children: React.ReactNode;
 }> = ({ title, onClose, children }) => (
   <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-    <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden">
-      <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+    <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden">
+      <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
         <h2 className="text-sm font-semibold text-white">{title}</h2>
         <button
           type="button"
@@ -667,7 +780,7 @@ const ModalShell: React.FC<{
           <X className="w-4 h-4" />
         </button>
       </div>
-      <div className="p-4">{children}</div>
+      <div className="p-4 overflow-y-auto">{children}</div>
     </div>
   </div>
 );
