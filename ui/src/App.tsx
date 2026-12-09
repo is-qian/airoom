@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, isTauriEnv } from './api';
+import {
+  DEMO_DM_MESSAGES,
+  DEMO_GLOBAL_CONFIG,
+  DEMO_GROUP_MESSAGES,
+  DEMO_SEARCH_HITS,
+  DEMO_SERIAL_PORTS,
+  DEMO_SERIAL_STATUS,
+  DEMO_SNAPSHOT,
+  DEMO_WORKSPACES,
+  getDemoScene,
+} from './demoData';
 import { ChatArea } from './components/ChatArea';
 import { AgentModal, GroupModal, SettingsModal } from './components/Modals';
 import { RightPanel } from './components/RightPanel';
@@ -109,6 +120,43 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const demoScene = !isTauriEnv() ? getDemoScene() : null;
+    if (demoScene) {
+      setGlobalConfig(DEMO_GLOBAL_CONFIG);
+      setWorkspaces(DEMO_WORKSPACES);
+      setSnapshot(DEMO_SNAPSHOT);
+      setActiveWorkspaceId(DEMO_WORKSPACES[0].id);
+      setSerialPorts(DEMO_SERIAL_PORTS);
+      setSerialStatus(DEMO_SERIAL_STATUS);
+      setAgentStatuses({
+        'ag-alice': 'idle',
+        'ag-bob': 'waiting_approval',
+        'ag-codex': 'waiting_approval',
+        'ag-carol': 'idle',
+      });
+      setUnreadByWsAndRoom({
+        'ws-esp32': demoScene === 'dm' ? { 'rm-group-all': 3, 'rm-group-uart': 1 } : { 'rm-group-uart': 2 },
+        'ws-motor': { 'rm-motor-1': 4 },
+      });
+
+      if (demoScene === 'dm') {
+        setActiveRoomId('rm-dm-bob');
+        setMessages(DEMO_DM_MESSAGES);
+      } else {
+        setActiveRoomId('rm-group-all');
+        setMessages(DEMO_GROUP_MESSAGES);
+      }
+
+      if (demoScene === 'agent-modal') {
+        setEditingAgent(null);
+      } else if (demoScene === 'search') {
+        setSearchQuery('CRC');
+        setSearchAllWorkspaces(true);
+        setSearchHits(DEMO_SEARCH_HITS);
+      }
+      return;
+    }
+
     if (!isTauriEnv()) return;
 
     const init = async () => {
@@ -286,7 +334,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const q = searchQuery.trim();
     if (!q || !isTauriEnv()) {
-      setSearchHits([]);
+      if (!getDemoScene()) setSearchHits([]);
       return;
     }
     const timer = setTimeout(() => {
@@ -436,7 +484,7 @@ export const App: React.FC = () => {
     setGlobalConfig(cfg);
   };
 
-  if (!isTauriEnv()) {
+  if (!isTauriEnv() && !getDemoScene()) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-slate-950 text-slate-200 p-6">
         <div className="max-w-md text-center space-y-2">
