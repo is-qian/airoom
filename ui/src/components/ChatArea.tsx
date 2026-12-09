@@ -15,10 +15,12 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { getT, type Lang } from '../i18n';
 import type { Agent, ApprovalRequest, Message, Room, RoutingMode, ToolCallRecord } from '../types';
 import { MarkdownText } from './MarkdownText';
 
 interface ChatAreaProps {
+  lang: Lang;
   room: Room | null;
   agents: Agent[];
   messages: Message[];
@@ -38,6 +40,7 @@ interface ChatAreaProps {
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
+  lang,
   room,
   agents,
   messages,
@@ -51,6 +54,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onResolveApproval,
   onSelectDmAgent,
 }) => {
+  const t = getT(lang);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [mentionFilter, setMentionFilter] = useState<string | null>(null);
@@ -109,7 +113,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   if (!room) {
     return (
       <main className="flex-1 flex items-center justify-center bg-slate-900/50 text-slate-400 text-sm">
-        请选择或创建一个工作区聊天室
+        {t.selectOrCreateRoom}
       </main>
     );
   }
@@ -134,11 +138,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             )}
             <h1 className="text-sm font-semibold text-white truncate">{room.name}</h1>
             <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
-              {room.kind === 'group' ? `${roomMembers.length} 位 AI` : '1v1 私聊'}
+              {room.kind === 'group' ? t.aiCount(roomMembers.length) : t.dmTag}
             </span>
             {room.is_paused && (
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                已暂停自动对话
+                {t.pausedBadge}
               </span>
             )}
           </div>
@@ -150,12 +154,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <select
               value={room.routing_mode}
               onChange={(e) => onChangeRoutingMode(e.target.value as RoutingMode)}
-              title="群聊发言调度策略"
+              title={t.routingPolicyTitle}
               className="bg-slate-950 border border-slate-700/80 rounded-lg px-2 py-1 text-xs text-slate-200 outline-none"
             >
-              <option value="auto_respond">智能协作 (限 {room.max_auto_turns} 轮)</option>
-              <option value="mentions_only">仅 @点名 发言</option>
-              <option value="round_robin">轮流接龙发言</option>
+              <option value="auto_respond">{t.routingAuto(room.max_auto_turns)}</option>
+              <option value="mentions_only">{t.routingMentions}</option>
+              <option value="round_robin">{t.routingRoundRobin}</option>
             </select>
           )}
 
@@ -171,12 +175,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             {room.is_paused ? (
               <>
                 <Play className="w-3.5 h-3.5" />
-                <span>恢复 AI</span>
+                <span>{t.resumeAi}</span>
               </>
             ) : (
               <>
                 <Pause className="w-3.5 h-3.5" />
-                <span>暂停监督</span>
+                <span>{t.pauseSupervision}</span>
               </>
             )}
           </button>
@@ -185,11 +189,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <button
               type="button"
               onClick={() => onEditRoom(room)}
-              title="管理群成员与群设置"
+              title={t.manageMembersTitle}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-300 hover:text-white hover:border-slate-500 transition-colors cursor-pointer"
             >
               <Users className="w-3.5 h-3.5" />
-              <span>成员</span>
+              <span>{t.membersBtn}</span>
             </button>
           )}
 
@@ -197,7 +201,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <button
               type="button"
               onClick={() => onDeleteRoom(room.id)}
-              title="删除此群聊"
+              title={t.deleteGroupTitle}
               className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
@@ -211,9 +215,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         <div className="px-4 py-2 bg-rose-950/50 border-b border-rose-500/30 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-rose-200">
             <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>
-              当前有 <strong>{roomPendingApprovals.length}</strong> 项高危/硬件操作等待你的批准
-            </span>
+            <span>{t.pendingBanner(roomPendingApprovals.length)}</span>
           </div>
         </div>
       )}
@@ -222,7 +224,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
         {messages.length === 0 ? (
           <div className="text-center py-12 text-slate-500 text-sm">
-            还没有消息。输入指令开始对话，支持 <code className="text-blue-400">@名字</code> 指挥特定 AI。
+            {t.emptyMessagesPrefix}
+            <code className="text-blue-400">{t.emptyMessagesMention}</code>
+            {t.emptyMessagesSuffix}
           </div>
         ) : (
           messages.map((msg) => {
@@ -257,13 +261,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 {/* Avatar */}
                 {isUser ? (
                   <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
-                    你
+                    {t.you}
                   </div>
                 ) : (
                   <button
                     type="button"
                     onClick={() => agent && onSelectDmAgent(agent)}
-                    title={agent ? `点击与 ${agent.name} 私聊` : undefined}
+                    title={agent ? t.clickToDm(agent.name) : undefined}
                     className="w-9 h-9 rounded-xl flex items-center justify-center text-base shrink-0 cursor-pointer hover:scale-105 transition-transform"
                     style={{
                       backgroundColor: `${agent?.color ?? '#64748b'}28`,
@@ -306,16 +310,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     }`}
                   >
                     {msg.content ? (
-                      <MarkdownText content={msg.content} />
+                      <MarkdownText content={msg.content} uiLang={lang} />
                     ) : (
-                      <span className="text-xs text-slate-400 italic">正在思考/调用工具...</span>
+                      <span className="text-xs text-slate-400 italic">{t.thinkingPlaceholder}</span>
                     )}
 
                     {/* Tool Calls */}
                     {msg.tool_calls.length > 0 && (
                       <div className="mt-2.5 space-y-1.5 border-t border-slate-700/60 pt-2">
                         {msg.tool_calls.map((tc) => (
-                          <ToolCallBadge key={tc.id} record={tc} />
+                          <ToolCallBadge key={tc.id} record={tc} lang={lang} />
                         ))}
                       </div>
                     )}
@@ -324,6 +328,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     {msgApprovals.map((app) => (
                       <InteractionCard
                         key={app.id}
+                        lang={lang}
                         approval={app}
                         onResolve={onResolveApproval}
                       />
@@ -342,7 +347,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         {mentionFilter !== null && filteredMentions.length > 0 && (
           <div className="absolute bottom-full left-4 mb-2 w-60 rounded-xl bg-slate-950 border border-slate-700 shadow-2xl overflow-hidden z-20">
             <div className="px-2.5 py-1 text-[10px] text-slate-400 border-b border-slate-800">
-              选择要 @ 的 AI 成员
+              {t.mentionPickerTitle}
             </div>
             {filteredMentions.map((a) => (
               <button
@@ -373,8 +378,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             }}
             placeholder={
               room.kind === 'group'
-                ? '在群里发号施令（支持 @名字 点名，Enter 发送，Shift+Enter 换行）...'
-                : `给 ${room.name.replace(' (私聊)', '')} 发送单独指令...`
+                ? t.groupPlaceholder
+                : t.dmPlaceholder(room.name.replace(' (私聊)', '').replace(' (DM)', ''))
             }
             className="flex-1 bg-slate-950 text-sm text-white placeholder-slate-400 outline-none resize-none px-1.5 py-1"
           />
@@ -385,7 +390,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>发送</span>
+            <span>{t.send}</span>
           </button>
         </div>
       </div>
@@ -394,13 +399,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 };
 
 const InteractionCard: React.FC<{
+  lang: Lang;
   approval: ApprovalRequest;
   onResolve: (
     approvalId: string,
     approved: boolean,
     selectedOption?: string | null,
   ) => void;
-}> = ({ approval, onResolve }) => {
+}> = ({ lang, approval, onResolve }) => {
+  const t = getT(lang);
   const [customText, setCustomText] = useState('');
   const isChoice = approval.kind === 'choice';
   const options = approval.options ?? [];
@@ -447,7 +454,7 @@ const InteractionCard: React.FC<{
                 onResolve(approval.id, true, customText.trim());
               }
             }}
-            placeholder="或输入自定义路线/回答..."
+            placeholder={t.customChoicePlaceholder}
             className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 outline-none"
           />
           <button
@@ -456,7 +463,7 @@ const InteractionCard: React.FC<{
             onClick={() => onResolve(approval.id, true, customText.trim())}
             className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
           >
-            提交
+            {t.submit}
           </button>
         </div>
       </div>
@@ -467,7 +474,9 @@ const InteractionCard: React.FC<{
     <div className="mt-3 p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 space-y-2">
       <div className="flex items-center gap-2 text-xs font-semibold text-rose-200">
         <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-        <span>请求人工审批：{approval.description}</span>
+        <span>
+          {t.approvalTitle} {approval.description}
+        </span>
       </div>
       <pre className="text-[11px] font-mono bg-slate-950/80 p-2 rounded-lg text-slate-300 overflow-x-auto max-h-40">
         {JSON.stringify(approval.arguments, null, 2)}
@@ -496,7 +505,7 @@ const InteractionCard: React.FC<{
               className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
-              <span>批准执行</span>
+              <span>{t.approveBtn}</span>
             </button>
             <button
               type="button"
@@ -504,7 +513,7 @@ const InteractionCard: React.FC<{
               className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-800 hover:bg-rose-600/80 text-slate-200 text-xs font-medium cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
-              <span>拒绝</span>
+              <span>{t.rejectBtn}</span>
             </button>
           </>
         )}
@@ -513,7 +522,8 @@ const InteractionCard: React.FC<{
   );
 };
 
-const ToolCallBadge: React.FC<{ record: ToolCallRecord }> = ({ record }) => {
+const ToolCallBadge: React.FC<{ record: ToolCallRecord; lang: Lang }> = ({ record, lang }) => {
+  const t = getT(lang);
   const [open, setOpen] = useState(false);
 
   const statusColor =
@@ -543,7 +553,9 @@ const ToolCallBadge: React.FC<{ record: ToolCallRecord }> = ({ record }) => {
       </button>
       {open && (
         <div className="px-2.5 pb-2 pt-1 border-t border-slate-800 space-y-1 font-mono text-[11px]">
-          <div className="text-slate-400">参数: {JSON.stringify(record.arguments)}</div>
+          <div className="text-slate-400">
+            {t.toolArgsLabel} {JSON.stringify(record.arguments)}
+          </div>
           {record.result && (
             <pre className="p-2 rounded bg-slate-900 text-slate-200 overflow-x-auto max-h-40">
               {record.result}

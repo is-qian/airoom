@@ -8,10 +8,12 @@ import {
   Settings2,
   UserPlus,
 } from 'lucide-react';
+import { getT, type Lang } from '../i18n';
 import type { Agent, Room, SearchHit, WorkspaceInfo } from '../types';
 import { resolveWorkspaceColor } from './WorkspaceRail';
 
 interface SidebarProps {
+  lang: Lang;
   workspace: WorkspaceInfo | null;
   rooms: Room[];
   agents: Agent[];
@@ -33,6 +35,7 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  lang,
   workspace,
   rooms,
   agents,
@@ -52,6 +55,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenAddAgent,
   onEditAgent,
 }) => {
+  const t = getT(lang);
   const groupRooms = rooms.filter((r) => r.kind === 'group');
   const wsColor = resolveWorkspaceColor(workspace);
 
@@ -68,7 +72,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             style={{ backgroundColor: wsColor, boxShadow: `0 0 8px ${wsColor}` }}
           />
           <FolderOpen className="w-4 h-4 shrink-0" style={{ color: wsColor }} />
-          <span className="truncate">{workspace?.name ?? '未选择项目'}</span>
+          <span className="truncate">{workspace?.name ?? t.noWorkspace}</span>
         </div>
         {workspace && (
           <p className="text-[11px] text-slate-300 truncate mt-0.5" title={workspace.path}>
@@ -85,7 +89,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchQueryChange(e.target.value)}
-            placeholder="查询历史对话..."
+            placeholder={t.searchPlaceholder}
             className="w-full bg-slate-950/90 border border-slate-700 focus:border-blue-500 rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-white placeholder-slate-400 outline-none"
           />
         </div>
@@ -98,9 +102,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onChange={(e) => onToggleSearchScope(e.target.checked)}
                 className="rounded border-slate-700 bg-slate-900 text-blue-500"
               />
-              <span>跨所有项目查询</span>
+              <span>{t.searchAllProjects}</span>
             </label>
-            <span>{isSearching ? '搜索中...' : `${searchHits.length} 条`}</span>
+            <span>{isSearching ? t.searching : t.hitsCount(searchHits.length)}</span>
           </div>
         )}
       </div>
@@ -109,7 +113,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {searchQuery.trim().length > 0 ? (
         <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
           {searchHits.length === 0 && !isSearching ? (
-            <div className="text-xs text-slate-500 text-center py-6">未找到匹配的聊天记录</div>
+            <div className="text-xs text-slate-500 text-center py-6">{t.noSearchResults}</div>
           ) : (
             searchHits.map((hit) => (
               <button
@@ -137,12 +141,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div>
             <div className="flex items-center justify-between px-2 mb-1.5">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                群聊频道 ({groupRooms.length})
+                {t.groupChannels(groupRooms.length)}
               </span>
               <button
                 type="button"
                 onClick={onOpenCreateGroup}
-                title="创建新群组"
+                title={t.createGroup}
                 className="text-slate-400 hover:text-white p-0.5 rounded hover:bg-slate-800 cursor-pointer"
               >
                 <MessageSquarePlus className="w-3.5 h-3.5" />
@@ -176,7 +180,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       )}
                       {pendingCnt > 0 && !active && (
                         <span
-                          title={`${pendingCnt} 项待审批`}
+                          title={t.pendingApprovalsTitle(pendingCnt)}
                           className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"
                         />
                       )}
@@ -196,12 +200,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div>
             <div className="flex items-center justify-between px-2 mb-1.5">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                AI 员工 / 私聊 ({agents.length})
+                {t.aiAgentsDm(agents.length)}
               </span>
               <button
                 type="button"
                 onClick={onOpenAddAgent}
-                title="添加 AI 成员"
+                title={t.addAgent}
                 className="text-slate-400 hover:text-white p-0.5 rounded hover:bg-slate-800 cursor-pointer"
               >
                 <UserPlus className="w-3.5 h-3.5" />
@@ -250,9 +254,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                         <div className="text-[10px] text-slate-300 truncate">
                           {status === 'thinking'
-                            ? '思考/执行中...'
+                            ? t.statusThinking
                             : status === 'waiting_approval'
-                              ? '等待你的审批'
+                              ? t.statusWaitingApproval
                               : agent.role}
                         </div>
                       </div>
@@ -260,7 +264,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <span className="flex items-center gap-1 shrink-0 mr-1">
                           {pendingCnt > 0 && (
                             <span
-                              title={`${pendingCnt} 项待审批`}
+                              title={t.pendingApprovalsTitle(pendingCnt)}
                               className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"
                             />
                           )}
@@ -275,7 +279,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => onEditAgent(agent)}
-                      title="配置该 AI 成员"
+                      title={t.configureAgent}
                       className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-white p-1 rounded hover:bg-slate-700/60 transition-opacity cursor-pointer"
                     >
                       <Settings2 className="w-3.5 h-3.5" />

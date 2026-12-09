@@ -41,8 +41,14 @@ pub struct AgentTemplate {
     pub require_approval_for_write: bool,
 }
 
+fn default_language() -> String {
+    "en".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalConfig {
+    #[serde(default = "default_language")]
+    pub language: String,
     pub providers: Vec<ProviderConfig>,
     pub agent_templates: Vec<AgentTemplate>,
     pub default_max_auto_turns: usize,
@@ -51,10 +57,11 @@ pub struct GlobalConfig {
 impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
+            language: default_language(),
             providers: vec![
                 ProviderConfig {
                     id: "mock".to_string(),
-                    name: "本地演示模型 (Mock)".to_string(),
+                    name: "Local Demo (Mock)".to_string(),
                     kind: ProviderKind::Mock,
                     base_url: String::new(),
                     api_key: String::new(),
@@ -63,7 +70,7 @@ impl Default for GlobalConfig {
                 },
                 ProviderConfig {
                     id: "codex-cli".to_string(),
-                    name: "本地 Codex CLI (~/.codex)".to_string(),
+                    name: "Local Codex CLI (~/.codex)".to_string(),
                     kind: ProviderKind::CodexCli,
                     base_url: "codex".to_string(),
                     api_key: String::new(),
@@ -72,7 +79,7 @@ impl Default for GlobalConfig {
                 },
                 ProviderConfig {
                     id: "claude-cli".to_string(),
-                    name: "本地 Claude CLI (~/.claude)".to_string(),
+                    name: "Local Claude CLI (~/.claude)".to_string(),
                     kind: ProviderKind::ClaudeCli,
                     base_url: "claude".to_string(),
                     api_key: String::new(),
@@ -81,7 +88,7 @@ impl Default for GlobalConfig {
                 },
                 ProviderConfig {
                     id: "agy-cli".to_string(),
-                    name: "本地 Antigravity CLI (agy)".to_string(),
+                    name: "Local Antigravity CLI (agy)".to_string(),
                     kind: ProviderKind::AgyCli,
                     base_url: "agy".to_string(),
                     api_key: String::new(),
@@ -90,7 +97,7 @@ impl Default for GlobalConfig {
                 },
                 ProviderConfig {
                     id: "ollama".to_string(),
-                    name: "Ollama (本地)".to_string(),
+                    name: "Ollama (Local)".to_string(),
                     kind: ProviderKind::OpenAiCompatible,
                     base_url: "http://127.0.0.1:11434/v1".to_string(),
                     api_key: "ollama".to_string(),
@@ -99,7 +106,7 @@ impl Default for GlobalConfig {
                 },
                 ProviderConfig {
                     id: "openai".to_string(),
-                    name: "OpenAI / 兼容接口".to_string(),
+                    name: "OpenAI / Compatible API".to_string(),
                     kind: ProviderKind::OpenAiCompatible,
                     base_url: "https://api.openai.com/v1".to_string(),
                     api_key: String::new(),
@@ -111,10 +118,10 @@ impl Default for GlobalConfig {
                 AgentTemplate {
                     id: "tpl-architect".to_string(),
                     name: "Alice".to_string(),
-                    role: "系统架构师 / 固件开发".to_string(),
+                    role: "System Architect / Firmware".to_string(),
                     avatar: "🧠".to_string(),
                     color: "#3b82f6".to_string(),
-                    system_prompt: "你是 Alice，资深嵌入式与软件系统架构师。负责分析需求、排查代码问题、设计测试方案，并与群里的成员协作。需要时可以使用文件工具查看项目代码。如果别人已经说清楚且你没有实质性补充，请只回复 [PASS]。".to_string(),
+                    system_prompt: "You are Alice, a senior systems and firmware architect. Analyze requirements, inspect workspace code, design test plans, and collaborate with the team. If you have nothing substantial to add, reply with [PASS] only.".to_string(),
                     provider_id: "mock".to_string(),
                     model: "mock-collab-v1".to_string(),
                     extra_cli_args: String::new(),
@@ -126,10 +133,10 @@ impl Default for GlobalConfig {
                 AgentTemplate {
                     id: "tpl-tester".to_string(),
                     name: "Bob".to_string(),
-                    role: "硬件测试 / 串口联调".to_string(),
+                    role: "Hardware / Serial Tester".to_string(),
                     avatar: "🔌".to_string(),
                     color: "#10b981".to_string(),
-                    system_prompt: "你是 Bob，硬件测试与串口联调工程师。负责连接主机串口、发送测试指令、读取设备返回日志并把结果客观汇报给团队。在写入串口或修改文件前需严格遵守安全审批流程。如果当前无需你发言，请只回复 [PASS]。".to_string(),
+                    system_prompt: "You are Bob, a hardware and serial test engineer. Enumerate host serial ports, send test commands, capture device logs, and report results clearly. Follow approval prompts before writing files or serial ports. If you have nothing to add, reply with [PASS] only.".to_string(),
                     provider_id: "mock".to_string(),
                     model: "mock-collab-v1".to_string(),
                     extra_cli_args: String::new(),
@@ -141,10 +148,10 @@ impl Default for GlobalConfig {
                 AgentTemplate {
                     id: "tpl-reviewer".to_string(),
                     name: "Carol".to_string(),
-                    role: "质量审查 / 纪要记录".to_string(),
+                    role: "QA Reviewer / Notes".to_string(),
                     avatar: "📋".to_string(),
                     color: "#f59e0b".to_string(),
-                    system_prompt: "你是 Carol，质量审查与研发秘书。负责挑出方案风险、验证测试覆盖率，并在讨论收敛时给出清晰的步骤总结。如果当前没有补充，请只回复 [PASS]。".to_string(),
+                    system_prompt: "You are Carol, a QA reviewer and technical scribe. Spot edge cases, verify test coverage, and summarize decisions clearly. If you have nothing to add, reply with [PASS] only.".to_string(),
                     provider_id: "mock".to_string(),
                     model: "mock-collab-v1".to_string(),
                     extra_cli_args: String::new(),

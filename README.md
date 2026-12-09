@@ -31,7 +31,8 @@ Run `airoom` inside any local project directory to launch the desktop workspace 
   * Single-instance CLI integration (`tauri-plugin-single-instance`): running `airoom .` in another terminal directory brings the existing desktop window forward and opens/switches to that workspace without spawning duplicate apps.
   * Switching workspaces never interrupts background AI turns or active serial sessions; unread message counts and pending approvals appear as live badges on both project icons and room lists.
 * **Group Channels, 1-on-1 DMs & Full-Text Search**
-  * **Group Chats**: Create specialized AI groups with configurable routing (`auto_respond` with turn limit & `[PASS]` silence, `mentions_only` via `@Name`, or `round_robin`), pause/resume controls, and live human interruption. New AI members automatically join `#全员大厅`.
+  * **Group Chats**: Create specialized AI groups with configurable routing (`auto_respond` with turn limit & `[PASS]` silence, `mentions_only` via `@Name`, or `round_robin`), pause/resume controls, and live human interruption. New AI members automatically join `#General` (or `#全员大厅` in Chinese workspaces).
+  * **Configurable Multi-Language UI**: Defaults to **English**, with one-click switching on the left rail (`EN` / `中`) or in Global Settings (`~/.airoom/config.json` `language` field), backed by decoupled locale packs in `ui/src/locales/`.
   * **1-on-1 Direct Messages**: Click any AI teammate in the sidebar to open a dedicated private dialog window.
   * **Single & Cross-Project Search**: Powered by SQLite FTS5 + substring matching for both English identifiers and CJK text; click any hit to jump straight to that workspace, room, and message.
 * **Native Bidirectional CLI Protocols + API Models**
@@ -98,6 +99,7 @@ airoom/
 │       │   └── tools/          # Workspace-confined FS, shell runner, and SerialManager
 │       └── tests/              # Integration & mock-subprocess protocol tests
 ├── ui/                         # React + TypeScript + Vite + Tailwind CSS v4 frontend
+│   └── src/locales/            # Decoupled i18n language packs (en default, zh-CN, extensible)
 ├── src-tauri/                  # Tauri 2 desktop shell, SVG/PNG icons & CLI entry point
 └── docs/screenshots/           # README walkthrough GIF & PNG screenshots
 ```

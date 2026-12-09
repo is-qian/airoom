@@ -27,6 +27,7 @@ export interface AgentTemplate {
 }
 
 export interface GlobalConfig {
+  language?: string;
   providers: ProviderConfig[];
   agent_templates: AgentTemplate[];
   default_max_auto_turns: number;

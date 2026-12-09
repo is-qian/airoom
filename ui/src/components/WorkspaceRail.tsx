@@ -1,5 +1,6 @@
 import React from 'react';
-import { FolderPlus, Palette, Settings, Trash2 } from 'lucide-react';
+import { FolderPlus, Languages, Palette, Settings, Trash2 } from 'lucide-react';
+import { getLocale, getT, type Lang } from '../i18n';
 import type { WorkspaceInfo } from '../types';
 
 export const WORKSPACE_PALETTE = [
@@ -19,6 +20,7 @@ export function resolveWorkspaceColor(ws: WorkspaceInfo | null, fallbackIndex = 
 }
 
 interface WorkspaceRailProps {
+  lang: Lang;
   workspaces: WorkspaceInfo[];
   activeWorkspaceId: string | null;
   unreadByWorkspace: Record<string, number>;
@@ -26,10 +28,12 @@ interface WorkspaceRailProps {
   onAddWorkspace: () => void;
   onRemoveWorkspace: (workspaceId: string) => void;
   onCycleWorkspaceColor: (workspaceId: string, nextColor: string) => void;
+  onToggleLanguage: () => void;
   onOpenSettings: () => void;
 }
 
 export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
+  lang,
   workspaces,
   activeWorkspaceId,
   unreadByWorkspace,
@@ -37,13 +41,15 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
   onAddWorkspace,
   onRemoveWorkspace,
   onCycleWorkspaceColor,
+  onToggleLanguage,
   onOpenSettings,
 }) => {
+  const t = getT(lang);
   return (
     <aside className="w-16 shrink-0 bg-slate-950 border-r border-slate-800/80 flex flex-col items-center py-3 gap-2.5 select-none">
       <div
         className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-400 via-blue-600 to-indigo-600 flex items-center justify-center text-white font-bold text-sm shadow-lg shadow-blue-500/20 mb-1"
-        title="airoom 本地多 AI 聊天室"
+        title={t.appTitle}
       >
         AI
       </div>
@@ -108,7 +114,7 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
                   e.stopPropagation();
                   onCycleWorkspaceColor(ws.id, nextColor);
                 }}
-                title="切换项目颜色"
+                title={t.cycleColor}
                 className="hidden group-hover:flex absolute -bottom-1 -left-0.5 w-4 h-4 rounded-full bg-slate-900 border border-slate-700 text-slate-300 hover:text-white items-center justify-center cursor-pointer"
               >
                 <Palette className="w-2.5 h-2.5" />
@@ -121,7 +127,7 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
                     e.stopPropagation();
                     onRemoveWorkspace(ws.id);
                   }}
-                  title="从列表移除此工作区（不删除本地文件）"
+                  title={t.removeWorkspace}
                   className="hidden group-hover:flex absolute -bottom-1 -right-0.5 w-4 h-4 rounded-full bg-slate-900 border border-slate-700 text-slate-400 hover:text-rose-400 items-center justify-center cursor-pointer"
                 >
                   <Trash2 className="w-2.5 h-2.5" />
@@ -134,7 +140,7 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
         <button
           type="button"
           onClick={onAddWorkspace}
-          title="打开新的本地项目目录"
+          title={t.addWorkspace}
           className="w-11 h-11 rounded-2xl border border-dashed border-slate-700 hover:border-blue-500 text-slate-400 hover:text-blue-400 flex items-center justify-center transition-colors cursor-pointer mt-1"
         >
           <FolderPlus className="w-5 h-5" />
@@ -143,8 +149,18 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
 
       <button
         type="button"
+        onClick={onToggleLanguage}
+        title={t.toggleLangTooltip}
+        className="w-10 h-8 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center gap-1 border border-slate-800 text-[11px] font-semibold transition-colors cursor-pointer"
+      >
+        <Languages className="w-3.5 h-3.5" />
+        <span>{getLocale(lang).shortLabel}</span>
+      </button>
+
+      <button
+        type="button"
         onClick={onOpenSettings}
-        title="全局模型与 API 设置"
+        title={t.openSettings}
         className="w-10 h-10 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-100 flex items-center justify-center border border-slate-800 transition-colors cursor-pointer"
       >
         <Settings className="w-5 h-5" />

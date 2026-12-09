@@ -108,6 +108,7 @@ impl AppRuntime {
             &db_path,
             &global_cfg.agent_templates,
             global_cfg.default_max_auto_turns,
+            &global_cfg.language,
         )?;
         let orchestrator = Arc::new(RoomOrchestrator::new(
             info.id.clone(),

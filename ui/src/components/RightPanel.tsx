@@ -9,9 +9,11 @@ import {
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
+import { getT, type Lang } from '../i18n';
 import type { Agent, Room, SerialPortInfo, SerialSessionStatus } from '../types';
 
 interface RightPanelProps {
+  lang: Lang;
   workspaceId: string | null;
   defaultPort: string | null;
   defaultBaudRate: number;
@@ -27,6 +29,7 @@ interface RightPanelProps {
 }
 
 export const RightPanel: React.FC<RightPanelProps> = ({
+  lang,
   workspaceId,
   defaultPort,
   defaultBaudRate,
@@ -40,6 +43,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onWriteSerial,
   onSetControlLines,
 }) => {
+  const t = getT(lang);
   const [selectedPort, setSelectedPort] = useState(defaultPort ?? '');
   const [baudRate, setBaudRate] = useState(defaultBaudRate || 115200);
   const [txInput, setTxInput] = useState('');
@@ -100,12 +104,12 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
             <Cable className="w-4 h-4 text-emerald-400" />
-            <span>主机串口工作台</span>
+            <span>{t.serialWorkbench}</span>
           </div>
           <button
             type="button"
             onClick={onRefreshPorts}
-            title="重新扫描主机串口"
+            title={t.rescanPorts}
             className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -119,7 +123,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             disabled={serialStatus?.connected}
             className="col-span-2 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-200 outline-none truncate"
           >
-            <option value="">选择串口设备...</option>
+            <option value="">{t.selectPort}</option>
             {serialPorts.map((p) => (
               <option key={p.port_name} value={p.port_name}>
                 {p.port_name} {p.description ? `(${p.description})` : ''}
@@ -154,12 +158,12 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             {serialStatus?.connected ? (
               <>
                 <PlugZap className="w-3.5 h-3.5" />
-                <span>断开 ({serialStatus.port_name})</span>
+                <span>{t.disconnectPort(serialStatus.port_name)}</span>
               </>
             ) : (
               <>
                 <Plug className="w-3.5 h-3.5" />
-                <span>连接串口</span>
+                <span>{t.connectPort}</span>
               </>
             )}
           </button>
@@ -169,7 +173,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               <button
                 type="button"
                 onClick={() => void onSetControlLines(false, true)}
-                title="拉低 DTR / 拉高 RTS (常用复位触发)"
+                title={t.rstTitle}
                 className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 cursor-pointer"
               >
                 RST
@@ -190,15 +194,15 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         <div className="px-3 py-1.5 bg-slate-900/60 border-b border-slate-800/60 flex items-center justify-between text-[11px] text-slate-300">
           <span className="flex items-center gap-1">
             <Terminal className="w-3 h-3" />
-            <span>串口实时监视器</span>
+            <span>{t.serialMonitor}</span>
           </span>
-          <span>{serialStatus?.connected ? '已就绪 (AI可共用)' : '未连接'}</span>
+          <span>{serialStatus?.connected ? t.serialReady : t.serialDisconnected}</span>
         </div>
 
         <div className="flex-1 overflow-y-auto p-2.5 bg-slate-950 font-mono text-[11px] space-y-1">
           {!serialStatus || serialStatus.recent_logs.length === 0 ? (
             <div className="text-slate-400 text-center py-8">
-              连接设备后，RX/TX 数据及 AI 串口操作日志会实时显示在此
+              {t.serialEmptyHint}
             </div>
           ) : (
             serialStatus.recent_logs.map((entry, idx) => (
@@ -250,7 +254,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               if (e.key === 'Enter') void handleSend();
             }}
             disabled={!serialStatus?.connected}
-            placeholder={hexMode ? 'AA BB 01...' : '手动发送指令...'}
+            placeholder={hexMode ? 'AA BB 01...' : t.serialSendPlaceholder}
             className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs text-slate-200 placeholder-slate-600 outline-none"
           />
           <button
@@ -268,7 +272,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       <div className="p-3 max-h-56 overflow-y-auto space-y-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
           <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
-          <span>当前成员工具权限</span>
+          <span>{t.memberPermissionsTitle}</span>
         </div>
         {roomMembers.map((a) => (
           <div
@@ -286,19 +290,19 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             </div>
             <div className="flex flex-wrap gap-1 text-[10px]">
               {a.can_use_fs && (
-                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">文件</span>
+                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">{t.permFs}</span>
               )}
               {a.can_use_shell && (
-                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">终端</span>
+                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">{t.permShell}</span>
               )}
               {a.can_use_serial && (
                 <span className="px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">
-                  串口硬件
+                  {t.permSerial}
                 </span>
               )}
               {a.require_approval_for_write && (
                 <span className="px-1.5 py-0.5 rounded bg-rose-900/40 text-rose-300">
-                  写入需审批
+                  {t.permApproval}
                 </span>
               )}
             </div>

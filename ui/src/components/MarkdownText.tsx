@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 
+import { getT, type Lang } from '../i18n';
+
 interface MarkdownTextProps {
   content: string;
+  uiLang?: Lang;
 }
 
-export const MarkdownText: React.FC<MarkdownTextProps> = ({ content }) => {
+export const MarkdownText: React.FC<MarkdownTextProps> = ({ content, uiLang = 'en' }) => {
   // Split fenced code blocks ```lang ... ```
   const parts = content.split(/(```[\s\S]*?```)/g);
 
@@ -17,7 +20,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({ content }) => {
           const firstNewline = inner.indexOf('\n');
           const lang = firstNewline >= 0 ? inner.slice(0, firstNewline).trim() : 'text';
           const code = firstNewline >= 0 ? inner.slice(firstNewline + 1) : inner;
-          return <CodeBlock key={idx} lang={lang || 'text'} code={code} />;
+          return <CodeBlock key={idx} lang={lang || 'text'} code={code} uiLang={uiLang} />;
         }
 
         if (!part.trim()) return null;
@@ -32,7 +35,12 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({ content }) => {
   );
 };
 
-const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+const CodeBlock: React.FC<{ lang: string; code: string; uiLang: Lang }> = ({
+  lang,
+  code,
+  uiLang,
+}) => {
+  const t = getT(uiLang);
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -51,7 +59,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
           className="inline-flex items-center gap-1 hover:text-slate-200 transition-colors cursor-pointer"
         >
           {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? '已复制' : '复制'}</span>
+          <span>{copied ? t.copied : t.copy}</span>
         </button>
       </div>
       <pre className="p-3 overflow-x-auto text-xs font-mono text-slate-200 leading-relaxed">

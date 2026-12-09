@@ -92,11 +92,13 @@ export const api = {
   setSerialControlLines: (workspaceId: string, dtr: boolean | null, rts: boolean | null) =>
     invoke<void>('set_serial_control_lines', { workspaceId, dtr, rts }),
 
-  pickDirectory: async (): Promise<string | null> => {
+  pickDirectory: async (
+    title = 'Select local project directory as workspace',
+  ): Promise<string | null> => {
     const selected = await openDialog({
       directory: true,
       multiple: false,
-      title: '选择本地项目目录作为聊天室工作区',
+      title,
     });
     return typeof selected === 'string' ? selected : null;
   },

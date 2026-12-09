@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
+import { getT, normalizeLang, SUPPORTED_LOCALES, type Lang } from '../i18n';
 import type {
   Agent,
   CreateRoomInput,
@@ -53,15 +54,17 @@ const COLOR_PRESETS = [
 ];
 
 export const AgentModal: React.FC<{
+  lang: Lang;
   initialAgent: Agent | null;
   providers: ProviderConfig[];
   onClose: () => void;
   onSave: (input: UpsertAgentInput) => Promise<void>;
   onDelete?: (agentId: string) => Promise<void>;
-}> = ({ initialAgent, providers, onClose, onSave, onDelete }) => {
+}> = ({ lang, initialAgent, providers, onClose, onSave, onDelete }) => {
+  const t = getT(lang);
   const defaultProvider = providers[0]?.id ?? 'mock';
   const [name, setName] = useState(initialAgent?.name ?? '');
-  const [role, setRole] = useState(initialAgent?.role ?? '研发助手');
+  const [role, setRole] = useState(initialAgent?.role ?? t.defaultAgentRole);
   const [avatar, setAvatar] = useState(initialAgent?.avatar ?? '🤖');
   const [color, setColor] = useState(initialAgent?.color ?? '#3b82f6');
   const [providerId, setProviderId] = useState(initialAgent?.provider_id ?? defaultProvider);
@@ -76,7 +79,7 @@ export const AgentModal: React.FC<{
       '',
   );
   const [systemPrompt, setSystemPrompt] = useState(
-    initialAgent?.system_prompt ?? '你是一名专业工程师，负责协同解决项目问题。无需发言时请只回复 [PASS]。',
+    initialAgent?.system_prompt ?? t.defaultAgentPrompt,
   );
   const [canFs, setCanFs] = useState(initialAgent?.can_use_fs ?? true);
   const [canShell, setCanShell] = useState(initialAgent?.can_use_shell ?? false);
@@ -123,23 +126,23 @@ export const AgentModal: React.FC<{
 
   return (
     <ModalShell
-      title={initialAgent ? `编辑 AI 员工：${initialAgent.name}` : '添加新的 AI 员工'}
+      title={initialAgent ? t.editAgentTitle(initialAgent.name) : t.addAgentTitle}
       onClose={onClose}
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-xs">
         <div className="grid grid-cols-4 gap-2 items-end">
           <div className="col-span-2">
-            <label className="block text-slate-300 mb-1">名字（用于 @ 呼叫）</label>
+            <label className="block text-slate-300 mb-1">{t.nameLabel}</label>
             <input
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="例如: FirmwareBot"
+              placeholder={t.namePlaceholder}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
             />
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">自定义头像</label>
+            <label className="block text-slate-300 mb-1">{t.avatarCustomLabel}</label>
             <div className="flex items-center gap-1.5">
               <span
                 className="w-8 h-8 rounded-lg flex items-center justify-center text-base shrink-0"
@@ -155,7 +158,7 @@ export const AgentModal: React.FC<{
             </div>
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">自定义颜色</label>
+            <label className="block text-slate-300 mb-1">{t.colorCustomLabel}</label>
             <input
               type="color"
               value={color}
@@ -168,8 +171,8 @@ export const AgentModal: React.FC<{
         {/* Preset Avatar Emoji Grid (24 options) + Multi-color Palette (12 colors) */}
         <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] text-slate-300 font-medium">选择头像 Emoji（24 款）</span>
-            <span className="text-[10px] text-slate-400">点击即选中</span>
+            <span className="text-[11px] text-slate-300 font-medium">{t.avatarPickerTitle}</span>
+            <span className="text-[10px] text-slate-400">{t.avatarPickerHint}</span>
           </div>
           <div className="grid grid-cols-12 gap-1">
             {AVATAR_PRESETS.map((item) => {
@@ -205,7 +208,7 @@ export const AgentModal: React.FC<{
           </div>
 
           <div className="flex items-center justify-between pt-1">
-            <span className="text-[11px] text-slate-300 font-medium">标识色板</span>
+            <span className="text-[11px] text-slate-300 font-medium">{t.colorPickerTitle}</span>
             <div className="flex items-center gap-1.5 flex-wrap">
               {COLOR_PRESETS.map((c) => {
                 const selected = color.toLowerCase() === c.toLowerCase();
@@ -229,18 +232,18 @@ export const AgentModal: React.FC<{
         </div>
 
         <div>
-          <label className="block text-slate-300 mb-1">岗位角色</label>
+          <label className="block text-slate-300 mb-1">{t.roleLabel}</label>
           <input
             value={role}
             onChange={(e) => setRole(e.target.value)}
-            placeholder="例如: 嵌入式驱动 / 自动化测试"
+            placeholder={t.rolePlaceholder}
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
           />
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-slate-300 mb-1">模型提供方</label>
+            <label className="block text-slate-300 mb-1">{t.modelProviderLabel}</label>
             <select
               value={providerId}
               onChange={(e) => {
@@ -262,16 +265,16 @@ export const AgentModal: React.FC<{
             </select>
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">Model 名称</label>
+            <label className="block text-slate-300 mb-1">{t.modelNameLabel}</label>
             <input
               value={model}
               onChange={(e) => setModel(e.target.value)}
               placeholder={
                 isAgyCli
-                  ? '留空用默认，或填指定模型名'
+                  ? t.modelPlaceholderDefault
                   : isClaudeCli
-                    ? '例如: glm-5.4'
-                    : '例如: kimi-k3.1-pro'
+                    ? t.modelPlaceholderClaude
+                    : t.modelPlaceholderOther
               }
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
             />
@@ -282,13 +285,14 @@ export const AgentModal: React.FC<{
           <div className="p-2.5 rounded-lg bg-blue-950/30 border border-blue-500/30 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label className="block text-blue-200 font-medium">
-                {cliName} 双向协议参数（继承本地{' '}
-                {isAgyCli
-                  ? '~/.gemini/antigravity-cli/'
-                  : isClaudeCli
-                    ? '~/.claude/'
-                    : '~/.codex/'}{' '}
-                配置）
+                {t.cliParamsTitle(
+                  cliName,
+                  isAgyCli
+                    ? '~/.gemini/antigravity-cli/'
+                    : isClaudeCli
+                      ? '~/.claude/'
+                      : '~/.codex/',
+                )}
               </label>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -305,7 +309,7 @@ export const AgentModal: React.FC<{
                 }
                 className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] text-amber-300 cursor-pointer"
               >
-                全权限自动执行
+                {t.presetFullAccess}
               </button>
               <button
                 type="button"
@@ -320,7 +324,7 @@ export const AgentModal: React.FC<{
                 }
                 className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] text-emerald-300 cursor-pointer"
               >
-                沙箱 + 聊天框弹窗审批
+                {t.presetWorkspaceWrite}
               </button>
               <button
                 type="button"
@@ -335,7 +339,7 @@ export const AgentModal: React.FC<{
                 }
                 className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] text-blue-300 cursor-pointer"
               >
-                只读安全模式
+                {t.presetReadOnly}
               </button>
             </div>
             <input
@@ -343,18 +347,18 @@ export const AgentModal: React.FC<{
               onChange={(e) => setExtraCliArgs(e.target.value)}
               placeholder={
                 isAgyCli
-                  ? '留空或 --sandbox / --dangerously-skip-permissions'
+                  ? t.cliArgsPlaceholderAgy
                   : isClaudeCli
-                    ? '--permission-mode default 或 --dangerously-skip-permissions'
-                    : '--sandbox workspace-write 或 --dangerously-bypass-approvals-and-sandbox'
+                    ? t.cliArgsPlaceholderClaude
+                    : t.cliArgsPlaceholderCodex
               }
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100 outline-none"
             />
             <p className="text-[11px] text-slate-300">
-              双向协议：
+              {t.protocolLabel}
               <code className="text-blue-300">
                 {isAgyCli
-                  ? 'agy acp --stdio --add-dir <项目目录>'
+                  ? t.agyDirFlag
                   : isClaudeCli
                     ? 'claude --print --input-format stream-json --output-format stream-json'
                     : 'codex app-server'}{' '}
@@ -366,7 +370,7 @@ export const AgentModal: React.FC<{
         )}
 
         <div>
-          <label className="block text-slate-300 mb-1">系统人设（System Prompt）</label>
+          <label className="block text-slate-300 mb-1">{t.systemPromptLabel}</label>
           <textarea
             rows={4}
             value={systemPrompt}
@@ -377,15 +381,15 @@ export const AgentModal: React.FC<{
 
         <div className={`p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2 ${isLocalCli ? 'opacity-60' : ''}`}>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-slate-300 font-medium">主机与硬件权限（内置 API 工具）</span>
+            <span className="text-slate-300 font-medium">{t.permissionsLabel}</span>
             {isLocalCli && (
-              <span className="text-[10px] text-amber-300">仅对 API / Mock 生效，CLI 由上方参数控制</span>
+              <span className="text-[10px] text-amber-300">{t.permissionsCliNote}</span>
             )}
           </div>
           <div className="grid grid-cols-2 gap-2">
             <label className="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" checked={canFs} onChange={(e) => setCanFs(e.target.checked)} />
-              <span>读写当前项目目录</span>
+              <span>{t.permReadWriteFs}</span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
@@ -393,7 +397,7 @@ export const AgentModal: React.FC<{
                 checked={canShell}
                 onChange={(e) => setCanShell(e.target.checked)}
               />
-              <span>执行终端命令</span>
+              <span>{t.permExecShell}</span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
@@ -401,7 +405,7 @@ export const AgentModal: React.FC<{
                 checked={canSerial}
                 onChange={(e) => setCanSerial(e.target.checked)}
               />
-              <span>操作主机串口设备</span>
+              <span>{t.permOperateSerial}</span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer text-rose-300">
               <input
@@ -409,7 +413,7 @@ export const AgentModal: React.FC<{
                 checked={requireApproval}
                 onChange={(e) => setRequireApproval(e.target.checked)}
               />
-              <span>写/发串口/跑命令需审批</span>
+              <span>{t.permRequireWriteApproval}</span>
             </label>
           </div>
         </div>
@@ -422,7 +426,7 @@ export const AgentModal: React.FC<{
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>删除成员</span>
+              <span>{t.deleteMember}</span>
             </button>
           ) : (
             <div />
@@ -433,14 +437,14 @@ export const AgentModal: React.FC<{
               onClick={onClose}
               className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
             >
-              取消
+              {t.cancel}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer"
             >
-              {saving ? '保存中...' : '保存'}
+              {saving ? t.saving : t.save}
             </button>
           </div>
         </div>
@@ -450,11 +454,13 @@ export const AgentModal: React.FC<{
 };
 
 export const GroupModal: React.FC<{
+  lang: Lang;
   initialRoom?: Room | null;
   agents: Agent[];
   onClose: () => void;
   onSave: (input: CreateRoomInput, existingRoom?: Room | null) => Promise<void>;
-}> = ({ initialRoom, agents, onClose, onSave }) => {
+}> = ({ lang, initialRoom, agents, onClose, onSave }) => {
+  const t = getT(lang);
   const [name, setName] = useState(initialRoom?.name ?? '');
   const [topic, setTopic] = useState(initialRoom?.topic ?? '');
   const [selectedIds, setSelectedIds] = useState<string[]>(
@@ -480,7 +486,7 @@ export const GroupModal: React.FC<{
       await onSave(
         {
           name: name.trim(),
-          topic: topic.trim() || '专项协作群组',
+          topic: topic.trim() || t.defaultGroupTopic,
           member_ids: selectedIds,
           routing_mode: routingMode,
           max_auto_turns: maxTurns,
@@ -494,42 +500,45 @@ export const GroupModal: React.FC<{
   };
 
   return (
-    <ModalShell title={initialRoom ? `编辑群组：${initialRoom.name}` : '创建 AI 协作群组'} onClose={onClose}>
+    <ModalShell
+      title={initialRoom ? t.editGroupTitle(initialRoom.name) : t.createGroupTitle}
+      onClose={onClose}
+    >
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-xs">
         <div>
-          <label className="block text-slate-300 mb-1">群聊名称</label>
+          <label className="block text-slate-300 mb-1">{t.groupNameLabel}</label>
           <input
             required
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="例如: 串口协议联调小组"
+            placeholder={t.groupNamePlaceholder}
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
           />
         </div>
         <div>
-          <label className="block text-slate-300 mb-1">群目标 / 主题</label>
+          <label className="block text-slate-300 mb-1">{t.groupTopicLabel}</label>
           <input
             value={topic}
             onChange={(e) => setTopic(e.target.value)}
-            placeholder="例如: 调试设备 AT 指令握手与 CRC 校验"
+            placeholder={t.groupTopicPlaceholder}
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
           />
         </div>
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-slate-300 mb-1">发言调度模式</label>
+            <label className="block text-slate-300 mb-1">{t.turnStrategyLabel}</label>
             <select
               value={routingMode}
               onChange={(e) => setRoutingMode(e.target.value as RoutingMode)}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
             >
-              <option value="auto_respond">智能协作 (自动判断是否补充)</option>
-              <option value="mentions_only">仅 @点名 回复</option>
-              <option value="round_robin">轮流接龙发言</option>
+              <option value="auto_respond">{t.optAutoRespond}</option>
+              <option value="mentions_only">{t.optMentionsOnly}</option>
+              <option value="round_robin">{t.optRoundRobin}</option>
             </select>
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">单次最大自动轮数</label>
+            <label className="block text-slate-300 mb-1">{t.maxTurnsLabel}</label>
             <input
               type="number"
               min={1}
@@ -541,7 +550,7 @@ export const GroupModal: React.FC<{
           </div>
         </div>
         <div>
-          <label className="block text-slate-300 mb-1.5">选择拉入群的 AI 成员</label>
+          <label className="block text-slate-300 mb-1.5">{t.selectMembersLabel}</label>
           <div className="space-y-1.5 max-h-40 overflow-y-auto p-2 rounded-lg bg-slate-950 border border-slate-800">
             {agents.map((a) => (
               <label key={a.id} className="flex items-center gap-2 cursor-pointer">
@@ -564,14 +573,14 @@ export const GroupModal: React.FC<{
             onClick={onClose}
             className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 cursor-pointer"
           >
-            取消
+            {t.cancel}
           </button>
           <button
             type="submit"
             disabled={saving || selectedIds.length === 0}
             className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer"
           >
-            {saving ? '保存中...' : initialRoom ? '保存群设置' : '创建群组'}
+            {saving ? t.saving : initialRoom ? t.saveGroupBtn : t.createGroupBtn}
           </button>
         </div>
       </form>
@@ -580,10 +589,13 @@ export const GroupModal: React.FC<{
 };
 
 export const SettingsModal: React.FC<{
+  lang: Lang;
   config: GlobalConfig;
   onClose: () => void;
   onSave: (config: GlobalConfig) => Promise<void>;
-}> = ({ config, onClose, onSave }) => {
+}> = ({ lang, config, onClose, onSave }) => {
+  const [language, setLanguage] = useState<Lang>(normalizeLang(config.language ?? lang));
+  const t = getT(language);
   const [providers, setProviders] = useState<ProviderConfig[]>(config.providers);
   const [saving, setSaving] = useState(false);
 
@@ -596,7 +608,7 @@ export const SettingsModal: React.FC<{
       ...prev,
       {
         id: `custom-${Date.now()}`,
-        name: '自定义兼容接口',
+        name: t.customProviderDefaultName,
         kind: 'open_ai_compatible',
         base_url: 'https://api.deepseek.com/v1',
         api_key: '',
@@ -610,7 +622,7 @@ export const SettingsModal: React.FC<{
     e.preventDefault();
     setSaving(true);
     try {
-      await onSave({ ...config, providers });
+      await onSave({ ...config, language, providers });
       onClose();
     } finally {
       setSaving(false);
@@ -618,9 +630,27 @@ export const SettingsModal: React.FC<{
   };
 
   return (
-    <ModalShell title="全局模型与 API 设置（全项目共用）" onClose={onClose}>
+    <ModalShell title={t.settingsTitle} onClose={onClose}>
       <form onSubmit={(e) => void handleSave(e)} className="space-y-3 text-xs">
-        <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+        <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
+          <div className="flex items-center justify-between gap-3">
+            <label className="font-semibold text-slate-200">{t.interfaceLangLabel}</label>
+            <select
+              value={language}
+              onChange={(e) => setLanguage(normalizeLang(e.target.value))}
+              className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-100 outline-none"
+            >
+              {SUPPORTED_LOCALES.map((loc) => (
+                <option key={loc.code} value={loc.code}>
+                  {loc.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <p className="text-[11px] text-slate-400">{t.interfaceLangDesc}</p>
+        </div>
+
+        <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
           {providers.map((p, idx) => (
             <div
               key={p.id}
@@ -634,21 +664,21 @@ export const SettingsModal: React.FC<{
                 />
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
                   {p.kind === 'mock'
-                    ? '本地模拟'
+                    ? t.providerMock
                     : p.kind === 'codex_cli'
-                      ? '本地 Codex CLI'
+                      ? t.providerCodex
                       : p.kind === 'claude_cli'
-                        ? '本地 Claude CLI'
+                        ? t.providerClaude
                         : p.kind === 'agy_cli'
-                          ? '本地 Agy CLI'
-                          : 'OpenAI 兼容'}
+                          ? t.providerAgy
+                          : t.providerOpenAi}
                 </span>
               </div>
               {(p.kind === 'codex_cli' || p.kind === 'claude_cli' || p.kind === 'agy_cli') && (
                 <div className="space-y-2">
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-slate-300 mb-0.5">CLI 命令名/路径</label>
+                      <label className="block text-slate-300 mb-0.5">{t.providerCmdLabel}</label>
                       <input
                         value={p.base_url}
                         onChange={(e) => updateProvider(idx, { base_url: e.target.value })}
@@ -663,7 +693,7 @@ export const SettingsModal: React.FC<{
                       />
                     </div>
                     <div>
-                      <label className="block text-slate-300 mb-0.5">默认模型</label>
+                      <label className="block text-slate-300 mb-0.5">{t.providerDefaultModel}</label>
                       <input
                         value={p.default_model}
                         onChange={(e) => updateProvider(idx, { default_model: e.target.value })}
@@ -671,7 +701,7 @@ export const SettingsModal: React.FC<{
                           p.kind === 'claude_cli'
                             ? 'glm-5.4'
                             : p.kind === 'agy_cli'
-                              ? '留空用默认，或填指定模型'
+                              ? t.modelPlaceholderDefault
                               : 'kimi-k3.1-pro'
                         }
                         className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none"
@@ -680,13 +710,13 @@ export const SettingsModal: React.FC<{
                   </div>
                   <div>
                     <label className="block text-slate-300 mb-0.5">
-                      默认附加参数（自动使用本地{' '}
-                      {p.kind === 'claude_cli'
-                        ? '~/.claude/'
-                        : p.kind === 'agy_cli'
-                          ? '~/.gemini/antigravity-cli/'
-                          : '~/.codex/'}{' '}
-                      配置）
+                      {t.providerDefaultArgs(
+                        p.kind === 'claude_cli'
+                          ? '~/.claude/'
+                          : p.kind === 'agy_cli'
+                            ? '~/.gemini/antigravity-cli/'
+                            : '~/.codex/',
+                      )}
                     </label>
                     <input
                       value={p.cli_args}
@@ -708,7 +738,7 @@ export const SettingsModal: React.FC<{
                       />
                     </div>
                     <div>
-                      <label className="block text-slate-300 mb-0.5">默认模型</label>
+                      <label className="block text-slate-300 mb-0.5">{t.providerDefaultModel}</label>
                       <input
                         value={p.default_model}
                         onChange={(e) => updateProvider(idx, { default_model: e.target.value })}
@@ -739,7 +769,7 @@ export const SettingsModal: React.FC<{
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>新增 API 提供商</span>
+            <span>{t.addProviderBtn}</span>
           </button>
           <div className="flex gap-2">
             <button
@@ -747,14 +777,14 @@ export const SettingsModal: React.FC<{
               onClick={onClose}
               className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 cursor-pointer"
             >
-              取消
+              {t.cancel}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer"
             >
-              {saving ? '保存中...' : '保存设置'}
+              {saving ? t.saving : t.saveSettingsBtn}
             </button>
           </div>
         </div>

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, isTauriEnv } from './api';
+import { getNextLang, getT, normalizeLang } from './i18n';
 import {
   DEMO_DM_MESSAGES,
   DEMO_GLOBAL_CONFIG,
@@ -362,7 +363,7 @@ export const App: React.FC = () => {
   };
 
   const handleAddWorkspace = async () => {
-    const dir = await api.pickDirectory();
+    const dir = await api.pickDirectory(t.addWorkspace);
     if (!dir) return;
     const snap = await api.openWorkspace(dir);
     const wsList = await api.getInitialWorkspaces();
@@ -479,19 +480,33 @@ export const App: React.FC = () => {
     }
   };
 
+  const lang = useMemo(() => normalizeLang(globalConfig?.language), [globalConfig?.language]);
+  const t = getT(lang);
+
   const handleSaveSettings = async (cfg: GlobalConfig) => {
-    await api.saveGlobalConfig(cfg);
+    if (isTauriEnv()) {
+      await api.saveGlobalConfig(cfg);
+    }
     setGlobalConfig(cfg);
+  };
+
+  const handleToggleLanguage = async () => {
+    if (!globalConfig) return;
+    const nextLang = getNextLang(lang);
+    await handleSaveSettings({ ...globalConfig, language: nextLang });
   };
 
   if (!isTauriEnv() && !getDemoScene()) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-slate-950 text-slate-200 p-6">
         <div className="max-w-md text-center space-y-2">
-          <h1 className="text-lg font-bold">airoom 桌面端</h1>
+          <h1 className="text-lg font-bold">{t.desktopOnlyTitle}</h1>
           <p className="text-sm text-slate-400">
-            当前页面处于纯浏览器环境，请通过 <code className="text-blue-400">airoom</code> 桌面程序或{' '}
-            <code className="text-blue-400">cargo tauri dev</code> 启动桌面窗口。
+            {t.desktopOnlyPrefix}
+            <code className="text-blue-400">airoom</code>
+            {t.desktopOnlyMid}
+            <code className="text-blue-400">cargo tauri dev</code>
+            {t.desktopOnlySuffix}
           </p>
         </div>
       </div>
@@ -527,10 +542,11 @@ export const App: React.FC = () => {
   }, [unreadByWorkspace]);
 
   useEffect(() => {
+    document.documentElement.lang = lang;
     const wsName = snapshot?.workspace.name ?? 'airoom';
     document.title =
       totalUnread > 0 ? `(${totalUnread}) airoom - ${wsName}` : `airoom - ${wsName}`;
-  }, [totalUnread, snapshot?.workspace.name]);
+  }, [totalUnread, snapshot?.workspace.name, lang]);
 
   return (
     <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden relative">
@@ -541,6 +557,7 @@ export const App: React.FC = () => {
       )}
 
       <WorkspaceRail
+        lang={lang}
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspaceId}
         unreadByWorkspace={unreadByWorkspace}
@@ -548,10 +565,12 @@ export const App: React.FC = () => {
         onAddWorkspace={() => void handleAddWorkspace()}
         onRemoveWorkspace={(id) => void handleRemoveWorkspace(id)}
         onCycleWorkspaceColor={(id, color) => void handleCycleWorkspaceColor(id, color)}
+        onToggleLanguage={() => void handleToggleLanguage()}
         onOpenSettings={() => setShowSettings(true)}
       />
 
       <Sidebar
+        lang={lang}
         workspace={snapshot?.workspace ?? null}
         rooms={snapshot?.rooms ?? []}
         agents={snapshot?.agents ?? []}
@@ -573,6 +592,7 @@ export const App: React.FC = () => {
       />
 
       <ChatArea
+        lang={lang}
         room={activeRoom}
         agents={snapshot?.agents ?? []}
         messages={messages}
@@ -588,6 +608,7 @@ export const App: React.FC = () => {
       />
 
       <RightPanel
+        lang={lang}
         workspaceId={activeWorkspaceId}
         defaultPort={snapshot?.workspace.default_serial_port ?? null}
         defaultBaudRate={snapshot?.workspace.default_baud_rate ?? 115200}
@@ -618,6 +639,7 @@ export const App: React.FC = () => {
 
       {editingAgent !== undefined && globalConfig && (
         <AgentModal
+          lang={lang}
           initialAgent={editingAgent}
           providers={globalConfig.providers}
           onClose={() => setEditingAgent(undefined)}
@@ -628,6 +650,7 @@ export const App: React.FC = () => {
 
       {editingGroup !== undefined && snapshot && (
         <GroupModal
+          lang={lang}
           initialRoom={editingGroup}
           agents={snapshot.agents}
           onClose={() => setEditingGroup(undefined)}
@@ -637,6 +660,7 @@ export const App: React.FC = () => {
 
       {showSettings && globalConfig && (
         <SettingsModal
+          lang={lang}
           config={globalConfig}
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}

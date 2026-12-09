@@ -10,6 +10,38 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+struct SeedLocaleCopy {
+    prefixes: &'static [&'static str],
+    room_name: &'static str,
+    topic: &'static str,
+    welcome: &'static str,
+}
+
+const DEFAULT_SEED_LOCALE: SeedLocaleCopy = SeedLocaleCopy {
+    prefixes: &["en"],
+    room_name: "General",
+    topic: "Main multi-AI collaboration room: @mention teammates or assign tasks to supervise.",
+    welcome: "Workspace chatroom is ready. Assign tasks directly here (e.g., @Alice and @Bob inspect the project and probe the serial port), or click any AI member on the left for a 1-on-1 DM.",
+};
+
+const SEED_LOCALES: &[SeedLocaleCopy] = &[
+    DEFAULT_SEED_LOCALE,
+    SeedLocaleCopy {
+        prefixes: &["zh"],
+        room_name: "全员大厅",
+        topic: "多 AI 团队协作主群：可以 @ 指定成员，或直接下达项目任务并监督执行。",
+        welcome: "工作区聊天室已就绪。你可以直接在群里分配任务（例如：@Alice 和 @Bob 一起检查项目结构并测试串口），或点击左侧任意 AI 成员进行 1v1 单独对话。",
+    },
+];
+
+fn seed_locale_copy(language: &str) -> &'static SeedLocaleCopy {
+    let lower = language.trim().to_ascii_lowercase();
+    SEED_LOCALES
+        .iter()
+        .find(|entry| entry.prefixes.iter().any(|p| lower.starts_with(p)))
+        .unwrap_or(&DEFAULT_SEED_LOCALE)
+}
+
 #[derive(Clone)]
 pub struct WorkspaceDb {
     conn: Arc<Mutex<Connection>>,
@@ -20,6 +52,7 @@ impl WorkspaceDb {
         db_path: &Path,
         default_templates: &[AgentTemplate],
         default_max_auto_turns: usize,
+        language: &str,
     ) -> Result<Self> {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -123,7 +156,7 @@ impl WorkspaceDb {
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
-        db.seed_defaults_if_empty(default_templates, default_max_auto_turns)?;
+        db.seed_defaults_if_empty(default_templates, default_max_auto_turns, language)?;
         Ok(db)
     }
 
@@ -131,6 +164,7 @@ impl WorkspaceDb {
         &self,
         templates: &[AgentTemplate],
         default_max_auto_turns: usize,
+        language: &str,
     ) -> Result<()> {
         let existing_agents = self.list_agents()?;
         if !existing_agents.is_empty() {
@@ -158,9 +192,10 @@ impl WorkspaceDb {
         }
 
         if self.list_rooms()?.into_iter().all(|r| r.kind == RoomKind::Dm) {
+            let seed = seed_locale_copy(language);
             let room = self.create_room(CreateRoomInput {
-                name: "全员大厅".to_string(),
-                topic: "多 AI 团队协作主群：可以 @ 指定成员，或直接下达项目任务并监督执行。".to_string(),
+                name: seed.room_name.to_string(),
+                topic: seed.topic.to_string(),
                 member_ids: agent_ids,
                 routing_mode: RoutingMode::AutoRespond,
                 max_auto_turns: Some(default_max_auto_turns),
@@ -172,7 +207,7 @@ impl WorkspaceDb {
                 sender_kind: SenderKind::System,
                 sender_id: None,
                 sender_name: "System".to_string(),
-                content: "工作区聊天室已就绪。你可以直接在群里分配任务（例如：@Alice 和 @Bob 一起检查项目结构并测试串口），或点击左侧任意 AI 成员进行 1v1 单独对话。".to_string(),
+                content: seed.welcome.to_string(),
                 tool_calls: Vec::new(),
                 reply_to_id: None,
                 created_at: Utc::now().to_rfc3339(),
@@ -328,7 +363,7 @@ impl WorkspaceDb {
 
         // Automatically add newly created agent to the default all-members group(s)
         let mut group_stmt = conn.prepare(
-            "SELECT id, member_ids_json FROM rooms WHERE kind = 'group' AND (name = '全员大厅' OR name LIKE '%全员%')",
+            "SELECT id, member_ids_json FROM rooms WHERE kind = 'group' AND (name = 'General' OR name = '全员大厅' OR name LIKE '%全员%')",
         )?;
         let groups_to_update: Vec<(String, String)> = group_stmt
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?

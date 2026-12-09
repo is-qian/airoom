@@ -126,7 +126,7 @@ export const DEMO_ROOMS: Room[] = [
   {
     id: 'rm-group-all',
     kind: 'group',
-    name: '全员大厅',
+    name: 'General',
     topic: 'Multi-AI collaboration & serial device debugging hub',
     member_ids: ['ag-alice', 'ag-bob', 'ag-codex', 'ag-carol'],
     routing_mode: 'auto_respond',
@@ -148,7 +148,7 @@ export const DEMO_ROOMS: Room[] = [
   {
     id: 'rm-dm-alice',
     kind: 'dm',
-    name: 'Alice (私聊)',
+    name: 'Alice (DM)',
     topic: '1v1 DM with Alice',
     member_ids: ['ag-alice'],
     routing_mode: 'mentions_only',
@@ -159,7 +159,7 @@ export const DEMO_ROOMS: Room[] = [
   {
     id: 'rm-dm-bob',
     kind: 'dm',
-    name: 'Bob (私聊)',
+    name: 'Bob (DM)',
     topic: '1v1 DM with Bob',
     member_ids: ['ag-bob'],
     routing_mode: 'mentions_only',
@@ -170,7 +170,7 @@ export const DEMO_ROOMS: Room[] = [
   {
     id: 'rm-dm-codex',
     kind: 'dm',
-    name: 'CodexBot (私聊)',
+    name: 'CodexBot (DM)',
     topic: '1v1 DM with CodexBot',
     member_ids: ['ag-codex'],
     routing_mode: 'mentions_only',
@@ -181,7 +181,7 @@ export const DEMO_ROOMS: Room[] = [
   {
     id: 'rm-dm-carol',
     kind: 'dm',
-    name: 'Carol (私聊)',
+    name: 'Carol (DM)',
     topic: '1v1 DM with Carol',
     member_ids: ['ag-carol'],
     routing_mode: 'mentions_only',
@@ -247,7 +247,7 @@ export const DEMO_GROUP_MESSAGES: Message[] = [
     room_id: 'rm-group-all',
     sender_kind: 'user',
     sender_id: null,
-    sender_name: '你',
+    sender_name: 'You',
     content: '@Alice @Bob check `src/uart_frame.c` and run an `AT+INFO` probe on the connected ESP32 board.',
     tool_calls: [],
     reply_to_id: null,
@@ -318,7 +318,7 @@ export const DEMO_DM_MESSAGES: Message[] = [
     room_id: 'rm-dm-bob',
     sender_kind: 'user',
     sender_id: null,
-    sender_name: '你',
+    sender_name: 'You',
     content: 'Switch baud rate check to 115200 and capture the boot banner after reset.',
     tool_calls: [],
     reply_to_id: null,
@@ -393,7 +393,7 @@ export const DEMO_SEARCH_HITS: SearchHit[] = [
     workspace_id: 'ws-esp32',
     workspace_name: 'esp32-sensor',
     room_id: 'rm-group-all',
-    room_name: '全员大厅',
+    room_name: 'General',
     message_id: 'msg-2',
     sender_name: 'Alice',
     snippet: '...crc16_ccitt() uses initial seed 0xFFFF, matching the sensor bootloader...',
@@ -403,7 +403,7 @@ export const DEMO_SEARCH_HITS: SearchHit[] = [
     workspace_id: 'ws-motor',
     workspace_name: 'motor-ctrl',
     room_id: 'rm-motor-1',
-    room_name: '全员大厅',
+    room_name: 'General',
     message_id: 'msg-m1',
     sender_name: 'Bob',
     snippet: '...Fixed CAN/UART CRC mismatch when baud rate exceeds 460800 bps...',
@@ -412,10 +412,11 @@ export const DEMO_SEARCH_HITS: SearchHit[] = [
 ];
 
 export const DEMO_GLOBAL_CONFIG: GlobalConfig = {
+  language: 'en',
   providers: [
     {
       id: 'codex-cli',
-      name: '本地 Codex CLI (~/.codex)',
+      name: 'Local Codex CLI (~/.codex)',
       kind: 'codex_cli',
       base_url: 'codex',
       api_key: '',
@@ -424,7 +425,7 @@ export const DEMO_GLOBAL_CONFIG: GlobalConfig = {
     },
     {
       id: 'agy-cli',
-      name: '本地 Antigravity CLI (agy)',
+      name: 'Local Antigravity CLI (agy)',
       kind: 'agy_cli',
       base_url: 'agy',
       api_key: '',
@@ -433,7 +434,7 @@ export const DEMO_GLOBAL_CONFIG: GlobalConfig = {
     },
     {
       id: 'claude-cli',
-      name: '本地 Claude CLI (~/.claude)',
+      name: 'Local Claude CLI (~/.claude)',
       kind: 'claude_cli',
       base_url: 'claude',
       api_key: '',
@@ -442,7 +443,7 @@ export const DEMO_GLOBAL_CONFIG: GlobalConfig = {
     },
     {
       id: 'mock',
-      name: '本地演示模型 (Mock)',
+      name: 'Local Mock Provider',
       kind: 'mock',
       base_url: '',
       api_key: '',

@@ -114,12 +114,12 @@ async fn dm_and_group_creation_and_pause_control() {
         )
         .unwrap();
 
-    // Newly added agent should automatically be added to the default all-members group (#全员大厅)
+    // Newly added agent should automatically be added to the default all-members group (#General or #全员大厅)
     let after_snap = rt.get_workspace_snapshot(&snap.workspace.id).unwrap();
     let all_hall = after_snap
         .rooms
         .iter()
-        .find(|r| r.kind == RoomKind::Group && r.name == "全员大厅")
+        .find(|r| r.kind == RoomKind::Group && (r.name == "General" || r.name == "全员大厅"))
         .expect("Default all-members group should exist");
     assert!(all_hall.member_ids.contains(&custom_agent.id));
 
@@ -729,4 +729,33 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
         "",
     );
     assert!(stream_args.contains(&"stdio".to_string()));
+}
+
+#[tokio::test]
+async fn language_config_defaults_to_en_and_switches_seed_rooms() {
+    let global_dir = TempDir::new().unwrap();
+    let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
+    let cfg = store.load_global_config().unwrap();
+    assert_eq!(cfg.language, "en");
+    assert!(cfg.agent_templates.iter().any(|t| t.name == "Alice"));
+
+    let rt_en = AppRuntime::with_config_store(store.clone()).unwrap();
+    let ws_en = TempDir::new().unwrap();
+    let snap_en = rt_en.open_workspace(ws_en.path()).unwrap();
+    assert!(snap_en
+        .rooms
+        .iter()
+        .any(|r| r.kind == RoomKind::Group && r.name == "General"));
+
+    let mut zh_cfg = cfg;
+    zh_cfg.language = "zh-CN".to_string();
+    store.save_global_config(&zh_cfg).unwrap();
+
+    let rt_zh = AppRuntime::with_config_store(store).unwrap();
+    let ws_zh = TempDir::new().unwrap();
+    let snap_zh = rt_zh.open_workspace(ws_zh.path()).unwrap();
+    assert!(snap_zh
+        .rooms
+        .iter()
+        .any(|r| r.kind == RoomKind::Group && r.name == "全员大厅"));
 }
