@@ -1,6 +1,6 @@
 use super::{
-    ask_user_interaction, build_cli_prompt, effective_cli_tokens, effective_model,
-    spawn_ndjson_cli, write_ndjson, CliTurnContext, CliTurnResult,
+    ask_user_interaction, build_cli_prompt, collect_prompt_images, effective_cli_tokens,
+    effective_model, spawn_ndjson_cli, write_ndjson, CliTurnContext, CliTurnResult,
 };
 use crate::error::{AiRoomError, Result};
 use crate::models::PromptOption;
@@ -57,13 +57,30 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let mut proc = spawn_ndjson_cli(raw_bin, &args, ctx.workspace_root, false)?;
 
     let prompt = build_cli_prompt(ctx.messages);
+    let prompt_images = collect_prompt_images(ctx.messages);
+    let user_content = if prompt_images.is_empty() {
+        Value::String(prompt)
+    } else {
+        let mut blocks = vec![json!({ "type": "text", "text": prompt })];
+        for img in prompt_images {
+            blocks.push(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": img.mime_type,
+                    "data": img.data_base64
+                }
+            }));
+        }
+        Value::Array(blocks)
+    };
     write_ndjson(
         &mut proc.stdin,
         &json!({
             "type": "user",
             "message": {
                 "role": "user",
-                "content": prompt
+                "content": user_content
             }
         }),
     )

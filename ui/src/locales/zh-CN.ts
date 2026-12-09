@@ -67,6 +67,11 @@ export const zhCnMessages: TranslationMessages = {
   approveBtn: '批准执行',
   rejectBtn: '拒绝',
   toolArgsLabel: '参数:',
+  attachImageTooltip: '添加图片（支持选择文件、拖拽或 Ctrl+V 粘贴）',
+  removeImage: '移除图片',
+  closePreview: '关闭预览',
+  dropImagesHint: '松开鼠标添加图片',
+  imageTooLarge: (name: string) => `图片 "${name}" 超过 15 MB 限制`,
 
   // RightPanel
   serialWorkbench: '主机串口工作台',

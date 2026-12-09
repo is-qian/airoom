@@ -27,6 +27,7 @@ import type {
   RoutingMode,
   RuntimeEvent,
   SearchHit,
+  SendImageInput,
   SerialPortInfo,
   SerialSessionStatus,
   UpsertAgentInput,
@@ -388,6 +389,29 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleReorderWorkspaces = async (orderedIds: string[]) => {
+    setWorkspaces((prev) => {
+      const map = new Map(prev.map((w) => [w.id, w]));
+      const next: WorkspaceInfo[] = [];
+      for (const id of orderedIds) {
+        const item = map.get(id);
+        if (item) {
+          next.push(item);
+          map.delete(id);
+        }
+      }
+      return [...next, ...map.values()];
+    });
+    if (isTauriEnv()) {
+      try {
+        const persisted = await api.reorderWorkspaces(orderedIds);
+        setWorkspaces(persisted);
+      } catch (err) {
+        setToastError(String(err));
+      }
+    }
+  };
+
   const handleSelectSearchHit = async (hit: SearchHit) => {
     if (hit.workspace_id !== activeWorkspaceId) {
       await loadWorkspace(hit.workspace_id, hit.room_id);
@@ -397,10 +421,10 @@ export const App: React.FC = () => {
     setHighlightedMessageId(hit.message_id);
   };
 
-  const handleSendMessage = async (content: string) => {
+  const handleSendMessage = async (content: string, images: SendImageInput[] = []) => {
     if (!activeWorkspaceId || !activeRoomId) return;
     setHighlightedMessageId(null);
-    await api.sendMessage(activeWorkspaceId, activeRoomId, content, null);
+    await api.sendMessage(activeWorkspaceId, activeRoomId, content, null, images);
   };
 
   const handleTogglePause = async (paused: boolean) => {
@@ -565,6 +589,7 @@ export const App: React.FC = () => {
         onAddWorkspace={() => void handleAddWorkspace()}
         onRemoveWorkspace={(id) => void handleRemoveWorkspace(id)}
         onCycleWorkspaceColor={(id, color) => void handleCycleWorkspaceColor(id, color)}
+        onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
         onToggleLanguage={() => void handleToggleLanguage()}
         onOpenSettings={() => setShowSettings(true)}
       />

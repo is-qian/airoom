@@ -65,6 +65,11 @@ export interface TranslationMessages {
   approveBtn: string;
   rejectBtn: string;
   toolArgsLabel: string;
+  attachImageTooltip: string;
+  removeImage: string;
+  closePreview: string;
+  dropImagesHint: string;
+  imageTooLarge: (name: string) => string;
 
   // RightPanel
   serialWorkbench: string;

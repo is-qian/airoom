@@ -288,6 +288,28 @@ pub struct ToolCallRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub mime_type: String,
+    pub rel_path: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendImageInput {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
     pub room_id: String,
@@ -296,6 +318,8 @@ pub struct Message {
     pub sender_name: String,
     pub content: String,
     pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     pub reply_to_id: Option<String>,
     pub created_at: String,
 }

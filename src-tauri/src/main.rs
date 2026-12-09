@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use airoom_core::models::{
-    Agent, CreateRoomInput, GlobalConfig, Message, Room, SearchHit, SerialPortInfo,
-    SerialSessionStatus, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    Agent, CreateRoomInput, GlobalConfig, Message, Room, SearchHit, SendImageInput,
+    SerialPortInfo, SerialSessionStatus, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
 use clap::Parser;
@@ -129,6 +129,17 @@ fn set_workspace_color(
 }
 
 #[tauri::command]
+fn reorder_workspaces(
+    state: State<'_, DesktopState>,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<WorkspaceInfo>, String> {
+    state
+        .runtime
+        .reorder_workspaces(ordered_ids)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_global_config(state: State<'_, DesktopState>) -> Result<GlobalConfig, String> {
     state.runtime.get_global_config().map_err(|e| e.to_string())
 }
@@ -164,10 +175,17 @@ async fn send_message(
     room_id: String,
     content: String,
     reply_to_id: Option<String>,
+    images: Option<Vec<SendImageInput>>,
 ) -> Result<Message, String> {
     state
         .runtime
-        .send_message(&workspace_id, &room_id, &content, reply_to_id)
+        .send_message_with_images(
+            &workspace_id,
+            &room_id,
+            &content,
+            images.unwrap_or_default(),
+            reply_to_id,
+        )
         .await
         .map_err(|e| e.to_string())
 }
@@ -400,6 +418,7 @@ fn main() {
             get_workspace_snapshot,
             remove_workspace,
             set_workspace_color,
+            reorder_workspaces,
             get_global_config,
             save_global_config,
             list_messages,

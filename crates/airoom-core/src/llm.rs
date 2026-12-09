@@ -11,6 +11,14 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+#[derive(Debug, Clone)]
+pub struct LlmImage {
+    pub name: String,
+    pub mime_type: String,
+    pub abs_path: PathBuf,
+    pub data_base64: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmMessage {
     pub role: String,
@@ -22,6 +30,8 @@ pub struct LlmMessage {
     pub tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip)]
+    pub images: Vec<LlmImage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +108,38 @@ pub async fn complete_chat(
     }
 }
 
+fn build_openai_messages_json(messages: &[LlmMessage]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|msg| {
+            if msg.images.is_empty() {
+                return serde_json::to_value(msg).unwrap_or(Value::Null);
+            }
+            let mut parts: Vec<Value> = Vec::new();
+            if let Some(ref txt) = msg.content {
+                if !txt.is_empty() {
+                    parts.push(json!({ "type": "text", "text": txt }));
+                }
+            }
+            for img in &msg.images {
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:{};base64,{}", img.mime_type, img.data_base64)
+                    }
+                }));
+            }
+            let mut obj = serde_json::Map::new();
+            obj.insert("role".to_string(), Value::String(msg.role.clone()));
+            obj.insert("content".to_string(), Value::Array(parts));
+            if let Some(ref name) = msg.name {
+                obj.insert("name".to_string(), Value::String(name.clone()));
+            }
+            Value::Object(obj)
+        })
+        .collect()
+}
+
 async fn openai_stream_complete(
     provider: &ProviderConfig,
     model: &str,
@@ -109,9 +151,10 @@ async fn openai_stream_complete(
     let base = provider.base_url.trim_end_matches('/');
     let url = format!("{base}/chat/completions");
 
+    let serialized_messages = build_openai_messages_json(messages);
     let mut body = json!({
         "model": if model.is_empty() { &provider.default_model } else { model },
-        "messages": messages,
+        "messages": serialized_messages,
         "stream": true
     });
     if !tools.is_empty() {
@@ -266,12 +309,29 @@ async fn mock_complete(
         }
     }
 
-    let user_text = messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "user")
+    let last_user_msg = messages.iter().rev().find(|m| m.role == "user");
+    let user_text = last_user_msg
         .and_then(|m| m.content.as_deref())
         .unwrap_or("");
+    let last_user_images = last_user_msg.map(|m| m.images.as_slice()).unwrap_or(&[]);
+
+    if !last_user_images.is_empty() && !user_text.contains("[Alice]:") && !user_text.contains("[Bob]:") {
+        let names = last_user_images
+            .iter()
+            .map(|img| format!("`{}` ({})", img.name, img.mime_type))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let reply = format!(
+            "Received {} attached image(s): {}. (Running in Local Mock mode — switch to an OpenAI-compatible vision model, Codex CLI, Claude CLI, or Agy CLI to inspect visual contents.)",
+            last_user_images.len(),
+            names
+        );
+        stream_mock_text(&reply, &delta_tx, &cancel).await?;
+        return Ok(LlmCompletion {
+            content: reply,
+            tool_calls: Vec::new(),
+        });
+    }
 
     let has_tool = |name: &str| {
         tools.iter().any(|t| {

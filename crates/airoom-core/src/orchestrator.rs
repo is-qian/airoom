@@ -4,10 +4,11 @@ use crate::cli_protocols::{
 use crate::config::ConfigStore;
 use crate::db::WorkspaceDb;
 use crate::error::Result;
-use crate::llm::{complete_chat, LlmMessage};
+use crate::llm::{complete_chat, LlmImage, LlmMessage};
+use crate::media::{load_attachment_base64, save_image_attachment};
 use crate::models::{
     Agent, ApprovalRequest, ApprovalStatus, Message, ProviderConfig, ProviderKind, Room, RoomKind,
-    RoutingMode, RuntimeEvent, SenderKind, ToolCallRecord,
+    RoutingMode, RuntimeEvent, SendImageInput, SenderKind, ToolCallRecord,
 };
 use crate::tools;
 use crate::tools::serial::SerialManager;
@@ -98,23 +99,45 @@ impl RoomOrchestrator {
         content: &str,
         reply_to_id: Option<String>,
     ) -> Result<Message> {
+        self.handle_user_message_with_images(room_id, content, Vec::new(), reply_to_id)
+            .await
+    }
+
+    pub async fn handle_user_message_with_images(
+        self: &Arc<Self>,
+        room_id: &str,
+        content: &str,
+        images: Vec<SendImageInput>,
+        reply_to_id: Option<String>,
+    ) -> Result<Message> {
         let room = self
             .db
             .get_room(room_id)?
             .ok_or_else(|| crate::error::AiRoomError::NotFound(format!("Room {room_id}")))?;
 
+        if content.trim().is_empty() && images.is_empty() {
+            return Err(crate::error::AiRoomError::InvalidInput(
+                "Message cannot be empty".into(),
+            ));
+        }
+
+        let mut attachments = Vec::with_capacity(images.len());
+        for img in &images {
+            attachments.push(save_image_attachment(&self.workspace_root, img)?);
+        }
+
         // Live User Intervention: cancel any in-flight agent loop in this room
         self.cancel_room(room_id);
 
-        // If room was paused and user sends a message, keep pause state explicit unless user unpauses
         let user_msg = Message {
             id: Uuid::new_v4().to_string(),
             room_id: room_id.to_string(),
             sender_kind: SenderKind::User,
             sender_id: None,
-            sender_name: "你".to_string(),
+            sender_name: "You".to_string(),
             content: content.to_string(),
             tool_calls: Vec::new(),
+            attachments: attachments.clone(),
             reply_to_id,
             created_at: Utc::now().to_rfc3339(),
         };
@@ -127,7 +150,15 @@ impl RoomOrchestrator {
         if !room.is_paused {
             let orch = Arc::clone(self);
             let room_id_owned = room_id.to_string();
-            let initial_text = content.to_string();
+            let initial_text = if content.trim().is_empty() {
+                attachments
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                content.to_string()
+            };
             tokio::spawn(async move {
                 if let Err(e) = orch.run_room_loop(&room_id_owned, &initial_text).await {
                     let _ = orch.event_tx.send(RuntimeEvent::Error {
@@ -377,6 +408,7 @@ impl RoomOrchestrator {
                             sender_name: agent_clone.name.clone(),
                             content: String::new(),
                             tool_calls: Vec::new(),
+                            attachments: Vec::new(),
                             reply_to_id: None,
                             created_at: Utc::now().to_rfc3339(),
                         };
@@ -436,6 +468,7 @@ impl RoomOrchestrator {
                     sender_name: agent.name.clone(),
                     content: completion.content.clone(),
                     tool_calls: accumulated_tool_records.clone(),
+                    attachments: Vec::new(),
                     reply_to_id: None,
                     created_at: Utc::now().to_rfc3339(),
                 };
@@ -471,6 +504,7 @@ impl RoomOrchestrator {
                 tool_calls: Some(completion.tool_calls.clone()),
                 tool_call_id: None,
                 name: None,
+                images: Vec::new(),
             });
 
             // Execute each tool call (with approval gate when required)
@@ -593,6 +627,7 @@ impl RoomOrchestrator {
                     tool_calls: None,
                     tool_call_id: Some(tc.id.clone()),
                     name: Some(tc.function.name.clone()),
+                    images: Vec::new(),
                 });
             }
 
@@ -634,6 +669,7 @@ impl RoomOrchestrator {
                 sender_name: agent_clone.name.clone(),
                 content: String::new(),
                 tool_calls: Vec::new(),
+                attachments: Vec::new(),
                 reply_to_id: None,
                 created_at: Utc::now().to_rfc3339(),
             };
@@ -873,25 +909,67 @@ fn build_llm_messages(
         tool_calls: None,
         tool_call_id: None,
         name: None,
+        images: Vec::new(),
     }];
 
-    for msg in history {
+    // Attach binary/base64 image payloads for the most recent 3 messages that contain images (max 6 images)
+    let mut image_msg_indices: Vec<usize> = history
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| !m.attachments.is_empty())
+        .map(|(idx, _)| idx)
+        .collect();
+    if image_msg_indices.len() > 3 {
+        image_msg_indices = image_msg_indices.split_off(image_msg_indices.len() - 3);
+    }
+    let attach_set: HashSet<usize> = image_msg_indices.into_iter().collect();
+    let ws_root_path = std::path::Path::new(workspace_path);
+    let mut total_attached_images = 0usize;
+
+    for (idx, msg) in history.iter().enumerate() {
         if msg.sender_kind == SenderKind::System {
             continue;
         }
+        let mut msg_images = Vec::new();
+        let mut att_notes = Vec::new();
+        for att in &msg.attachments {
+            if att.kind == "image" {
+                att_notes.push(format!("[Attached image: {} ({})]", att.rel_path, att.name));
+                if attach_set.contains(&idx) && total_attached_images < 6 {
+                    if let Some((abs_path, data_base64)) = load_attachment_base64(ws_root_path, att) {
+                        msg_images.push(LlmImage {
+                            name: att.name.clone(),
+                            mime_type: att.mime_type.clone(),
+                            abs_path,
+                            data_base64,
+                        });
+                        total_attached_images += 1;
+                    }
+                }
+            }
+        }
+        let combined_content = if att_notes.is_empty() {
+            msg.content.clone()
+        } else if msg.content.trim().is_empty() {
+            att_notes.join("\n")
+        } else {
+            format!("{}\n\n{}", msg.content, att_notes.join("\n"))
+        };
+
         if msg.sender_id.as_deref() == Some(&agent.id) {
             messages.push(LlmMessage {
                 role: "assistant".to_string(),
-                content: Some(msg.content.clone()),
+                content: Some(combined_content),
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
+                images: msg_images,
             });
         } else {
             let formatted = match msg.sender_kind {
-                SenderKind::User => format!("[人类监督者]: {}", msg.content),
-                SenderKind::Agent => format!("[{}]: {}", msg.sender_name, msg.content),
-                SenderKind::System => msg.content.clone(),
+                SenderKind::User => format!("[Human Supervisor]: {}", combined_content),
+                SenderKind::Agent => format!("[{}]: {}", msg.sender_name, combined_content),
+                SenderKind::System => combined_content,
             };
             messages.push(LlmMessage {
                 role: "user".to_string(),
@@ -899,6 +977,7 @@ fn build_llm_messages(
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
+                images: msg_images,
             });
         }
     }

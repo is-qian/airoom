@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FolderPlus, Languages, Palette, Settings, Trash2 } from 'lucide-react';
 import { getLocale, getT, type Lang } from '../i18n';
 import type { WorkspaceInfo } from '../types';
@@ -28,6 +28,7 @@ interface WorkspaceRailProps {
   onAddWorkspace: () => void;
   onRemoveWorkspace: (workspaceId: string) => void;
   onCycleWorkspaceColor: (workspaceId: string, nextColor: string) => void;
+  onReorderWorkspaces: (orderedIds: string[]) => void;
   onToggleLanguage: () => void;
   onOpenSettings: () => void;
 }
@@ -41,10 +42,99 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
   onAddWorkspace,
   onRemoveWorkspace,
   onCycleWorkspaceColor,
+  onReorderWorkspaces,
   onToggleLanguage,
   onOpenSettings,
 }) => {
   const t = getT(lang);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const suppressClickRef = useRef(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupDragRef.current?.();
+    };
+  }, []);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>, wsId: string, idx: number) => {
+    if (e.button !== 0 || workspaces.length < 2) return;
+    if ((e.target as HTMLElement).closest('[data-rail-action]')) return;
+
+    cleanupDragRef.current?.();
+    const startY = e.clientY;
+    let active = false;
+    let currentTargetIdx = idx;
+
+    const computeTargetIndex = (clientY: number): number => {
+      const centers: number[] = [];
+      for (const w of workspaces) {
+        const el = itemRefs.current[w.id];
+        if (el) {
+          const r = el.getBoundingClientRect();
+          centers.push(r.top + r.height / 2);
+        }
+      }
+      if (centers.length !== workspaces.length) return idx;
+      let target = 0;
+      for (let i = 0; i < centers.length; i++) {
+        if (i === idx) continue;
+        if (clientY > centers[i]) {
+          target++;
+        }
+      }
+      return Math.max(0, Math.min(workspaces.length - 1, target));
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (!active) {
+        if (Math.abs(ev.clientY - startY) < 5) return;
+        active = true;
+        setDraggingId(wsId);
+      }
+      const nextIdx = computeTargetIndex(ev.clientY);
+      currentTargetIdx = nextIdx;
+      setDropIndex(nextIdx);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      cleanupDragRef.current = null;
+    };
+
+    const finishDrag = (commit: boolean) => {
+      cleanup();
+      if (active) {
+        suppressClickRef.current = true;
+        setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+        if (commit && currentTargetIdx !== idx) {
+          const ids = workspaces.map((w) => w.id);
+          const [moved] = ids.splice(idx, 1);
+          ids.splice(currentTargetIdx, 0, moved);
+          onReorderWorkspaces(ids);
+        }
+      }
+      setDraggingId(null);
+      setDropIndex(null);
+    };
+
+    const onUp = () => finishDrag(true);
+    const onCancel = () => finishDrag(false);
+
+    cleanupDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
+  const draggingIdx = draggingId ? workspaces.findIndex((w) => w.id === draggingId) : -1;
+
   return (
     <aside className="w-16 shrink-0 bg-slate-950 border-r border-slate-800/80 flex flex-col items-center py-3 gap-2.5 select-none">
       <div
@@ -68,8 +158,29 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
                 WORKSPACE_PALETTE.length
             ];
 
+          const isDragged = draggingId === ws.id;
+          const showTopBar =
+            draggingIdx >= 0 && dropIndex === idx && dropIndex < draggingIdx;
+          const showBottomBar =
+            draggingIdx >= 0 && dropIndex === idx && dropIndex > draggingIdx;
+
           return (
-            <div key={ws.id} className="relative group w-full flex justify-center">
+            <div
+              key={ws.id}
+              ref={(el) => {
+                itemRefs.current[ws.id] = el;
+              }}
+              onPointerDown={(e) => handlePointerDown(e, ws.id, idx)}
+              className={`relative group w-full flex justify-center transition-transform ${
+                isDragged ? 'opacity-45 scale-95 cursor-grabbing' : ''
+              }`}
+            >
+              {showTopBar && (
+                <span className="absolute -top-2 left-1.5 right-1.5 h-0.5 rounded-full bg-blue-400 shadow-[0_0_8px_rgba(96,165,250,0.9)] pointer-events-none" />
+              )}
+              {showBottomBar && (
+                <span className="absolute -bottom-2 left-1.5 right-1.5 h-0.5 rounded-full bg-blue-400 shadow-[0_0_8px_rgba(96,165,250,0.9)] pointer-events-none" />
+              )}
               {isActive && (
                 <span
                   className="absolute -left-2 top-2 bottom-2 w-1 rounded-r"
@@ -78,7 +189,10 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
               )}
               <button
                 type="button"
-                onClick={() => onSelectWorkspace(ws.id)}
+                onClick={() => {
+                  if (suppressClickRef.current) return;
+                  onSelectWorkspace(ws.id);
+                }}
                 title={`${ws.name}\n${ws.path}`}
                 style={
                   isActive
@@ -93,7 +207,9 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
                         border: `1.5px solid ${wsColor}77`,
                       }
                 }
-                className={`w-11 h-11 flex items-center justify-center font-bold text-xs transition-all cursor-pointer ${
+                className={`w-11 h-11 flex items-center justify-center font-bold text-xs transition-all ${
+                  isDragged ? 'cursor-grabbing' : 'cursor-pointer'
+                } ${
                   isActive
                     ? 'rounded-xl scale-[1.03]'
                     : 'rounded-2xl hover:rounded-xl hover:brightness-125'
@@ -110,6 +226,7 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
 
               <button
                 type="button"
+                data-rail-action="true"
                 onClick={(e) => {
                   e.stopPropagation();
                   onCycleWorkspaceColor(ws.id, nextColor);
@@ -123,6 +240,7 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
               {workspaces.length > 1 && (
                 <button
                   type="button"
+                  data-rail-action="true"
                   onClick={(e) => {
                     e.stopPropagation();
                     onRemoveWorkspace(ws.id);

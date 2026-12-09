@@ -114,8 +114,20 @@ impl ConfigStore {
         if changed {
             let _ = self.save_registry(&list);
         }
-        list.sort_by(|a, b| b.last_opened_at.cmp(&a.last_opened_at));
         Ok(list)
+    }
+
+    pub fn reorder_workspaces(&self, ordered_ids: &[String]) -> Result<Vec<WorkspaceInfo>> {
+        let mut remaining = self.list_workspaces()?;
+        let mut reordered = Vec::with_capacity(remaining.len());
+        for id in ordered_ids {
+            if let Some(pos) = remaining.iter().position(|w| &w.id == id) {
+                reordered.push(remaining.remove(pos));
+            }
+        }
+        reordered.extend(remaining);
+        self.save_registry(&reordered)?;
+        Ok(reordered)
     }
 
     fn save_registry(&self, list: &[WorkspaceInfo]) -> Result<()> {

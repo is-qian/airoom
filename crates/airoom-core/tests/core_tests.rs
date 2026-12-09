@@ -5,9 +5,10 @@ use airoom_core::llm::{
     build_agy_exec_args, build_claude_exec_args, build_codex_exec_args,
     parse_claude_json_output, resolve_codex_executable,
 };
+use airoom_core::media::{decode_base64, encode_base64, resolve_attachment_abs_path};
 use airoom_core::models::{
     CreateRoomInput, ProviderConfig, ProviderKind, RoomKind, RoutingMode, RuntimeEvent,
-    SenderKind, UpsertAgentInput,
+    SendImageInput, SenderKind, UpsertAgentInput,
 };
 use airoom_core::runtime::AppRuntime;
 use tempfile::TempDir;
@@ -47,6 +48,21 @@ async fn multi_workspace_isolation_and_seeded_chatrooms() {
             .color
             .as_deref(),
         Some("#ec4899")
+    );
+
+    // Reorder workspaces and verify order persists even after re-opening ws1
+    let reordered = rt
+        .reorder_workspaces(vec![snap2.workspace.id.clone(), snap1.workspace.id.clone()])
+        .unwrap();
+    assert_eq!(
+        reordered.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
+        vec![snap2.workspace.id.as_str(), snap1.workspace.id.as_str()]
+    );
+    let _ = rt.open_workspace(ws1.path()).unwrap();
+    let after_open = rt.list_workspaces().unwrap();
+    assert_eq!(
+        after_open.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
+        vec![snap2.workspace.id.as_str(), snap1.workspace.id.as_str()]
     );
     assert_eq!(snap1.agents.len(), 3);
     assert!(snap1.rooms.iter().any(|r| r.kind == RoomKind::Group));
@@ -758,4 +774,68 @@ async fn language_config_defaults_to_en_and_switches_seed_rooms() {
         .rooms
         .iter()
         .any(|r| r.kind == RoomKind::Group && r.name == "全员大厅"));
+}
+
+#[tokio::test]
+async fn image_attachments_persist_hydrate_and_trigger_mock_reply() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    let alice = snap.agents.iter().find(|a| a.name == "Alice").unwrap();
+    let mut rx = rt.subscribe();
+
+    // Minimal valid 1x1 transparent PNG
+    let sample_b64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let decoded = decode_base64(sample_b64).unwrap();
+    assert_eq!(encode_base64(&decoded), sample_b64);
+
+    let msg = rt
+        .send_message_with_images(
+            &snap.workspace.id,
+            &alice.dm_room_id,
+            "",
+            vec![SendImageInput {
+                name: "board-photo.png".to_string(),
+                mime_type: "image/png".to_string(),
+                data_base64: format!("data:image/png;base64,{sample_b64}"),
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(msg.attachments.len(), 1);
+    assert_eq!(msg.attachments[0].name, "board-photo.png");
+    assert!(msg.attachments[0]
+        .data_url
+        .as_deref()
+        .unwrap_or("")
+        .starts_with("data:image/png;base64,"));
+    assert!(ws1.path().join(&msg.attachments[0].rel_path).is_file());
+    assert!(resolve_attachment_abs_path(ws1.path(), "../secret.png").is_none());
+
+    let listed = rt
+        .list_messages(&snap.workspace.id, &alice.dm_room_id, 20)
+        .unwrap();
+    let saved = listed.iter().find(|m| m.id == msg.id).unwrap();
+    assert_eq!(saved.attachments.len(), 1);
+    assert!(saved.attachments[0]
+        .data_url
+        .as_deref()
+        .unwrap_or("")
+        .contains(sample_b64));
+
+    let agent_reply = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(RuntimeEvent::MessageUpdated { message, .. }) = rx.recv().await {
+                if message.sender_kind == SenderKind::Agent && message.content.contains("board-photo.png")
+                {
+                    return message;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(agent_reply.content.contains("image/png"));
 }

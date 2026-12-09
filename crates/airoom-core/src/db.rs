@@ -1,7 +1,8 @@
 use crate::error::{AiRoomError, Result};
 use crate::models::{
-    Agent, AgentTemplate, ApprovalRequest, ApprovalStatus, CreateRoomInput, Message, PromptOption,
-    Room, RoomKind, RoutingMode, SearchHit, SenderKind, ToolCallRecord, UpsertAgentInput,
+    Agent, AgentTemplate, ApprovalRequest, ApprovalStatus, Attachment, CreateRoomInput, Message,
+    PromptOption, Room, RoomKind, RoutingMode, SearchHit, SenderKind, ToolCallRecord,
+    UpsertAgentInput,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -101,6 +102,7 @@ impl WorkspaceDb {
                 sender_name TEXT NOT NULL,
                 content TEXT NOT NULL,
                 tool_calls_json TEXT NOT NULL,
+                attachments_json TEXT NOT NULL DEFAULT '[]',
                 reply_to_id TEXT,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(room_id) REFERENCES rooms(id) ON DELETE CASCADE
@@ -150,6 +152,10 @@ impl WorkspaceDb {
         );
         let _ = conn.execute(
             "ALTER TABLE approvals ADD COLUMN selected_option TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'",
             [],
         );
 
@@ -209,6 +215,7 @@ impl WorkspaceDb {
                 sender_name: "System".to_string(),
                 content: seed.welcome.to_string(),
                 tool_calls: Vec::new(),
+                attachments: Vec::new(),
                 reply_to_id: None,
                 created_at: Utc::now().to_rfc3339(),
             };
@@ -568,7 +575,7 @@ impl WorkspaceDb {
     pub fn list_messages(&self, room_id: &str, limit: usize) -> Result<Vec<Message>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, room_id, sender_kind, sender_id, sender_name, content, tool_calls_json, reply_to_id, created_at
+            "SELECT id, room_id, sender_kind, sender_id, sender_name, content, tool_calls_json, attachments_json, reply_to_id, created_at
              FROM messages
              WHERE room_id = ?1
              ORDER BY created_at DESC
@@ -583,20 +590,32 @@ impl WorkspaceDb {
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
-                row.get::<_, Option<String>>(7)?,
-                row.get::<_, String>(8)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, String>(9)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, room_id, kind_str, sender_id, sender_name, content, tc_json, reply_to_id, created_at) =
-                row?;
+            let (
+                id,
+                room_id,
+                kind_str,
+                sender_id,
+                sender_name,
+                content,
+                tc_json,
+                att_json,
+                reply_to_id,
+                created_at,
+            ) = row?;
             let sender_kind = match kind_str.as_str() {
                 "user" => SenderKind::User,
                 "agent" => SenderKind::Agent,
                 _ => SenderKind::System,
             };
             let tool_calls: Vec<ToolCallRecord> = serde_json::from_str(&tc_json)?;
+            let attachments: Vec<Attachment> = serde_json::from_str(&att_json).unwrap_or_default();
             out.push(Message {
                 id,
                 room_id,
@@ -605,6 +624,7 @@ impl WorkspaceDb {
                 sender_name,
                 content,
                 tool_calls,
+                attachments,
                 reply_to_id,
                 created_at,
             });
@@ -620,10 +640,20 @@ impl WorkspaceDb {
             SenderKind::System => "system",
         };
         let tc_json = serde_json::to_string(&msg.tool_calls)?;
+        // Persist attachment metadata without inline data_url so SQLite stays small.
+        let stripped_atts: Vec<Attachment> = msg
+            .attachments
+            .iter()
+            .map(|a| Attachment {
+                data_url: None,
+                ..a.clone()
+            })
+            .collect();
+        let att_json = serde_json::to_string(&stripped_atts)?;
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO messages (id, room_id, sender_kind, sender_id, sender_name, content, tool_calls_json, reply_to_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO messages (id, room_id, sender_kind, sender_id, sender_name, content, tool_calls_json, attachments_json, reply_to_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 msg.id,
                 msg.room_id,
@@ -632,6 +662,7 @@ impl WorkspaceDb {
                 msg.sender_name,
                 msg.content,
                 tc_json,
+                att_json,
                 msg.reply_to_id,
                 msg.created_at,
             ],

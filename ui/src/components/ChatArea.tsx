@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Hash,
+  ImagePlus,
   Pause,
   Play,
   Send,
@@ -16,8 +17,25 @@ import {
   X,
 } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
-import type { Agent, ApprovalRequest, Message, Room, RoutingMode, ToolCallRecord } from '../types';
+import type {
+  Agent,
+  ApprovalRequest,
+  Message,
+  Room,
+  RoutingMode,
+  SendImageInput,
+  ToolCallRecord,
+} from '../types';
 import { MarkdownText } from './MarkdownText';
+
+interface PendingImage {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
+const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024;
 
 interface ChatAreaProps {
   lang: Lang;
@@ -26,7 +44,7 @@ interface ChatAreaProps {
   messages: Message[];
   pendingApprovals: ApprovalRequest[];
   highlightedMessageId: string | null;
-  onSendMessage: (content: string) => Promise<void>;
+  onSendMessage: (content: string, images?: SendImageInput[]) => Promise<void>;
   onTogglePause: (paused: boolean) => void;
   onChangeRoutingMode: (mode: RoutingMode) => void;
   onEditRoom: (room: Room) => void;
@@ -56,10 +74,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 }) => {
   const t = getT(lang);
   const [draft, setDraft] = useState('');
+  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
   const [sending, setSending] = useState(false);
   const [mentionFilter, setMentionFilter] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const roomMembers = room
     ? agents.filter((a) => room.member_ids.includes(a.id))
@@ -96,14 +119,67 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     inputRef.current?.focus();
   };
 
+  const appendImageFiles = (fileList: FileList | File[]) => {
+    setImageError(null);
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    for (const file of files) {
+      if (file.size > MAX_IMAGE_FILE_BYTES) {
+        setImageError(t.imageTooLarge(file.name));
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        if (!result) return;
+        setPendingImages((prev) => [
+          ...prev.slice(0, 5),
+          {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            name: file.name || 'pasted-image.png',
+            mimeType: file.type || 'image/png',
+            dataUrl: result,
+          },
+        ]);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) imageFiles.push(f);
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      appendImageFiles(imageFiles);
+    }
+  };
+
   const submit = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || !room || sending) return;
+    if ((!trimmed && pendingImages.length === 0) || !room || sending) return;
+    const imagesToSend: SendImageInput[] = pendingImages.map((img) => ({
+      name: img.name,
+      mime_type: img.mimeType,
+      data_base64: img.dataUrl,
+    }));
     setSending(true);
     setDraft('');
+    setPendingImages([]);
+    setImageError(null);
     setMentionFilter(null);
     try {
-      await onSendMessage(trimmed);
+      await onSendMessage(trimmed, imagesToSend);
+    } catch (err) {
+      setDraft(trimmed);
+      setImageError(String(err));
     } finally {
       setSending(false);
       inputRef.current?.focus();
@@ -126,7 +202,34 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       : [];
 
   return (
-    <main className="flex-1 flex flex-col min-w-0 bg-slate-900/40">
+    <main
+      className="flex-1 flex flex-col min-w-0 bg-slate-900/40 relative"
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          setIsDraggingFile(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setIsDraggingFile(false);
+        }
+      }}
+      onDrop={(e) => {
+        setIsDraggingFile(false);
+        if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+          e.preventDefault();
+          appendImageFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      {isDraggingFile && (
+        <div className="absolute inset-3 z-30 rounded-2xl border-2 border-dashed border-blue-400 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center pointer-events-none">
+          <div className="px-4 py-2 rounded-xl bg-blue-600/20 border border-blue-400/50 text-blue-200 text-sm font-medium">
+            {t.dropImagesHint}
+          </div>
+        </div>
+      )}
       {/* Room Header */}
       <header className="px-4 py-2.5 border-b border-slate-800/80 bg-slate-900/70 flex items-center justify-between gap-3">
         <div className="min-w-0">
@@ -311,8 +414,40 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   >
                     {msg.content ? (
                       <MarkdownText content={msg.content} uiLang={lang} />
-                    ) : (
+                    ) : (msg.attachments?.length ?? 0) > 0 ? null : (
                       <span className="text-xs text-slate-400 italic">{t.thinkingPlaceholder}</span>
+                    )}
+
+                    {/* Image Attachments */}
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {msg.attachments.map((att) =>
+                          att.data_url ? (
+                            <button
+                              key={att.id}
+                              type="button"
+                              onClick={() =>
+                                setLightboxImage({ url: att.data_url!, name: att.name })
+                              }
+                              title={att.name}
+                              className="group relative rounded-lg overflow-hidden border border-slate-700/80 hover:border-blue-400 bg-slate-950 cursor-pointer transition-colors"
+                            >
+                              <img
+                                src={att.data_url}
+                                alt={att.name}
+                                className="max-h-48 max-w-[260px] object-contain block"
+                              />
+                            </button>
+                          ) : (
+                            <span
+                              key={att.id}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-[11px] text-slate-300 border border-slate-700"
+                            >
+                              {att.name}
+                            </span>
+                          ),
+                        )}
+                      </div>
                     )}
 
                     {/* Tool Calls */}
@@ -364,12 +499,77 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </div>
         )}
 
+        {imageError && (
+          <div className="mb-2 text-xs text-rose-300 bg-rose-950/60 border border-rose-500/40 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+            <span>{imageError}</span>
+            <button
+              type="button"
+              onClick={() => setImageError(null)}
+              className="text-rose-300 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {pendingImages.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-2">
+            {pendingImages.map((img) => (
+              <div
+                key={img.id}
+                className="relative group rounded-lg border border-slate-700 bg-slate-950 p-1 flex items-center gap-1.5"
+              >
+                <img
+                  src={img.dataUrl}
+                  alt={img.name}
+                  className="w-12 h-12 rounded object-cover"
+                />
+                <span className="text-[11px] text-slate-300 max-w-[110px] truncate pr-4">
+                  {img.name}
+                </span>
+                <button
+                  type="button"
+                  title={t.removeImage}
+                  onClick={() =>
+                    setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
+                  }
+                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-800 border border-slate-600 text-slate-200 hover:bg-rose-600 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="flex items-end gap-2 bg-slate-950 border border-slate-800 focus-within:border-blue-500/70 rounded-xl p-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                appendImageFiles(e.target.files);
+              }
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            title={t.attachImageTooltip}
+            onClick={() => fileInputRef.current?.click()}
+            className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/80 cursor-pointer shrink-0 transition-colors"
+          >
+            <ImagePlus className="w-4 h-4" />
+          </button>
           <textarea
             ref={inputRef}
             rows={2}
             value={draft}
             onChange={(e) => handleDraftChange(e.target.value)}
+            onPaste={handlePaste}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
@@ -385,7 +585,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           />
           <button
             type="button"
-            disabled={!draft.trim() || sending}
+            disabled={(!draft.trim() && pendingImages.length === 0) || sending}
             onClick={() => void submit()}
             className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
           >
@@ -394,6 +594,35 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </button>
         </div>
       </div>
+
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex flex-col items-center justify-center p-6"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div
+            className="max-w-5xl max-h-full flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-full flex items-center justify-between text-xs text-slate-200 px-1">
+              <span className="truncate font-medium">{lightboxImage.name}</span>
+              <button
+                type="button"
+                title={t.closePreview}
+                onClick={() => setLightboxImage(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={lightboxImage.url}
+              alt={lightboxImage.name}
+              className="max-h-[82vh] max-w-full rounded-xl border border-slate-700 shadow-2xl object-contain bg-slate-950"
+            />
+          </div>
+        </div>
+      )}
     </main>
   );
 };

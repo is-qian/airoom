@@ -111,6 +111,22 @@ export interface ToolCallRecord {
   status: string;
 }
 
+export interface Attachment {
+  id: string;
+  kind: string;
+  name: string;
+  mime_type: string;
+  rel_path: string;
+  size_bytes: number;
+  data_url?: string | null;
+}
+
+export interface SendImageInput {
+  name: string;
+  mime_type: string;
+  data_base64: string;
+}
+
 export interface Message {
   id: string;
   room_id: string;
@@ -119,6 +135,7 @@ export interface Message {
   sender_name: string;
   content: string;
   tool_calls: ToolCallRecord[];
+  attachments?: Attachment[];
   reply_to_id: string | null;
   created_at: string;
 }

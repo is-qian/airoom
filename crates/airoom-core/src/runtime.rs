@@ -1,9 +1,10 @@
 use crate::config::ConfigStore;
 use crate::db::WorkspaceDb;
 use crate::error::{AiRoomError, Result};
+use crate::media::hydrate_message_attachments;
 use crate::models::{
-    Agent, CreateRoomInput, GlobalConfig, Message, Room, RuntimeEvent, SearchHit, SerialPortInfo,
-    SerialSessionStatus, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    Agent, CreateRoomInput, GlobalConfig, Message, Room, RuntimeEvent, SearchHit, SendImageInput,
+    SerialPortInfo, SerialSessionStatus, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use crate::orchestrator::RoomOrchestrator;
 use crate::tools::serial::SerialManager;
@@ -85,6 +86,10 @@ impl AppRuntime {
         self.config_store.update_workspace_color(workspace_id, color)
     }
 
+    pub fn reorder_workspaces(&self, ordered_ids: Vec<String>) -> Result<Vec<WorkspaceInfo>> {
+        self.config_store.reorder_workspaces(&ordered_ids)
+    }
+
     fn get_or_load_workspace(&self, workspace_id: &str) -> Result<Arc<WorkspaceRuntime>> {
         if let Some(existing) = self.workspaces.get(workspace_id) {
             return Ok(Arc::clone(existing.value()));
@@ -154,7 +159,12 @@ impl AppRuntime {
         limit: usize,
     ) -> Result<Vec<Message>> {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
-        ws_rt.db.list_messages(room_id, limit)
+        let ws_root = Path::new(&ws_rt.info.path);
+        let mut msgs = ws_rt.db.list_messages(room_id, limit)?;
+        for msg in &mut msgs {
+            hydrate_message_attachments(ws_root, msg);
+        }
+        Ok(msgs)
     }
 
     pub async fn send_message(
@@ -164,10 +174,22 @@ impl AppRuntime {
         content: &str,
         reply_to_id: Option<String>,
     ) -> Result<Message> {
+        self.send_message_with_images(workspace_id, room_id, content, Vec::new(), reply_to_id)
+            .await
+    }
+
+    pub async fn send_message_with_images(
+        &self,
+        workspace_id: &str,
+        room_id: &str,
+        content: &str,
+        images: Vec<SendImageInput>,
+        reply_to_id: Option<String>,
+    ) -> Result<Message> {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
         ws_rt
             .orchestrator
-            .handle_user_message(room_id, content, reply_to_id)
+            .handle_user_message_with_images(room_id, content, images, reply_to_id)
             .await
     }
 

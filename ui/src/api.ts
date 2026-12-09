@@ -9,6 +9,7 @@ import type {
   Room,
   RuntimeEvent,
   SearchHit,
+  SendImageInput,
   SerialPortInfo,
   SerialSessionStatus,
   UpsertAgentInput,
@@ -30,6 +31,8 @@ export const api = {
     invoke<void>('remove_workspace', { workspaceId }),
   setWorkspaceColor: (workspaceId: string, color: string) =>
     invoke<WorkspaceInfo>('set_workspace_color', { workspaceId, color }),
+  reorderWorkspaces: (orderedIds: string[]) =>
+    invoke<WorkspaceInfo[]>('reorder_workspaces', { orderedIds }),
 
   getGlobalConfig: () => invoke<GlobalConfig>('get_global_config'),
   saveGlobalConfig: (config: GlobalConfig) =>
@@ -42,8 +45,9 @@ export const api = {
     roomId: string,
     content: string,
     replyToId: string | null = null,
+    images: SendImageInput[] = [],
   ) =>
-    invoke<Message>('send_message', { workspaceId, roomId, content, replyToId }),
+    invoke<Message>('send_message', { workspaceId, roomId, content, replyToId, images }),
 
   upsertAgent: (workspaceId: string, input: UpsertAgentInput) =>
     invoke<Agent>('upsert_agent', { workspaceId, input }),

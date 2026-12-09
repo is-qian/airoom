@@ -67,6 +67,11 @@ export const enMessages: TranslationMessages = {
   approveBtn: 'Approve',
   rejectBtn: 'Reject',
   toolArgsLabel: 'Args:',
+  attachImageTooltip: 'Attach image (upload, drag & drop, or Ctrl+V paste)',
+  removeImage: 'Remove image',
+  closePreview: 'Close preview',
+  dropImagesHint: 'Drop image(s) to attach',
+  imageTooLarge: (name: string) => `Image "${name}" exceeds the 15 MB limit`,
 
   // RightPanel
   serialWorkbench: 'Host Serial Workbench',

@@ -1,6 +1,6 @@
 use super::{
-    ask_user_interaction, build_cli_prompt, effective_cli_tokens, effective_model,
-    spawn_ndjson_cli, write_ndjson, CliTurnContext, CliTurnResult,
+    ask_user_interaction, build_cli_prompt, collect_prompt_images, effective_cli_tokens,
+    effective_model, spawn_ndjson_cli, write_ndjson, CliTurnContext, CliTurnResult,
 };
 use crate::error::{AiRoomError, Result};
 use crate::models::{PromptOption, ToolCallRecord};
@@ -117,10 +117,18 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         build_cli_prompt(&history_msgs)
     };
 
+    let mut input_items = vec![json!({ "type": "text", "text": prompt_text })];
+    for img in collect_prompt_images(ctx.messages) {
+        input_items.push(json!({
+            "type": "localImage",
+            "path": img.abs_path.to_string_lossy()
+        }));
+    }
+
     let mut turn_params = json!({
         "threadId": thread_id,
         "cwd": ctx.workspace_root.to_string_lossy(),
-        "input": [{ "type": "text", "text": prompt_text }]
+        "input": input_items
     });
     if !model.is_empty() {
         turn_params["model"] = Value::String(model);

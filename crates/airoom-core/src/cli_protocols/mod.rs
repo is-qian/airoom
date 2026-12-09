@@ -3,7 +3,10 @@ pub mod claude_stream;
 pub mod codex_app_server;
 
 use crate::error::{AiRoomError, Result};
-use crate::llm::{build_augmented_path, format_messages_for_cli, resolve_codex_executable, split_cli_tokens, LlmMessage};
+use crate::llm::{
+    build_augmented_path, format_messages_for_cli, resolve_codex_executable, split_cli_tokens,
+    LlmImage, LlmMessage,
+};
 use crate::models::{PromptOption, ProviderConfig, ProviderKind, ToolCallRecord};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -75,6 +78,23 @@ pub(crate) fn effective_model(provider: &ProviderConfig, model: &str) -> String 
 
 pub(crate) fn build_cli_prompt(messages: &[LlmMessage]) -> String {
     format_messages_for_cli(messages)
+}
+
+pub(crate) fn collect_prompt_images(messages: &[LlmMessage]) -> Vec<&LlmImage> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for msg in messages {
+        for img in &msg.images {
+            if seen.insert(img.abs_path.clone()) {
+                out.push(img);
+            }
+        }
+    }
+    if out.len() > 6 {
+        out.split_off(out.len() - 6)
+    } else {
+        out
+    }
 }
 
 pub(crate) fn find_executable(raw_bin: &str, search_path: &str) -> PathBuf {
