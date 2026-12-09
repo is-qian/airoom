@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="55%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#6366f1" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0.85"/>
+    </linearGradient>
+    <linearGradient id="backBubble" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="frontBubble" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e2e8f0"/>
+    </linearGradient>
+    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#020617" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+
+  <!-- Outer rounded squircle -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bgGrad)" stroke="url(#ringGrad)" stroke-width="14"/>
+
+  <!-- Subtle radial glow -->
+  <circle cx="170" cy="160" r="140" fill="#38bdf8" opacity="0.10"/>
+  <circle cx="350" cy="340" r="150" fill="#6366f1" opacity="0.14"/>
+
+  <!-- Back-left chat bubble (secondary AI) -->
+  <g filter="url(#softShadow)">
+    <path d="M108 156 C108 124 134 98 166 98 L302 98 C334 98 360 124 360 156 L360 232 C360 264 334 290 302 290 L194 290 L132 332 L144 286 C122 276 108 256 108 232 Z"
+          fill="url(#backBubble)" opacity="0.92"/>
+  </g>
+
+  <!-- Front-right chat bubble (foreground workspace / multi-agent hub) -->
+  <g filter="url(#softShadow)">
+    <path d="M158 228 C158 196 184 170 216 170 L352 170 C384 170 410 196 410 228 L410 306 C410 338 384 364 352 364 L366 408 L302 364 L216 364 C184 364 158 338 158 306 Z"
+          fill="url(#frontBubble)"/>
+  </g>
+
+  <!-- Connection triangle between 3 AI agents inside front bubble -->
+  <path d="M232 272 L284 236 L336 272 Z" fill="none" stroke="#94a3b8" stroke-width="7" stroke-linejoin="round" opacity="0.6"/>
+
+  <!-- Three colored AI agent nodes -->
+  <circle cx="232" cy="272" r="20" fill="#3b82f6"/>
+  <circle cx="284" cy="236" r="20" fill="#10b981"/>
+  <circle cx="336" cy="272" r="20" fill="#f59e0b"/>
+
+  <!-- Tiny hardware/serial pulse accent dot in back bubble -->
+  <circle cx="164" cy="148" r="10" fill="#ffffff" opacity="0.85"/>
+  <rect x="188" y="141" width="96" height="14" rx="7" fill="#ffffff" opacity="0.72"/>
+</svg>

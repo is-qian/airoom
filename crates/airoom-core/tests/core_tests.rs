@@ -1,0 +1,732 @@
+use airoom_core::cli_protocols::claude_stream::build_claude_stream_args;
+use airoom_core::cli_protocols::codex_app_server::map_codex_policies;
+use airoom_core::config::ConfigStore;
+use airoom_core::llm::{
+    build_agy_exec_args, build_claude_exec_args, build_codex_exec_args,
+    parse_claude_json_output, resolve_codex_executable,
+};
+use airoom_core::models::{
+    CreateRoomInput, ProviderConfig, ProviderKind, RoomKind, RoutingMode, RuntimeEvent,
+    SenderKind, UpsertAgentInput,
+};
+use airoom_core::runtime::AppRuntime;
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::{timeout, Duration};
+use tokio_serial::SerialStream;
+
+fn make_runtime() -> (TempDir, TempDir, TempDir, AppRuntime) {
+    let global_dir = TempDir::new().unwrap();
+    let ws1_dir = TempDir::new().unwrap();
+    let ws2_dir = TempDir::new().unwrap();
+    let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
+    let rt = AppRuntime::with_config_store(store).unwrap();
+    (global_dir, ws1_dir, ws2_dir, rt)
+}
+
+#[tokio::test]
+async fn multi_workspace_isolation_and_seeded_chatrooms() {
+    let (_g, ws1, ws2, rt) = make_runtime();
+
+    let snap1 = rt.open_workspace(ws1.path()).unwrap();
+    let snap2 = rt.open_workspace(ws2.path()).unwrap();
+
+    assert_ne!(snap1.workspace.id, snap2.workspace.id);
+    assert!(snap1.workspace.color.is_some());
+    assert!(snap2.workspace.color.is_some());
+    assert_ne!(snap1.workspace.color, snap2.workspace.color);
+
+    let custom_colored = rt
+        .set_workspace_color(&snap1.workspace.id, "#ec4899".to_string())
+        .unwrap();
+    assert_eq!(custom_colored.color.as_deref(), Some("#ec4899"));
+    assert_eq!(
+        rt.get_workspace_snapshot(&snap1.workspace.id)
+            .unwrap()
+            .workspace
+            .color
+            .as_deref(),
+        Some("#ec4899")
+    );
+    assert_eq!(snap1.agents.len(), 3);
+    assert!(snap1.rooms.iter().any(|r| r.kind == RoomKind::Group));
+    assert_eq!(
+        snap1.rooms.iter().filter(|r| r.kind == RoomKind::Dm).count(),
+        3
+    );
+
+    // Send a message in workspace 1 and verify it does not leak into workspace 2
+    let group1 = snap1
+        .rooms
+        .iter()
+        .find(|r| r.kind == RoomKind::Group)
+        .unwrap()
+        .clone();
+    let group2 = snap2
+        .rooms
+        .iter()
+        .find(|r| r.kind == RoomKind::Group)
+        .unwrap()
+        .clone();
+
+    rt.send_message(&snap1.workspace.id, &group1.id, "项目A的独家串口测试指令", None)
+        .await
+        .unwrap();
+
+    // Wait briefly for mock agents to respond
+    tokio::time::sleep(Duration::from_millis(350)).await;
+
+    let msgs1 = rt.list_messages(&snap1.workspace.id, &group1.id, 50).unwrap();
+    let msgs2 = rt.list_messages(&snap2.workspace.id, &group2.id, 50).unwrap();
+
+    assert!(msgs1.iter().any(|m| m.content.contains("项目A的独家串口测试指令")));
+    assert!(!msgs2.iter().any(|m| m.content.contains("项目A的独家串口测试指令")));
+
+    // Cross-workspace Chinese search should find hit in workspace 1
+    let hits = rt.search_messages(None, "独家串口测试", 20).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].workspace_id, snap1.workspace.id);
+}
+
+#[tokio::test]
+async fn dm_and_group_creation_and_pause_control() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+
+    let custom_agent = rt
+        .upsert_agent(
+            &snap.workspace.id,
+            UpsertAgentInput {
+                id: None,
+                name: "David".to_string(),
+                role: "驱动工程师".to_string(),
+                avatar: "🛠️".to_string(),
+                color: "#8b5cf6".to_string(),
+                system_prompt: "你是 David".to_string(),
+                provider_id: "mock".to_string(),
+                model: "mock-collab-v1".to_string(),
+                extra_cli_args: String::new(),
+                can_use_fs: true,
+                can_use_shell: false,
+                can_use_serial: false,
+                require_approval_for_write: true,
+            },
+        )
+        .unwrap();
+
+    // Newly added agent should automatically be added to the default all-members group (#全员大厅)
+    let after_snap = rt.get_workspace_snapshot(&snap.workspace.id).unwrap();
+    let all_hall = after_snap
+        .rooms
+        .iter()
+        .find(|r| r.kind == RoomKind::Group && r.name == "全员大厅")
+        .expect("Default all-members group should exist");
+    assert!(all_hall.member_ids.contains(&custom_agent.id));
+
+    // DM room exists for the new agent
+    let dm_msgs_before = rt
+        .list_messages(&snap.workspace.id, &custom_agent.dm_room_id, 20)
+        .unwrap();
+    assert!(dm_msgs_before.is_empty());
+
+    rt.send_message(
+        &snap.workspace.id,
+        &custom_agent.dm_room_id,
+        "单独给David布置任务",
+        None,
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let dm_msgs_after = rt
+        .list_messages(&snap.workspace.id, &custom_agent.dm_room_id, 20)
+        .unwrap();
+    assert!(dm_msgs_after.len() >= 2);
+    assert!(dm_msgs_after
+        .iter()
+        .any(|m| m.sender_kind == SenderKind::Agent && m.sender_name == "David"));
+
+    // Create custom group and test pause
+    let custom_group = rt
+        .create_room(
+            &snap.workspace.id,
+            CreateRoomInput {
+                name: "驱动攻关群".to_string(),
+                topic: "排查 DMA 中断".to_string(),
+                member_ids: vec![custom_agent.id.clone()],
+                routing_mode: RoutingMode::MentionsOnly,
+                max_auto_turns: Some(3),
+            },
+        )
+        .unwrap();
+
+    let paused = rt
+        .set_room_paused(&snap.workspace.id, &custom_group.id, true)
+        .unwrap();
+    assert!(paused.is_paused);
+
+    rt.send_message(&snap.workspace.id, &custom_group.id, "暂停时发的消息", None)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // While paused, no AI reply should be generated
+    let paused_msgs = rt
+        .list_messages(&snap.workspace.id, &custom_group.id, 20)
+        .unwrap();
+    assert_eq!(paused_msgs.len(), 1);
+}
+
+#[tokio::test]
+async fn approval_gate_handles_serial_write_and_pty_pair() {
+    let (_g, ws1, ws2, rt) = make_runtime();
+    let snap1 = rt.open_workspace(ws1.path()).unwrap();
+    let snap2 = rt.open_workspace(ws2.path()).unwrap();
+
+    // Create a virtual PTY pair to test real async serial communication without hardware
+    let (master, mut slave) = SerialStream::pair().unwrap();
+    rt.serial_manager()
+        .install_stream(&snap1.workspace.id, "/dev/pts/mock0", 115200, None, master)
+        .unwrap();
+
+    // Another workspace cannot steal the already-locked port
+    let steal_err = rt
+        .serial_manager()
+        .open_port(&snap2.workspace.id, "/dev/pts/mock0", 115200, None)
+        .await;
+    assert!(steal_err.is_err());
+
+    let mut rx_events = rt.subscribe();
+    let bob = snap1.agents.iter().find(|a| a.name == "Bob").unwrap().clone();
+
+    // Ask Bob in DM to send a serial command -> triggers Mock tool call `serial_write` -> requires approval
+    rt.send_message(
+        &snap1.workspace.id,
+        &bob.dm_room_id,
+        "请向串口发送 AT+INFO 测试指令",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let approval_id = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(RuntimeEvent::ApprovalRequested { approval }) = rx_events.recv().await {
+                return approval.id;
+            }
+        }
+    })
+    .await
+    .expect("Expected approval request for serial_write");
+
+    // Approve the serial write!
+    rt.resolve_approval(&snap1.workspace.id, &approval_id, true)
+        .unwrap();
+
+    // Device side (slave) should receive "AT+INFO\r\n"
+    let mut device_buf = [0u8; 64];
+    let n = timeout(Duration::from_secs(2), slave.read(&mut device_buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let received = String::from_utf8_lossy(&device_buf[..n]);
+    assert!(received.contains("AT+INFO"));
+
+    // Device responds "OK\r\n", host serial buffer captures it
+    slave.write_all(b"OK_DEVICE_READY\r\n").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let logs = rt
+        .serial_manager()
+        .read_recent_logs(&snap1.workspace.id, 10)
+        .unwrap();
+    assert!(logs.iter().any(|l| l.direction == "rx" && l.data.contains("OK_DEVICE_READY")));
+
+    rt.close_serial_port(&snap1.workspace.id).await;
+}
+
+#[test]
+fn codex_cli_provider_and_args_generation() {
+    let global_dir = TempDir::new().unwrap();
+    // Simulate older config.json without codex-cli
+    std::fs::write(
+        global_dir.path().join("config.json"),
+        r#"{"providers":[{"id":"mock","name":"Mock","kind":"mock","base_url":"","api_key":"","default_model":"mock"}],"agent_templates":[],"default_max_auto_turns":4}"#,
+    )
+    .unwrap();
+
+    let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
+    let loaded = store.load_global_config().unwrap();
+    let codex = loaded
+        .providers
+        .iter()
+        .find(|p| p.id == "codex-cli")
+        .expect("codex-cli should be merged automatically");
+    assert_eq!(codex.kind, ProviderKind::CodexCli);
+
+    let ws_dir = TempDir::new().unwrap();
+    let out_file = ws_dir.path().join("out.txt");
+    let args = build_codex_exec_args(
+        &ProviderConfig {
+            id: "codex-cli".to_string(),
+            name: "Codex".to_string(),
+            kind: ProviderKind::CodexCli,
+            base_url: "codex".to_string(),
+            api_key: String::new(),
+            default_model: "kimi-k3.1-pro".to_string(),
+            cli_args: "--dangerously-bypass-approvals-and-sandbox".to_string(),
+        },
+        "kimi-k3.1-pro",
+        "--dangerously-bypass-approvals-and-sandbox",
+        ws_dir.path(),
+        &out_file,
+    );
+
+    assert_eq!(args[0], "exec");
+    assert!(args.contains(&"--skip-git-repo-check".to_string()));
+    assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+    assert!(args.windows(2).any(|w| w[0] == "--model" && w[1] == "kimi-k3.1-pro"));
+    assert_eq!(args.last().map(String::as_str), Some("-"));
+}
+
+#[test]
+fn claude_cli_provider_args_and_output() {
+    let global_dir = TempDir::new().unwrap();
+    std::fs::write(
+        global_dir.path().join("config.json"),
+        r#"{"providers":[],"agent_templates":[],"default_max_auto_turns":4}"#,
+    )
+    .unwrap();
+    let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
+    let loaded = store.load_global_config().unwrap();
+    let claude = loaded
+        .providers
+        .iter()
+        .find(|provider| provider.id == "claude-cli")
+        .expect("claude-cli should be merged automatically");
+    assert_eq!(claude.kind, ProviderKind::ClaudeCli);
+    assert_eq!(claude.default_model, "glm-5.4");
+
+    let args = build_claude_exec_args(claude, "glm-5.4", "");
+    assert!(args.contains(&"--print".to_string()));
+    assert!(args.windows(2).any(|pair| pair == ["--output-format", "json"]));
+    assert!(args.windows(2).any(|pair| pair == ["--model", "glm-5.4"]));
+    assert!(args.contains(&"--dangerously-skip-permissions".to_string()));
+
+    let reply = parse_claude_json_output(
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"接入完成"}"#,
+    )
+    .unwrap();
+    assert_eq!(reply, "接入完成");
+    assert!(parse_claude_json_output(
+        r#"{"type":"result","subtype":"error","is_error":true,"result":"模型不可用"}"#,
+    )
+    .is_err());
+}
+
+#[test]
+fn resolve_codex_executable_bypasses_codex_js_shim() {
+    let root = TempDir::new().unwrap();
+    let pkg_root = root.path().join("lib/node_modules/@openai/codex");
+    let shim_js = pkg_root.join("bin/codex.js");
+    std::fs::create_dir_all(shim_js.parent().unwrap()).unwrap();
+    std::fs::write(&shim_js, "// js wrapper").unwrap();
+
+    let (arch_dir, triple) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => ("codex-linux-x64", "x86_64-unknown-linux-musl"),
+        ("linux", "aarch64") => ("codex-linux-arm64", "aarch64-unknown-linux-musl"),
+        _ => return,
+    };
+    let native_bin = pkg_root
+        .join("node_modules/@openai")
+        .join(arch_dir)
+        .join("vendor")
+        .join(triple)
+        .join("bin/codex");
+    std::fs::create_dir_all(native_bin.parent().unwrap()).unwrap();
+    std::fs::write(&native_bin, "ELF").unwrap();
+
+    let bin_dir = root.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&shim_js, bin_dir.join("codex")).unwrap();
+
+    let (resolved, managed_root) =
+        resolve_codex_executable("codex", bin_dir.to_str().unwrap());
+    assert_eq!(
+        std::fs::canonicalize(resolved).unwrap(),
+        std::fs::canonicalize(&native_bin).unwrap()
+    );
+    assert_eq!(
+        managed_root.map(|p| std::fs::canonicalize(p).unwrap()),
+        Some(std::fs::canonicalize(&pkg_root).unwrap())
+    );
+}
+
+#[test]
+fn agy_cli_provider_and_args_generation() {
+    let global_dir = TempDir::new().unwrap();
+    std::fs::write(
+        global_dir.path().join("config.json"),
+        r#"{"providers":[],"agent_templates":[],"default_max_auto_turns":4}"#,
+    )
+    .unwrap();
+    let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
+    let loaded = store.load_global_config().unwrap();
+    let agy = loaded
+        .providers
+        .iter()
+        .find(|p| p.id == "agy-cli")
+        .expect("agy-cli should be merged automatically");
+    assert_eq!(agy.kind, ProviderKind::AgyCli);
+
+    let ws_dir = TempDir::new().unwrap();
+    let args_with_model = build_agy_exec_args(agy, "gemini-2.5-pro", "", ws_dir.path());
+    assert!(args_with_model.contains(&"--print".to_string()));
+    assert!(args_with_model
+        .windows(2)
+        .any(|w| w == ["--output-format", "text"]));
+    assert!(args_with_model
+        .windows(2)
+        .any(|w| w == ["--model", "gemini-2.5-pro"]));
+    assert!(args_with_model.contains(&"--dangerously-skip-permissions".to_string()));
+    assert!(args_with_model.contains(&"--disable-slash-commands".to_string()));
+
+    let args_default = build_agy_exec_args(agy, "", "", ws_dir.path());
+    assert!(!args_default.iter().any(|a| a == "--model"));
+}
+
+#[tokio::test]
+async fn bidirectional_codex_app_server_streams_and_handles_choice_and_approval() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    let script = ws1.path().join("fake_codex.py");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"userAgent": "fake"}}), flush=True)
+    elif method == "thread/start":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"thread": {"id": "th_1"}}}), flush=True)
+    elif method == "turn/start":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"turn": {"id": "tu_1"}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {"threadId": "th_1", "turnId": "tu_1", "itemId": "it_1", "delta": "请先选择路线："}}), flush=True)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": 91,
+            "method": "item/tool/requestUserInput",
+            "params": {
+                "threadId": "th_1",
+                "turnId": "tu_1",
+                "itemId": "it_q",
+                "isBlocking": True,
+                "questions": [{
+                    "id": "route",
+                    "header": "方案选择",
+                    "question": "请选择开发路线",
+                    "options": [
+                        {"label": "方案A", "description": "快速原型"},
+                        {"label": "方案B", "description": "完整架构"}
+                    ]
+                }]
+            }
+        }), flush=True)
+    elif msg.get("id") == 91:
+        chosen = msg["result"]["answers"]["route"]["answers"][0]
+        print(json.dumps({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {"threadId": "th_1", "turnId": "tu_1", "itemId": "it_1", "delta": f"已按[{chosen}]执行"}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "th_1", "turn": {"id": "tu_1", "status": "completed"}}}), flush=True)
+        break
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut cfg = rt.get_global_config().unwrap();
+    let codex_p = cfg.providers.iter_mut().find(|p| p.id == "codex-cli").unwrap();
+    codex_p.base_url = script.to_string_lossy().to_string();
+    rt.save_global_config(cfg).unwrap();
+
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    let agent = rt
+        .upsert_agent(
+            &snap.workspace.id,
+            UpsertAgentInput {
+                id: None,
+                name: "CodexTester".to_string(),
+                role: "Codex".to_string(),
+                avatar: "⚡".to_string(),
+                color: "#3b82f6".to_string(),
+                system_prompt: "test".to_string(),
+                provider_id: "codex-cli".to_string(),
+                model: "kimi-k3.1-pro".to_string(),
+                extra_cli_args: "--sandbox workspace-write".to_string(),
+                can_use_fs: true,
+                can_use_shell: false,
+                can_use_serial: false,
+                require_approval_for_write: true,
+            },
+        )
+        .unwrap();
+
+    let mut rx = rt.subscribe();
+    rt.send_message(&snap.workspace.id, &agent.dm_room_id, "开始设计", None)
+        .await
+        .unwrap();
+
+    let approval = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(RuntimeEvent::ApprovalRequested { approval }) = rx.recv().await {
+                return approval;
+            }
+        }
+    })
+    .await
+    .expect("Expected choice card from Codex app-server");
+
+    assert_eq!(approval.kind, "choice");
+    assert_eq!(approval.options.len(), 2);
+
+    rt.resolve_interaction(
+        &snap.workspace.id,
+        &approval.id,
+        true,
+        Some("方案B".to_string()),
+    )
+    .unwrap();
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(RuntimeEvent::MessageUpdated { message, .. }) = rx.recv().await {
+                if message.content.contains("已按[方案B]执行") {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("Expected Codex final message confirming 方案B");
+}
+
+#[tokio::test]
+async fn bidirectional_agy_acp_and_claude_stream_json_protocols() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+
+    // 1. Fake agy acp server
+    let agy_script = ws1.path().join("fake_agy.py");
+    std::fs::write(
+        &agy_script,
+        r#"#!/usr/bin/env python3
+import json, sys
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "sess_1"}}), flush=True)
+    elif method == "session/set_model":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
+    elif method == "session/prompt":
+        prompt_id = msg["id"]
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ACP回复："}}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {"sessionId": "sess_1", "toolCall": {"title": "运行测试"}, "options": [{"optionId": "allow_once", "name": "允许一次", "kind": "allow_once"}, {"optionId": "reject", "name": "拒绝", "kind": "reject_once"}]}}), flush=True)
+        for reply_raw in sys.stdin:
+            rep = json.loads(reply_raw)
+            if rep.get("id") == 77:
+                opt = rep["result"]["outcome"].get("optionId", "none")
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"权限[{opt}]已处理"}}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}}), flush=True)
+                break
+        break
+"#,
+    )
+    .unwrap();
+
+    // 2. Fake claude stream-json process
+    let claude_script = ws1.path().join("fake_claude.py");
+    std::fs::write(
+        &claude_script,
+        r#"#!/usr/bin/env python3
+import json, sys
+
+first = json.loads(sys.stdin.readline())
+assert first["type"] == "user"
+print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Claude流式："}}}), flush=True)
+print(json.dumps({"type": "control_request", "request_id": "req_c1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [{"question": "选择框架", "options": [{"label": "Rust", "description": "高性能"}, {"label": "Go", "description": "简洁"}]}]}}}), flush=True)
+ctrl = json.loads(sys.stdin.readline())
+ans = ctrl["response"]["response"]["updatedInput"]["answers"]["选择框架"]
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": f"Claude流式：已选{ans}"}), flush=True)
+"#,
+    )
+    .unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&agy_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&claude_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut cfg = rt.get_global_config().unwrap();
+    cfg.providers
+        .iter_mut()
+        .find(|p| p.id == "agy-cli")
+        .unwrap()
+        .base_url = agy_script.to_string_lossy().to_string();
+    cfg.providers
+        .iter_mut()
+        .find(|p| p.id == "claude-cli")
+        .unwrap()
+        .base_url = claude_script.to_string_lossy().to_string();
+    rt.save_global_config(cfg).unwrap();
+
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    let agy_agent = rt
+        .upsert_agent(
+            &snap.workspace.id,
+            UpsertAgentInput {
+                id: None,
+                name: "AgyBot".to_string(),
+                role: "Agy".to_string(),
+                avatar: "🛸".to_string(),
+                color: "#6366f1".to_string(),
+                system_prompt: "test".to_string(),
+                provider_id: "agy-cli".to_string(),
+                model: "gemini-2.5-pro".to_string(),
+                extra_cli_args: String::new(),
+                can_use_fs: true,
+                can_use_shell: false,
+                can_use_serial: false,
+                require_approval_for_write: true,
+            },
+        )
+        .unwrap();
+
+    let mut rx = rt.subscribe();
+    rt.send_message(&snap.workspace.id, &agy_agent.dm_room_id, "测试ACP", None)
+        .await
+        .unwrap();
+
+    let acp_app = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(RuntimeEvent::ApprovalRequested { approval }) = rx.recv().await {
+                if approval.agent_id == agy_agent.id {
+                    return approval;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    rt.resolve_interaction(
+        &snap.workspace.id,
+        &acp_app.id,
+        true,
+        Some("allow_once".to_string()),
+    )
+    .unwrap();
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(RuntimeEvent::MessageUpdated { message, .. }) = rx.recv().await {
+                if message.content.contains("权限[allow_once]已处理") {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    // Test Claude stream-json AskUserQuestion
+    let claude_agent = rt
+        .upsert_agent(
+            &snap.workspace.id,
+            UpsertAgentInput {
+                id: None,
+                name: "ClaudeBot".to_string(),
+                role: "Claude".to_string(),
+                avatar: "🟠".to_string(),
+                color: "#f97316".to_string(),
+                system_prompt: "test".to_string(),
+                provider_id: "claude-cli".to_string(),
+                model: "glm-5.4".to_string(),
+                extra_cli_args: "--permission-mode default".to_string(),
+                can_use_fs: true,
+                can_use_shell: false,
+                can_use_serial: false,
+                require_approval_for_write: true,
+            },
+        )
+        .unwrap();
+
+    rt.send_message(
+        &snap.workspace.id,
+        &claude_agent.dm_room_id,
+        "测试Claude双向",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let claude_choice = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(RuntimeEvent::ApprovalRequested { approval }) = rx.recv().await {
+                if approval.agent_id == claude_agent.id {
+                    return approval;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(claude_choice.kind, "choice");
+    rt.resolve_interaction(
+        &snap.workspace.id,
+        &claude_choice.id,
+        true,
+        Some("Rust".to_string()),
+    )
+    .unwrap();
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(RuntimeEvent::MessageUpdated { message, .. }) = rx.recv().await {
+                if message.content.contains("已选Rust") {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    // Also verify policy & args helpers
+    assert_eq!(
+        map_codex_policies(&["--sandbox".into(), "read-only".into()]),
+        ("on-request", "read-only")
+    );
+    let stream_args = build_claude_stream_args(
+        &ProviderConfig {
+            id: "claude-cli".into(),
+            name: "Claude".into(),
+            kind: ProviderKind::ClaudeCli,
+            base_url: "claude".into(),
+            api_key: String::new(),
+            default_model: "glm-5.4".into(),
+            cli_args: "--permission-mode default".into(),
+        },
+        "glm-5.4",
+        "",
+    );
+    assert!(stream_args.contains(&"stdio".to_string()));
+}

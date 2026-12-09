@@ -1,0 +1,18 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Frontend dependencies & build output
+ui/node_modules/
+ui/dist/
+
+# Local runtime state & databases
+.airoom/
+*.db
+*.db-shm
+*.db-wal
+
+# OS / editor noise
+.DS_Store
+*.swp
+*.swo

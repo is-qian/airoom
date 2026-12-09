@@ -1,0 +1,276 @@
+use crate::error::{AiRoomError, Result};
+use crate::models::{GlobalConfig, WorkspaceConfig, WorkspaceInfo};
+use chrono::Utc;
+use std::fs;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+const WORKSPACE_PALETTE: &[&str] = &[
+    "#3b82f6", // Blue
+    "#10b981", // Emerald
+    "#f59e0b", // Amber
+    "#ec4899", // Pink
+    "#8b5cf6", // Violet
+    "#06b6d4", // Cyan
+    "#f97316", // Orange
+    "#14b8a6", // Teal
+];
+
+fn pick_distinct_workspace_color(existing: &[WorkspaceInfo], seed: &str) -> String {
+    for &c in WORKSPACE_PALETTE {
+        if !existing.iter().any(|w| w.color.as_deref() == Some(c)) {
+            return c.to_string();
+        }
+    }
+    let idx = seed
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize))
+        % WORKSPACE_PALETTE.len();
+    WORKSPACE_PALETTE[idx].to_string()
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigStore {
+    global_dir: PathBuf,
+}
+
+impl ConfigStore {
+    pub fn new() -> Result<Self> {
+        let home = dirs::home_dir()
+            .ok_or_else(|| AiRoomError::Other("Cannot determine home directory".to_string()))?;
+        Self::with_global_dir(home.join(".airoom"))
+    }
+
+    pub fn with_global_dir(global_dir: PathBuf) -> Result<Self> {
+        fs::create_dir_all(&global_dir)?;
+        let store = Self { global_dir };
+        if !store.global_config_path().exists() {
+            store.save_global_config(&GlobalConfig::default())?;
+        }
+        if !store.registry_path().exists() {
+            store.save_registry(&[])?;
+        }
+        Ok(store)
+    }
+
+    pub fn global_dir(&self) -> &Path {
+        &self.global_dir
+    }
+
+    fn global_config_path(&self) -> PathBuf {
+        self.global_dir.join("config.json")
+    }
+
+    fn registry_path(&self) -> PathBuf {
+        self.global_dir.join("workspaces.json")
+    }
+
+    pub fn load_global_config(&self) -> Result<GlobalConfig> {
+        let path = self.global_config_path();
+        if !path.exists() {
+            let cfg = GlobalConfig::default();
+            self.save_global_config(&cfg)?;
+            return Ok(cfg);
+        }
+        let raw = fs::read_to_string(path)?;
+        let mut cfg: GlobalConfig = serde_json::from_str(&raw)?;
+        let mut changed = false;
+        for default_provider in GlobalConfig::default().providers {
+            if !cfg.providers.iter().any(|p| p.id == default_provider.id) {
+                cfg.providers.push(default_provider);
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = self.save_global_config(&cfg);
+        }
+        Ok(cfg)
+    }
+
+    pub fn save_global_config(&self, config: &GlobalConfig) -> Result<()> {
+        let json = serde_json::to_string_pretty(config)?;
+        fs::write(self.global_config_path(), json)?;
+        Ok(())
+    }
+
+    pub fn list_workspaces(&self) -> Result<Vec<WorkspaceInfo>> {
+        let path = self.registry_path();
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let raw = fs::read_to_string(path)?;
+        let mut list: Vec<WorkspaceInfo> = serde_json::from_str(&raw)?;
+        let mut changed = false;
+        let snapshot = list.clone();
+        for (idx, item) in list.iter_mut().enumerate() {
+            if item.color.as_deref().unwrap_or("").is_empty() {
+                let mut others = snapshot.clone();
+                others.remove(idx);
+                let picked = pick_distinct_workspace_color(&others, &item.id);
+                item.color = Some(picked);
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = self.save_registry(&list);
+        }
+        list.sort_by(|a, b| b.last_opened_at.cmp(&a.last_opened_at));
+        Ok(list)
+    }
+
+    fn save_registry(&self, list: &[WorkspaceInfo]) -> Result<()> {
+        let json = serde_json::to_string_pretty(list)?;
+        fs::write(self.registry_path(), json)?;
+        Ok(())
+    }
+
+    pub fn register_or_open_workspace(&self, dir: &Path) -> Result<WorkspaceInfo> {
+        if !dir.exists() {
+            return Err(AiRoomError::NotFound(format!(
+                "Workspace directory does not exist: {}",
+                dir.display()
+            )));
+        }
+        if !dir.is_dir() {
+            return Err(AiRoomError::InvalidInput(format!(
+                "Path is not a directory: {}",
+                dir.display()
+            )));
+        }
+        let canonical = fs::canonicalize(dir)?;
+        let airoom_dir = canonical.join(".airoom");
+        fs::create_dir_all(&airoom_dir)?;
+
+        let gitignore_path = airoom_dir.join(".gitignore");
+        if !gitignore_path.exists() {
+            let _ = fs::write(gitignore_path, "chat.db*\n");
+        }
+
+        let ws_cfg_path = airoom_dir.join("workspace.json");
+        let default_name = canonical
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("workspace")
+            .to_string();
+
+        let mut list = self.list_workspaces()?;
+        let mut ws_cfg = if ws_cfg_path.exists() {
+            let raw = fs::read_to_string(&ws_cfg_path)?;
+            serde_json::from_str::<WorkspaceConfig>(&raw)?
+        } else {
+            let id = Uuid::new_v4().to_string();
+            let color = pick_distinct_workspace_color(&list, &id);
+            let cfg = WorkspaceConfig {
+                id,
+                name: default_name,
+                color: Some(color),
+                default_serial_port: None,
+                default_baud_rate: 115200,
+            };
+            fs::write(&ws_cfg_path, serde_json::to_string_pretty(&cfg)?)?;
+            cfg
+        };
+        if ws_cfg.color.as_deref().unwrap_or("").is_empty() {
+            ws_cfg.color = Some(pick_distinct_workspace_color(&list, &ws_cfg.id));
+            let _ = fs::write(&ws_cfg_path, serde_json::to_string_pretty(&ws_cfg)?);
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let canonical_str = canonical.to_string_lossy().to_string();
+        let info = if let Some(existing) = list
+            .iter_mut()
+            .find(|item| item.id == ws_cfg.id || item.path == canonical_str)
+        {
+            existing.id = ws_cfg.id.clone();
+            existing.name = ws_cfg.name.clone();
+            existing.path = canonical_str;
+            existing.last_opened_at = now;
+            existing.color = ws_cfg.color.clone();
+            existing.default_serial_port = ws_cfg.default_serial_port.clone();
+            existing.default_baud_rate = ws_cfg.default_baud_rate;
+            existing.clone()
+        } else {
+            let info = WorkspaceInfo {
+                id: ws_cfg.id,
+                name: ws_cfg.name,
+                path: canonical_str,
+                created_at: now.clone(),
+                last_opened_at: now,
+                color: ws_cfg.color,
+                default_serial_port: ws_cfg.default_serial_port,
+                default_baud_rate: ws_cfg.default_baud_rate,
+            };
+            list.push(info.clone());
+            info
+        };
+
+        self.save_registry(&list)?;
+        Ok(info)
+    }
+
+    pub fn update_workspace_color(
+        &self,
+        workspace_id: &str,
+        color: String,
+    ) -> Result<WorkspaceInfo> {
+        let mut list = self.list_workspaces()?;
+        let item = list
+            .iter_mut()
+            .find(|w| w.id == workspace_id)
+            .ok_or_else(|| AiRoomError::NotFound(format!("Workspace {workspace_id}")))?;
+        item.color = Some(color.clone());
+        let updated = item.clone();
+
+        let ws_cfg_path = Path::new(&updated.path).join(".airoom").join("workspace.json");
+        let cfg = WorkspaceConfig {
+            id: updated.id.clone(),
+            name: updated.name.clone(),
+            color: Some(color),
+            default_serial_port: updated.default_serial_port.clone(),
+            default_baud_rate: updated.default_baud_rate,
+        };
+        fs::write(ws_cfg_path, serde_json::to_string_pretty(&cfg)?)?;
+        self.save_registry(&list)?;
+        Ok(updated)
+    }
+
+    pub fn update_workspace_serial_defaults(
+        &self,
+        workspace_id: &str,
+        port_name: Option<String>,
+        baud_rate: u32,
+    ) -> Result<WorkspaceInfo> {
+        let mut list = self.list_workspaces()?;
+        let item = list
+            .iter_mut()
+            .find(|w| w.id == workspace_id)
+            .ok_or_else(|| AiRoomError::NotFound(format!("Workspace {workspace_id}")))?;
+        item.default_serial_port = port_name.clone();
+        item.default_baud_rate = baud_rate;
+        let updated = item.clone();
+
+        let ws_cfg_path = Path::new(&updated.path).join(".airoom").join("workspace.json");
+        let cfg = WorkspaceConfig {
+            id: updated.id.clone(),
+            name: updated.name.clone(),
+            color: updated.color.clone(),
+            default_serial_port: port_name,
+            default_baud_rate: baud_rate,
+        };
+        fs::write(ws_cfg_path, serde_json::to_string_pretty(&cfg)?)?;
+        self.save_registry(&list)?;
+        Ok(updated)
+    }
+
+    pub fn remove_workspace_from_registry(&self, workspace_id: &str) -> Result<()> {
+        let mut list = self.list_workspaces()?;
+        list.retain(|w| w.id != workspace_id);
+        self.save_registry(&list)?;
+        Ok(())
+    }
+
+    pub fn workspace_db_path(workspace_path: &str) -> PathBuf {
+        Path::new(workspace_path).join(".airoom").join("chat.db")
+    }
+}

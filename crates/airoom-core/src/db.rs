@@ -1,0 +1,850 @@
+use crate::error::{AiRoomError, Result};
+use crate::models::{
+    Agent, AgentTemplate, ApprovalRequest, ApprovalStatus, CreateRoomInput, Message, PromptOption,
+    Room, RoomKind, RoutingMode, SearchHit, SenderKind, ToolCallRecord, UpsertAgentInput,
+};
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct WorkspaceDb {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl WorkspaceDb {
+    pub fn open(
+        db_path: &Path,
+        default_templates: &[AgentTemplate],
+        default_max_auto_turns: usize,
+    ) -> Result<Self> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(db_path)?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS agents (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL,
+                avatar TEXT NOT NULL,
+                color TEXT NOT NULL,
+                system_prompt TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                extra_cli_args TEXT NOT NULL DEFAULT '',
+                can_use_fs INTEGER NOT NULL,
+                can_use_shell INTEGER NOT NULL,
+                can_use_serial INTEGER NOT NULL,
+                require_approval_for_write INTEGER NOT NULL,
+                dm_room_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS rooms (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                topic TEXT NOT NULL,
+                member_ids_json TEXT NOT NULL,
+                routing_mode TEXT NOT NULL,
+                max_auto_turns INTEGER NOT NULL,
+                is_paused INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                room_id TEXT NOT NULL,
+                sender_kind TEXT NOT NULL,
+                sender_id TEXT,
+                sender_name TEXT NOT NULL,
+                content TEXT NOT NULL,
+                tool_calls_json TEXT NOT NULL,
+                reply_to_id TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(room_id) REFERENCES rooms(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_messages_room_created
+                ON messages(room_id, created_at);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                message_id UNINDEXED,
+                room_id UNINDEXED,
+                sender_name,
+                content,
+                tokenize='unicode61'
+            );
+
+            CREATE TABLE IF NOT EXISTS approvals (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                room_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                arguments_json TEXT NOT NULL,
+                description TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'approval',
+                options_json TEXT NOT NULL DEFAULT '[]',
+                selected_option TEXT,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            ",
+        )?;
+
+        let _ = conn.execute(
+            "ALTER TABLE agents ADD COLUMN extra_cli_args TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'approval'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE approvals ADD COLUMN options_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE approvals ADD COLUMN selected_option TEXT",
+            [],
+        );
+
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        db.seed_defaults_if_empty(default_templates, default_max_auto_turns)?;
+        Ok(db)
+    }
+
+    fn seed_defaults_if_empty(
+        &self,
+        templates: &[AgentTemplate],
+        default_max_auto_turns: usize,
+    ) -> Result<()> {
+        let existing_agents = self.list_agents()?;
+        if !existing_agents.is_empty() {
+            return Ok(());
+        }
+
+        let mut agent_ids = Vec::new();
+        for tpl in templates {
+            let agent = self.upsert_agent(UpsertAgentInput {
+                id: None,
+                name: tpl.name.clone(),
+                role: tpl.role.clone(),
+                avatar: tpl.avatar.clone(),
+                color: tpl.color.clone(),
+                system_prompt: tpl.system_prompt.clone(),
+                provider_id: tpl.provider_id.clone(),
+                model: tpl.model.clone(),
+                extra_cli_args: tpl.extra_cli_args.clone(),
+                can_use_fs: tpl.can_use_fs,
+                can_use_shell: tpl.can_use_shell,
+                can_use_serial: tpl.can_use_serial,
+                require_approval_for_write: tpl.require_approval_for_write,
+            })?;
+            agent_ids.push(agent.id);
+        }
+
+        if self.list_rooms()?.into_iter().all(|r| r.kind == RoomKind::Dm) {
+            let room = self.create_room(CreateRoomInput {
+                name: "全员大厅".to_string(),
+                topic: "多 AI 团队协作主群：可以 @ 指定成员，或直接下达项目任务并监督执行。".to_string(),
+                member_ids: agent_ids,
+                routing_mode: RoutingMode::AutoRespond,
+                max_auto_turns: Some(default_max_auto_turns),
+            })?;
+
+            let welcome = Message {
+                id: Uuid::new_v4().to_string(),
+                room_id: room.id,
+                sender_kind: SenderKind::System,
+                sender_id: None,
+                sender_name: "System".to_string(),
+                content: "工作区聊天室已就绪。你可以直接在群里分配任务（例如：@Alice 和 @Bob 一起检查项目结构并测试串口），或点击左侧任意 AI 成员进行 1v1 单独对话。".to_string(),
+                tool_calls: Vec::new(),
+                reply_to_id: None,
+                created_at: Utc::now().to_rfc3339(),
+            };
+            self.insert_message(&welcome)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn list_agents(&self) -> Result<Vec<Agent>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, role, avatar, color, system_prompt, provider_id, model,
+                    extra_cli_args, can_use_fs, can_use_shell, can_use_serial,
+                    require_approval_for_write, dm_room_id, created_at
+             FROM agents ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Agent {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                role: row.get(2)?,
+                avatar: row.get(3)?,
+                color: row.get(4)?,
+                system_prompt: row.get(5)?,
+                provider_id: row.get(6)?,
+                model: row.get(7)?,
+                extra_cli_args: row.get(8)?,
+                can_use_fs: row.get::<_, i64>(9)? != 0,
+                can_use_shell: row.get::<_, i64>(10)? != 0,
+                can_use_serial: row.get::<_, i64>(11)? != 0,
+                require_approval_for_write: row.get::<_, i64>(12)? != 0,
+                dm_room_id: row.get(13)?,
+                created_at: row.get(14)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_agent(&self, agent_id: &str) -> Result<Option<Agent>> {
+        let agents = self.list_agents()?;
+        Ok(agents.into_iter().find(|a| a.id == agent_id))
+    }
+
+    pub fn upsert_agent(&self, input: UpsertAgentInput) -> Result<Agent> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+
+        if let Some(existing_id) = input.id.as_deref() {
+            let existing: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT dm_room_id, created_at FROM agents WHERE id = ?1",
+                    params![existing_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+
+            if let Some((dm_room_id, created_at)) = existing {
+                conn.execute(
+                    "UPDATE agents
+                     SET name = ?2, role = ?3, avatar = ?4, color = ?5, system_prompt = ?6,
+                         provider_id = ?7, model = ?8, extra_cli_args = ?9, can_use_fs = ?10,
+                         can_use_shell = ?11, can_use_serial = ?12, require_approval_for_write = ?13
+                     WHERE id = ?1",
+                    params![
+                        existing_id,
+                        input.name,
+                        input.role,
+                        input.avatar,
+                        input.color,
+                        input.system_prompt,
+                        input.provider_id,
+                        input.model,
+                        input.extra_cli_args,
+                        input.can_use_fs as i64,
+                        input.can_use_shell as i64,
+                        input.can_use_serial as i64,
+                        input.require_approval_for_write as i64,
+                    ],
+                )?;
+                conn.execute(
+                    "UPDATE rooms SET name = ?2, topic = ?3 WHERE id = ?1",
+                    params![
+                        dm_room_id,
+                        format!("{} (私聊)", input.name),
+                        format!("与 {} ({}) 的 1v1 专属对话窗口", input.name, input.role),
+                    ],
+                )?;
+                return Ok(Agent {
+                    id: existing_id.to_string(),
+                    name: input.name,
+                    role: input.role,
+                    avatar: input.avatar,
+                    color: input.color,
+                    system_prompt: input.system_prompt,
+                    provider_id: input.provider_id,
+                    model: input.model,
+                    extra_cli_args: input.extra_cli_args,
+                    can_use_fs: input.can_use_fs,
+                    can_use_shell: input.can_use_shell,
+                    can_use_serial: input.can_use_serial,
+                    require_approval_for_write: input.require_approval_for_write,
+                    dm_room_id,
+                    created_at,
+                });
+            }
+        }
+
+        let agent_id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let dm_room_id = Uuid::new_v4().to_string();
+        let member_ids_json = serde_json::to_string(&vec![agent_id.clone()])?;
+
+        conn.execute(
+            "INSERT INTO rooms (id, kind, name, topic, member_ids_json, routing_mode, max_auto_turns, is_paused, created_at)
+             VALUES (?1, 'dm', ?2, ?3, ?4, 'mentions_only', 1, 0, ?5)",
+            params![
+                dm_room_id,
+                format!("{} (私聊)", input.name),
+                format!("与 {} ({}) 的 1v1 专属对话窗口", input.name, input.role),
+                member_ids_json,
+                now,
+            ],
+        )?;
+
+        conn.execute(
+            "INSERT INTO agents (id, name, role, avatar, color, system_prompt, provider_id, model,
+                                 extra_cli_args, can_use_fs, can_use_shell, can_use_serial,
+                                 require_approval_for_write, dm_room_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                agent_id,
+                input.name,
+                input.role,
+                input.avatar,
+                input.color,
+                input.system_prompt,
+                input.provider_id,
+                input.model,
+                input.extra_cli_args,
+                input.can_use_fs as i64,
+                input.can_use_shell as i64,
+                input.can_use_serial as i64,
+                input.require_approval_for_write as i64,
+                dm_room_id,
+                now,
+            ],
+        )?;
+
+        // Automatically add newly created agent to the default all-members group(s)
+        let mut group_stmt = conn.prepare(
+            "SELECT id, member_ids_json FROM rooms WHERE kind = 'group' AND (name = '全员大厅' OR name LIKE '%全员%')",
+        )?;
+        let groups_to_update: Vec<(String, String)> = group_stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(group_stmt);
+
+        for (group_id, raw_members) in groups_to_update {
+            if let Ok(mut members) = serde_json::from_str::<Vec<String>>(&raw_members) {
+                if !members.iter().any(|id| id == &agent_id) {
+                    members.push(agent_id.clone());
+                    let updated_json = serde_json::to_string(&members)?;
+                    conn.execute(
+                        "UPDATE rooms SET member_ids_json = ?2 WHERE id = ?1",
+                        params![group_id, updated_json],
+                    )?;
+                }
+            }
+        }
+
+        Ok(Agent {
+            id: agent_id,
+            name: input.name,
+            role: input.role,
+            avatar: input.avatar,
+            color: input.color,
+            system_prompt: input.system_prompt,
+            provider_id: input.provider_id,
+            model: input.model,
+            extra_cli_args: input.extra_cli_args,
+            can_use_fs: input.can_use_fs,
+            can_use_shell: input.can_use_shell,
+            can_use_serial: input.can_use_serial,
+            require_approval_for_write: input.require_approval_for_write,
+            dm_room_id,
+            created_at: now,
+        })
+    }
+
+    pub fn delete_agent(&self, agent_id: &str) -> Result<()> {
+        let dm_room_id: Option<String> = {
+            let conn = self.conn.lock().unwrap();
+            let dm = conn
+                .query_row(
+                    "SELECT dm_room_id FROM agents WHERE id = ?1",
+                    params![agent_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            conn.execute("DELETE FROM agents WHERE id = ?1", params![agent_id])?;
+            if let Some(ref room_id) = dm {
+                conn.execute("DELETE FROM rooms WHERE id = ?1", params![room_id])?;
+            }
+            dm
+        };
+
+        if dm_room_id.is_some() {
+            for mut room in self.list_rooms()? {
+                if room.member_ids.iter().any(|id| id == agent_id) {
+                    room.member_ids.retain(|id| id != agent_id);
+                    self.update_room(&room)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn list_rooms(&self) -> Result<Vec<Room>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, name, topic, member_ids_json, routing_mode, max_auto_turns, is_paused, created_at
+             FROM rooms ORDER BY CASE WHEN kind='group' THEN 0 ELSE 1 END, created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let kind_str: String = row.get(1)?;
+            let member_ids_json: String = row.get(4)?;
+            let routing_str: String = row.get(5)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                kind_str,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                member_ids_json,
+                routing_str,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, String>(8)?,
+            ))
+        })?;
+
+        let mut rooms = Vec::new();
+        for row in rows {
+            let (id, kind_str, name, topic, member_ids_json, routing_str, max_turns, is_paused, created_at) =
+                row?;
+            let kind = match kind_str.as_str() {
+                "dm" => RoomKind::Dm,
+                _ => RoomKind::Group,
+            };
+            let routing_mode = match routing_str.as_str() {
+                "mentions_only" => RoutingMode::MentionsOnly,
+                "round_robin" => RoutingMode::RoundRobin,
+                _ => RoutingMode::AutoRespond,
+            };
+            let member_ids: Vec<String> = serde_json::from_str(&member_ids_json)?;
+            rooms.push(Room {
+                id,
+                kind,
+                name,
+                topic,
+                member_ids,
+                routing_mode,
+                max_auto_turns: max_turns.max(1) as usize,
+                is_paused: is_paused != 0,
+                created_at,
+            });
+        }
+        Ok(rooms)
+    }
+
+    pub fn get_room(&self, room_id: &str) -> Result<Option<Room>> {
+        Ok(self.list_rooms()?.into_iter().find(|r| r.id == room_id))
+    }
+
+    pub fn create_room(&self, input: CreateRoomInput) -> Result<Room> {
+        let now = Utc::now().to_rfc3339();
+        let room = Room {
+            id: Uuid::new_v4().to_string(),
+            kind: RoomKind::Group,
+            name: input.name,
+            topic: input.topic,
+            member_ids: input.member_ids,
+            routing_mode: input.routing_mode,
+            max_auto_turns: input.max_auto_turns.unwrap_or(4).max(1),
+            is_paused: false,
+            created_at: now,
+        };
+        let routing_str = match room.routing_mode {
+            RoutingMode::MentionsOnly => "mentions_only",
+            RoutingMode::RoundRobin => "round_robin",
+            RoutingMode::AutoRespond => "auto_respond",
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO rooms (id, kind, name, topic, member_ids_json, routing_mode, max_auto_turns, is_paused, created_at)
+             VALUES (?1, 'group', ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+            params![
+                room.id,
+                room.name,
+                room.topic,
+                serde_json::to_string(&room.member_ids)?,
+                routing_str,
+                room.max_auto_turns as i64,
+                room.created_at,
+            ],
+        )?;
+        Ok(room)
+    }
+
+    pub fn update_room(&self, room: &Room) -> Result<()> {
+        let routing_str = match room.routing_mode {
+            RoutingMode::MentionsOnly => "mentions_only",
+            RoutingMode::RoundRobin => "round_robin",
+            RoutingMode::AutoRespond => "auto_respond",
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE rooms
+             SET name = ?2, topic = ?3, member_ids_json = ?4, routing_mode = ?5, max_auto_turns = ?6, is_paused = ?7
+             WHERE id = ?1",
+            params![
+                room.id,
+                room.name,
+                room.topic,
+                serde_json::to_string(&room.member_ids)?,
+                routing_str,
+                room.max_auto_turns as i64,
+                room.is_paused as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_room_paused(&self, room_id: &str, paused: bool) -> Result<Room> {
+        let mut room = self
+            .get_room(room_id)?
+            .ok_or_else(|| AiRoomError::NotFound(format!("Room {room_id}")))?;
+        room.is_paused = paused;
+        self.update_room(&room)?;
+        Ok(room)
+    }
+
+    pub fn delete_room(&self, room_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM messages_fts WHERE room_id = ?1", params![room_id])?;
+        conn.execute(
+            "DELETE FROM rooms WHERE id = ?1 AND kind = 'group'",
+            params![room_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_messages(&self, room_id: &str, limit: usize) -> Result<Vec<Message>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, room_id, sender_kind, sender_id, sender_name, content, tool_calls_json, reply_to_id, created_at
+             FROM messages
+             WHERE room_id = ?1
+             ORDER BY created_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![room_id, limit as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, String>(8)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, room_id, kind_str, sender_id, sender_name, content, tc_json, reply_to_id, created_at) =
+                row?;
+            let sender_kind = match kind_str.as_str() {
+                "user" => SenderKind::User,
+                "agent" => SenderKind::Agent,
+                _ => SenderKind::System,
+            };
+            let tool_calls: Vec<ToolCallRecord> = serde_json::from_str(&tc_json)?;
+            out.push(Message {
+                id,
+                room_id,
+                sender_kind,
+                sender_id,
+                sender_name,
+                content,
+                tool_calls,
+                reply_to_id,
+                created_at,
+            });
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    pub fn insert_message(&self, msg: &Message) -> Result<()> {
+        let kind_str = match msg.sender_kind {
+            SenderKind::User => "user",
+            SenderKind::Agent => "agent",
+            SenderKind::System => "system",
+        };
+        let tc_json = serde_json::to_string(&msg.tool_calls)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO messages (id, room_id, sender_kind, sender_id, sender_name, content, tool_calls_json, reply_to_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                msg.id,
+                msg.room_id,
+                kind_str,
+                msg.sender_id,
+                msg.sender_name,
+                msg.content,
+                tc_json,
+                msg.reply_to_id,
+                msg.created_at,
+            ],
+        )?;
+        conn.execute(
+            "INSERT INTO messages_fts (message_id, room_id, sender_name, content) VALUES (?1, ?2, ?3, ?4)",
+            params![msg.id, msg.room_id, msg.sender_name, msg.content],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_message(&self, msg: &Message) -> Result<()> {
+        let tc_json = serde_json::to_string(&msg.tool_calls)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE messages SET content = ?2, tool_calls_json = ?3 WHERE id = ?1",
+            params![msg.id, msg.content, tc_json],
+        )?;
+        conn.execute("DELETE FROM messages_fts WHERE message_id = ?1", params![msg.id])?;
+        conn.execute(
+            "INSERT INTO messages_fts (message_id, room_id, sender_name, content) VALUES (?1, ?2, ?3, ?4)",
+            params![msg.id, msg.room_id, msg.sender_name, msg.content],
+        )?;
+        Ok(())
+    }
+
+    pub fn search_messages(
+        &self,
+        workspace_id: &str,
+        workspace_name: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let conn = self.conn.lock().unwrap();
+        let mut seen = HashSet::new();
+        let mut hits = Vec::new();
+
+        // 1. Try FTS5 query first (great for multi-word English/identifiers)
+        let safe_fts = trimmed.replace('"', "\"\"");
+        let fts_query = format!("\"{safe_fts}\"");
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT m.id, m.room_id, r.name, m.sender_name, m.content, m.created_at
+             FROM messages_fts f
+             JOIN messages m ON m.id = f.message_id
+             JOIN rooms r ON r.id = m.room_id
+             WHERE messages_fts MATCH ?1
+             ORDER BY m.created_at DESC
+             LIMIT ?2",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![fts_query, limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    if seen.insert(row.0.clone()) {
+                        hits.push(SearchHit {
+                            workspace_id: workspace_id.to_string(),
+                            workspace_name: workspace_name.to_string(),
+                            room_id: row.1,
+                            room_name: row.2,
+                            message_id: row.0,
+                            sender_name: row.3,
+                            snippet: make_snippet(&row.4, trimmed),
+                            created_at: row.5,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Substring LIKE fallback (essential for Chinese text without word spaces)
+        if hits.len() < limit {
+            let like_pattern = format!("%{}%", trimmed);
+            let mut stmt = conn.prepare(
+                "SELECT m.id, m.room_id, r.name, m.sender_name, m.content, m.created_at
+                 FROM messages m
+                 JOIN rooms r ON r.id = m.room_id
+                 WHERE m.content LIKE ?1 OR m.sender_name LIKE ?1
+                 ORDER BY m.created_at DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![like_pattern, limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })?;
+            for row in rows.flatten() {
+                if hits.len() >= limit {
+                    break;
+                }
+                if seen.insert(row.0.clone()) {
+                    hits.push(SearchHit {
+                        workspace_id: workspace_id.to_string(),
+                        workspace_name: workspace_name.to_string(),
+                        room_id: row.1,
+                        room_name: row.2,
+                        message_id: row.0,
+                        sender_name: row.3,
+                        snippet: make_snippet(&row.4, trimmed),
+                        created_at: row.5,
+                    });
+                }
+            }
+        }
+
+        Ok(hits)
+    }
+
+    pub fn insert_approval(&self, approval: &ApprovalRequest) -> Result<()> {
+        let status_str = match approval.status {
+            ApprovalStatus::Pending => "pending",
+            ApprovalStatus::Approved => "approved",
+            ApprovalStatus::Rejected => "rejected",
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO approvals (id, workspace_id, room_id, message_id, agent_id, agent_name, tool_name, arguments_json, description, kind, options_json, selected_option, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                approval.id,
+                approval.workspace_id,
+                approval.room_id,
+                approval.message_id,
+                approval.agent_id,
+                approval.agent_name,
+                approval.tool_name,
+                serde_json::to_string(&approval.arguments)?,
+                approval.description,
+                approval.kind,
+                serde_json::to_string(&approval.options)?,
+                approval.selected_option,
+                status_str,
+                approval.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_pending_approvals(&self) -> Result<Vec<ApprovalRequest>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, room_id, message_id, agent_id, agent_name, tool_name, arguments_json, description, kind, options_json, selected_option, status, created_at
+             FROM approvals
+             WHERE status = 'pending'
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, Option<String>>(11)?,
+                row.get::<_, String>(12)?,
+                row.get::<_, String>(13)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, workspace_id, room_id, message_id, agent_id, agent_name, tool_name, args_json, description, kind, options_json, selected_option, status_str, created_at) =
+                row?;
+            let status = match status_str.as_str() {
+                "approved" => ApprovalStatus::Approved,
+                "rejected" => ApprovalStatus::Rejected,
+                _ => ApprovalStatus::Pending,
+            };
+            let options: Vec<PromptOption> = serde_json::from_str(&options_json).unwrap_or_default();
+            out.push(ApprovalRequest {
+                id,
+                workspace_id,
+                room_id,
+                message_id,
+                agent_id,
+                agent_name,
+                tool_name,
+                arguments: serde_json::from_str(&args_json)?,
+                description,
+                kind,
+                options,
+                selected_option,
+                status,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn update_approval_status(
+        &self,
+        approval_id: &str,
+        status: ApprovalStatus,
+        selected_option: Option<&str>,
+    ) -> Result<()> {
+        let status_str = match status {
+            ApprovalStatus::Pending => "pending",
+            ApprovalStatus::Approved => "approved",
+            ApprovalStatus::Rejected => "rejected",
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE approvals SET status = ?2, selected_option = COALESCE(?3, selected_option) WHERE id = ?1",
+            params![approval_id, status_str, selected_option],
+        )?;
+        Ok(())
+    }
+}
+
+fn make_snippet(content: &str, query: &str) -> String {
+    let lower_content = content.to_lowercase();
+    let lower_query = query.to_lowercase();
+    if let Some(byte_idx) = lower_content.find(&lower_query) {
+        let char_idx = content[..byte_idx].chars().count();
+        let chars: Vec<char> = content.chars().collect();
+        let start = char_idx.saturating_sub(24);
+        let end = (char_idx + query.chars().count() + 56).min(chars.len());
+        let mut s = String::new();
+        if start > 0 {
+            s.push_str("...");
+        }
+        s.extend(&chars[start..end]);
+        if end < chars.len() {
+            s.push_str("...");
+        }
+        s
+    } else {
+        content.chars().take(90).collect()
+    }
+}

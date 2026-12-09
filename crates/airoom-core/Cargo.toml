@@ -1,0 +1,25 @@
+[package]
+name = "airoom-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+dashmap = "6.2"
+dirs = "6.0"
+futures = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+rusqlite = { version = "0.34", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serialport = "4.10"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["full"] }
+tokio-serial = "5.5"
+tokio-util = "0.7"
+uuid = { version = "1.16", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tempfile = "3.19"

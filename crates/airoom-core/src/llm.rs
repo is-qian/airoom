@@ -1,0 +1,874 @@
+use crate::error::{AiRoomError, Result};
+use crate::models::{ProviderConfig, ProviderKind};
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmMessage {
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<LlmToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmToolCall {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub call_type: String,
+    pub function: LlmFunctionCall,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmFunctionCall {
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LlmCompletion {
+    pub content: String,
+    pub tool_calls: Vec<LlmToolCall>,
+}
+
+pub async fn complete_chat(
+    provider: &ProviderConfig,
+    model: &str,
+    extra_cli_args: &str,
+    workspace_root: &Path,
+    messages: &[LlmMessage],
+    tools: &[Value],
+    delta_tx: mpsc::UnboundedSender<String>,
+    cancel: CancellationToken,
+) -> Result<LlmCompletion> {
+    match provider.kind {
+        ProviderKind::Mock => mock_complete(messages, tools, delta_tx, cancel).await,
+        ProviderKind::CodexCli => {
+            codex_cli_complete(
+                provider,
+                model,
+                extra_cli_args,
+                workspace_root,
+                messages,
+                delta_tx,
+                cancel,
+            )
+            .await
+        }
+        ProviderKind::ClaudeCli => {
+            claude_cli_complete(
+                provider,
+                model,
+                extra_cli_args,
+                workspace_root,
+                messages,
+                delta_tx,
+                cancel,
+            )
+            .await
+        }
+        ProviderKind::AgyCli => {
+            agy_cli_complete(
+                provider,
+                model,
+                extra_cli_args,
+                workspace_root,
+                messages,
+                delta_tx,
+                cancel,
+            )
+            .await
+        }
+        ProviderKind::OpenAiCompatible => {
+            openai_stream_complete(provider, model, messages, tools, delta_tx, cancel).await
+        }
+    }
+}
+
+async fn openai_stream_complete(
+    provider: &ProviderConfig,
+    model: &str,
+    messages: &[LlmMessage],
+    tools: &[Value],
+    delta_tx: mpsc::UnboundedSender<String>,
+    cancel: CancellationToken,
+) -> Result<LlmCompletion> {
+    let base = provider.base_url.trim_end_matches('/');
+    let url = format!("{base}/chat/completions");
+
+    let mut body = json!({
+        "model": if model.is_empty() { &provider.default_model } else { model },
+        "messages": messages,
+        "stream": true
+    });
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(tools.to_vec());
+    }
+
+    let client = reqwest::Client::new();
+    let mut req = client.post(&url).json(&body);
+    if !provider.api_key.trim().is_empty() {
+        req = req.bearer_auth(provider.api_key.trim());
+    }
+
+    let resp = tokio::select! {
+        _ = cancel.cancelled() => return Err(AiRoomError::Other("Generation canceled".into())),
+        res = req.send() => res?,
+    };
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err(AiRoomError::Other(format!(
+            "LLM API HTTP {status}: {err_body}"
+        )));
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut buffer = String::new();
+    let mut full_content = String::new();
+    let mut tc_acc: Vec<(String, String, String)> = Vec::new(); // (id, name, args)
+
+    loop {
+        let next_chunk = tokio::select! {
+            _ = cancel.cancelled() => return Err(AiRoomError::Other("Generation canceled".into())),
+            chunk = stream.next() => chunk,
+        };
+        let Some(chunk_res) = next_chunk else {
+            break;
+        };
+        let bytes = chunk_res?;
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+
+        while let Some(pos) = buffer.find('\n') {
+            let line = buffer[..pos].trim().to_string();
+            buffer.drain(..=pos);
+            if !line.starts_with("data:") {
+                continue;
+            }
+            let data = line.trim_start_matches("data:").trim();
+            if data == "[DONE]" {
+                break;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            let Some(delta) = val
+                .get("choices")
+                .and_then(|c| c.get(0))
+                .and_then(|c| c.get("delta"))
+            else {
+                continue;
+            };
+
+            if let Some(txt) = delta.get("content").and_then(|v| v.as_str()) {
+                if !txt.is_empty() {
+                    full_content.push_str(txt);
+                    let _ = delta_tx.send(txt.to_string());
+                }
+            }
+
+            if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                for tc in tcs {
+                    let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    while tc_acc.len() <= idx {
+                        tc_acc.push((String::new(), String::new(), String::new()));
+                    }
+                    if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                        tc_acc[idx].0.push_str(id);
+                    }
+                    if let Some(func) = tc.get("function") {
+                        if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                            tc_acc[idx].1.push_str(name);
+                        }
+                        if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
+                            tc_acc[idx].2.push_str(args);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let tool_calls = tc_acc
+        .into_iter()
+        .filter(|(_, name, _)| !name.is_empty())
+        .enumerate()
+        .map(|(i, (id, name, args))| LlmToolCall {
+            id: if id.is_empty() {
+                format!("call_{i}")
+            } else {
+                id
+            },
+            call_type: "function".to_string(),
+            function: LlmFunctionCall {
+                name,
+                arguments: if args.is_empty() {
+                    "{}".to_string()
+                } else {
+                    args
+                },
+            },
+        })
+        .collect();
+
+    Ok(LlmCompletion {
+        content: full_content,
+        tool_calls,
+    })
+}
+
+async fn mock_complete(
+    messages: &[LlmMessage],
+    tools: &[Value],
+    delta_tx: mpsc::UnboundedSender<String>,
+    cancel: CancellationToken,
+) -> Result<LlmCompletion> {
+    let sys_prompt = messages
+        .first()
+        .and_then(|m| m.content.as_deref())
+        .unwrap_or("");
+    let last_msg = messages.last();
+
+    // If we just received a tool result, summarize it clearly
+    if let Some(msg) = last_msg {
+        if msg.role == "tool" {
+            let tool_out = msg.content.as_deref().unwrap_or("");
+            let reply = if sys_prompt.contains("Bob") {
+                format!(
+                    "已通过主机工具拿到结果：\n```text\n{}\n```\n@Alice 请结合这个输出继续分析下一步。",
+                    tool_out.chars().take(500).collect::<String>()
+                )
+            } else {
+                format!(
+                    "已查看工具返回信息：\n```text\n{}\n```\n目前状态正常，等待你的进一步指示。",
+                    tool_out.chars().take(500).collect::<String>()
+                )
+            };
+            stream_mock_text(&reply, &delta_tx, &cancel).await?;
+            return Ok(LlmCompletion {
+                content: reply,
+                tool_calls: Vec::new(),
+            });
+        }
+    }
+
+    let user_text = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .and_then(|m| m.content.as_deref())
+        .unwrap_or("");
+
+    let has_tool = |name: &str| {
+        tools.iter().any(|t| {
+            t.get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(|n| n.as_str())
+                == Some(name)
+        })
+    };
+
+    // Simulate realistic tool calls in Mock mode when user asks about serial / files / write
+    if (user_text.contains("串口") || user_text.contains("serial"))
+        && sys_prompt.contains("Bob")
+        && !user_text.contains("[Bob]:")
+    {
+        if user_text.contains("发送") && has_tool("serial_write") {
+            return Ok(LlmCompletion {
+                content: "收到，我准备向串口发送测试指令（会先请求你的审批确认）。".to_string(),
+                tool_calls: vec![LlmToolCall {
+                    id: "mock_tc_serial_write".to_string(),
+                    call_type: "function".to_string(),
+                    function: LlmFunctionCall {
+                        name: "serial_write".to_string(),
+                        arguments: json!({
+                            "data": "AT+INFO",
+                            "hex_mode": false,
+                            "append_newline": true
+                        })
+                        .to_string(),
+                    },
+                }],
+            });
+        }
+        if has_tool("serial_list_ports") {
+            return Ok(LlmCompletion {
+                content: "我先扫描一下当前主机上连接的串口设备：".to_string(),
+                tool_calls: vec![LlmToolCall {
+                    id: "mock_tc_list_ports".to_string(),
+                    call_type: "function".to_string(),
+                    function: LlmFunctionCall {
+                        name: "serial_list_ports".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                }],
+            });
+        }
+    }
+
+    if (user_text.contains("目录") || user_text.contains("文件"))
+        && sys_prompt.contains("Alice")
+        && has_tool("list_dir")
+        && !user_text.contains("[Alice]:")
+    {
+        return Ok(LlmCompletion {
+            content: "我先查看当前项目工作区的文件列表：".to_string(),
+            tool_calls: vec![LlmToolCall {
+                id: "mock_tc_list_dir".to_string(),
+                call_type: "function".to_string(),
+                function: LlmFunctionCall {
+                    name: "list_dir".to_string(),
+                    arguments: json!({ "path": "" }).to_string(),
+                },
+            }],
+        });
+    }
+
+    // Check if an agent already spoke in the immediately preceding turn without mentioning this agent
+    let last_line = user_text.lines().last().unwrap_or("");
+    let reply = if sys_prompt.contains("Alice") {
+        if last_line.starts_with("[Bob]:") && !last_line.contains("@Alice") {
+            "[PASS]".to_string()
+        } else {
+            "收到！从架构角度，我建议先确认当前工作区代码结构，再由 @Bob 检查主机串口设备连接情况。".to_string()
+        }
+    } else if sys_prompt.contains("Bob") {
+        if last_line.starts_with("[Carol]:") && !last_line.contains("@Bob") {
+            "[PASS]".to_string()
+        } else {
+            "明白，硬件与串口这边我随时待命。如果需要枚举主机串口或发送指令，可以直接告诉我或点右侧串口面板连接。".to_string()
+        }
+    } else if sys_prompt.contains("Carol") {
+        if last_line.starts_with("[Alice]:") || last_line.starts_with("[Bob]:") {
+            "我已记录当前进展：1) 已明确分工；2) 下一步确认代码与串口状态。请在右上角「模型设置」中配置你的真实 API Key（或本地 Ollama）以启用完整大模型能力。".to_string()
+        } else {
+            "[PASS]".to_string()
+        }
+    } else {
+        format!(
+            "收到你的指令：「{}」。当前运行在本地演示模式（Mock），可在设置中切换到真实大模型（Ollama / OpenAI / DeepSeek 等）。",
+            user_text.chars().take(60).collect::<String>()
+        )
+    };
+
+    if reply != "[PASS]" {
+        stream_mock_text(&reply, &delta_tx, &cancel).await?;
+    }
+
+    Ok(LlmCompletion {
+        content: reply,
+        tool_calls: Vec::new(),
+    })
+}
+
+pub fn build_codex_exec_args(
+    provider: &ProviderConfig,
+    model: &str,
+    extra_cli_args: &str,
+    workspace_root: &Path,
+    output_file: &Path,
+) -> Vec<String> {
+    let mut args = vec![
+        "exec".to_string(),
+        "--skip-git-repo-check".to_string(),
+        "--cd".to_string(),
+        workspace_root.to_string_lossy().to_string(),
+    ];
+
+    let raw_extra = if !extra_cli_args.trim().is_empty() {
+        extra_cli_args.trim()
+    } else {
+        provider.cli_args.trim()
+    };
+    let custom_tokens: Vec<String> = split_cli_tokens(raw_extra);
+    let has_explicit_model = custom_tokens
+        .iter()
+        .any(|t| t == "--model" || t == "-m" || t.starts_with("--model="));
+
+    let effective_model = if model.trim().is_empty() {
+        provider.default_model.trim()
+    } else {
+        model.trim()
+    };
+    if !effective_model.is_empty() && !has_explicit_model {
+        args.push("--model".to_string());
+        args.push(effective_model.to_string());
+    }
+
+    args.extend(custom_tokens);
+    args.push("--output-last-message".to_string());
+    args.push(output_file.to_string_lossy().to_string());
+    args.push("-".to_string());
+    args
+}
+
+async fn codex_cli_complete(
+    provider: &ProviderConfig,
+    model: &str,
+    extra_cli_args: &str,
+    workspace_root: &Path,
+    messages: &[LlmMessage],
+    delta_tx: mpsc::UnboundedSender<String>,
+    cancel: CancellationToken,
+) -> Result<LlmCompletion> {
+    let raw_bin = if provider.base_url.trim().is_empty() {
+        "codex"
+    } else {
+        provider.base_url.trim()
+    };
+
+    let tmp_out = std::env::temp_dir().join(format!("airoom-codex-{}.txt", Uuid::new_v4()));
+    let args = build_codex_exec_args(provider, model, extra_cli_args, workspace_root, &tmp_out);
+    let prompt = format_messages_for_cli(messages);
+
+    let child_path = build_augmented_path();
+    let (resolved_bin, managed_pkg_root) = resolve_codex_executable(raw_bin, &child_path);
+    let mut extra_env = Vec::new();
+    if let Some(root) = managed_pkg_root {
+        extra_env.push((
+            "CODEX_MANAGED_PACKAGE_ROOT".to_string(),
+            root.to_string_lossy().to_string(),
+        ));
+        extra_env.push(("CODEX_MANAGED_BY_NPM".to_string(), "1".to_string()));
+    }
+
+    let (status, out_text, err_text) = run_cli_subprocess(
+        "Codex CLI",
+        &resolved_bin,
+        &args,
+        workspace_root,
+        &child_path,
+        &extra_env,
+        &prompt,
+        &cancel,
+    )
+    .await
+    .map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_out);
+        e
+    })?;
+
+    let last_msg = std::fs::read_to_string(&tmp_out).unwrap_or_default();
+    let _ = std::fs::remove_file(&tmp_out);
+
+    let final_reply = if !last_msg.trim().is_empty() {
+        last_msg.trim().to_string()
+    } else if !out_text.trim().is_empty() {
+        out_text.trim().to_string()
+    } else {
+        String::new()
+    };
+
+    finish_cli_completion("Codex CLI", status, final_reply, &out_text, &err_text, delta_tx)
+}
+
+pub fn build_claude_exec_args(
+    provider: &ProviderConfig,
+    model: &str,
+    extra_cli_args: &str,
+) -> Vec<String> {
+    let mut args = vec![
+        "--print".to_string(),
+        "--output-format".to_string(),
+        "json".to_string(),
+    ];
+    append_model_and_extra_args(&mut args, provider, model, extra_cli_args);
+    args
+}
+
+pub fn build_agy_exec_args(
+    provider: &ProviderConfig,
+    model: &str,
+    extra_cli_args: &str,
+    workspace_root: &Path,
+) -> Vec<String> {
+    let mut args = vec![
+        "--print".to_string(),
+        "--output-format".to_string(),
+        "text".to_string(),
+        "--add-dir".to_string(),
+        workspace_root.to_string_lossy().to_string(),
+    ];
+    append_model_and_extra_args(&mut args, provider, model, extra_cli_args);
+    args
+}
+
+fn append_model_and_extra_args(
+    args: &mut Vec<String>,
+    provider: &ProviderConfig,
+    model: &str,
+    extra_cli_args: &str,
+) {
+    let raw_extra = if !extra_cli_args.trim().is_empty() {
+        extra_cli_args.trim()
+    } else {
+        provider.cli_args.trim()
+    };
+    let custom_tokens = split_cli_tokens(raw_extra);
+    let has_explicit_model = custom_tokens
+        .iter()
+        .any(|token| token == "--model" || token == "-m" || token.starts_with("--model="));
+    let effective_model = if model.trim().is_empty() {
+        provider.default_model.trim()
+    } else {
+        model.trim()
+    };
+    if !effective_model.is_empty() && !has_explicit_model {
+        args.push("--model".to_string());
+        args.push(effective_model.to_string());
+    }
+    args.extend(custom_tokens);
+}
+
+pub fn parse_claude_json_output(output: &str) -> Result<String> {
+    let value: Value = serde_json::from_str(output.trim()).map_err(|e| {
+        AiRoomError::Other(format!("无法解析 Claude CLI JSON 输出: {e}; 原始输出: {}", output.trim()))
+    })?;
+    let result = value
+        .get("result")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if value.get("is_error").and_then(Value::as_bool) == Some(true) {
+        return Err(AiRoomError::Other(format!(
+            "Claude CLI 执行失败: {}",
+            if result.is_empty() { "未知错误" } else { &result }
+        )));
+    }
+    Ok(result)
+}
+
+async fn claude_cli_complete(
+    provider: &ProviderConfig,
+    model: &str,
+    extra_cli_args: &str,
+    workspace_root: &Path,
+    messages: &[LlmMessage],
+    delta_tx: mpsc::UnboundedSender<String>,
+    cancel: CancellationToken,
+) -> Result<LlmCompletion> {
+    let raw_bin = if provider.base_url.trim().is_empty() {
+        "claude"
+    } else {
+        provider.base_url.trim()
+    };
+    let args = build_claude_exec_args(provider, model, extra_cli_args);
+    let prompt = format_messages_for_cli(messages);
+    let child_path = build_augmented_path();
+    let resolved_bin = resolve_plain_executable(raw_bin, &child_path);
+
+    let (status, out_text, err_text) = run_cli_subprocess(
+        "Claude CLI",
+        &resolved_bin,
+        &args,
+        workspace_root,
+        &child_path,
+        &[],
+        &prompt,
+        &cancel,
+    )
+    .await?;
+
+    if !status.success() {
+        let detail = pick_cli_error_detail(&out_text, &err_text);
+        return Err(AiRoomError::Other(format!(
+            "Claude CLI 执行失败 (exit {:?}): {detail}",
+            status.code()
+        )));
+    }
+
+    let final_reply = parse_claude_json_output(&out_text)?;
+    if final_reply != "[PASS]" && !final_reply.is_empty() {
+        let _ = delta_tx.send(final_reply.clone());
+    }
+    Ok(LlmCompletion {
+        content: final_reply,
+        tool_calls: Vec::new(),
+    })
+}
+
+async fn agy_cli_complete(
+    provider: &ProviderConfig,
+    model: &str,
+    extra_cli_args: &str,
+    workspace_root: &Path,
+    messages: &[LlmMessage],
+    delta_tx: mpsc::UnboundedSender<String>,
+    cancel: CancellationToken,
+) -> Result<LlmCompletion> {
+    let raw_bin = if provider.base_url.trim().is_empty() {
+        "agy"
+    } else {
+        provider.base_url.trim()
+    };
+    let args = build_agy_exec_args(provider, model, extra_cli_args, workspace_root);
+    let prompt = format_messages_for_cli(messages);
+    let child_path = build_augmented_path();
+    let resolved_bin = resolve_plain_executable(raw_bin, &child_path);
+
+    let (status, out_text, err_text) = run_cli_subprocess(
+        "Agy CLI",
+        &resolved_bin,
+        &args,
+        workspace_root,
+        &child_path,
+        &[],
+        &prompt,
+        &cancel,
+    )
+    .await?;
+
+    let final_reply = out_text.trim().to_string();
+    finish_cli_completion("Agy CLI", status, final_reply, &out_text, &err_text, delta_tx)
+}
+
+fn resolve_plain_executable(raw_bin: &str, search_path: &str) -> PathBuf {
+    if Path::new(raw_bin).is_absolute() || raw_bin.contains('/') || raw_bin.contains('\\') {
+        PathBuf::from(raw_bin)
+    } else {
+        find_in_path(raw_bin, search_path).unwrap_or_else(|| PathBuf::from(raw_bin))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_cli_subprocess(
+    label: &str,
+    bin: &Path,
+    args: &[String],
+    workspace_root: &Path,
+    child_path: &str,
+    extra_env: &[(String, String)],
+    stdin_prompt: &str,
+    cancel: &CancellationToken,
+) -> Result<(std::process::ExitStatus, String, String)> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .current_dir(workspace_root)
+        .env("PATH", child_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        AiRoomError::Other(format!(
+            "无法启动本地 CLI 命令 `{}`: {e}（请确认已安装且在 PATH 中）",
+            bin.display()
+        ))
+    })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(stdin_prompt.as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    }
+
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let stdout_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut stream) = stdout {
+            let _ = stream.read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut stream) = stderr {
+            let _ = stream.read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let status = tokio::select! {
+        _ = cancel.cancelled() => {
+            let _ = child.kill().await;
+            return Err(AiRoomError::Other(format!("{label} execution canceled")));
+        }
+        res = child.wait() => res?,
+    };
+    let out_text = stdout_task.await.unwrap_or_default();
+    let err_text = stderr_task.await.unwrap_or_default();
+    Ok((status, out_text, err_text))
+}
+
+fn pick_cli_error_detail<'a>(out_text: &'a str, err_text: &'a str) -> &'a str {
+    if !err_text.trim().is_empty() {
+        err_text.trim()
+    } else if !out_text.trim().is_empty() {
+        out_text.trim()
+    } else {
+        "未知错误"
+    }
+}
+
+fn finish_cli_completion(
+    label: &str,
+    status: std::process::ExitStatus,
+    final_reply: String,
+    out_text: &str,
+    err_text: &str,
+    delta_tx: mpsc::UnboundedSender<String>,
+) -> Result<LlmCompletion> {
+    if !status.success() && final_reply.is_empty() {
+        let detail = pick_cli_error_detail(out_text, err_text);
+        return Err(AiRoomError::Other(format!(
+            "{label} 执行失败 (exit {:?}): {detail}",
+            status.code()
+        )));
+    }
+
+    if final_reply != "[PASS]" && !final_reply.is_empty() {
+        let _ = delta_tx.send(final_reply.clone());
+    }
+    Ok(LlmCompletion {
+        content: final_reply,
+        tool_calls: Vec::new(),
+    })
+}
+
+pub(crate) fn format_messages_for_cli(messages: &[LlmMessage]) -> String {
+    let mut parts = Vec::new();
+    for m in messages {
+        if let Some(ref c) = m.content {
+            match m.role.as_str() {
+                "system" => parts.push(format!("[系统角色与上下文]\n{c}")),
+                "assistant" => parts.push(format!("[你之前的回复]\n{c}")),
+                _ => parts.push(c.clone()),
+            }
+        }
+    }
+    parts.join("\n\n---\n\n")
+}
+
+pub(crate) fn split_cli_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+
+    for ch in input.chars() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => current.push(c),
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, c) if c.is_whitespace() => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            (None, c) => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+pub(crate) fn build_augmented_path() -> String {
+    let cur_path = std::env::var("PATH").unwrap_or_default();
+    if let Some(home) = dirs::home_dir() {
+        let local_bin = home.join(".local/bin");
+        let npm_bin = home.join(".npm-global/bin");
+        format!("{}:{}:{}", local_bin.display(), npm_bin.display(), cur_path)
+    } else {
+        cur_path
+    }
+}
+
+/// Resolves `codex` (or an npm `codex.js` shim) directly to the native platform binary
+/// when present, bypassing broken optional-dependency `package.json` checks in `codex.js`.
+pub fn resolve_codex_executable(bin: &str, search_path: &str) -> (PathBuf, Option<PathBuf>) {
+    let candidate = if Path::new(bin).is_absolute() || bin.contains('/') || bin.contains('\\') {
+        PathBuf::from(bin)
+    } else {
+        find_in_path(bin, search_path).unwrap_or_else(|| PathBuf::from(bin))
+    };
+
+    let canonical = std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+    if canonical.file_name().and_then(|s| s.to_str()) == Some("codex.js") {
+        // Expect `<pkg_root>/bin/codex.js`
+        if let Some(bin_dir) = canonical.parent() {
+            if let Some(pkg_root) = bin_dir.parent() {
+                if let Some(native) = find_native_codex_in_pkg(pkg_root) {
+                    return (native, Some(pkg_root.to_path_buf()));
+                }
+            }
+        }
+    }
+
+    (candidate, None)
+}
+
+fn find_in_path(bin: &str, search_path: &str) -> Option<PathBuf> {
+    for dir in std::env::split_paths(search_path) {
+        let full = dir.join(bin);
+        if full.is_file() {
+            return Some(full);
+        }
+    }
+    None
+}
+
+fn find_native_codex_in_pkg(pkg_root: &Path) -> Option<PathBuf> {
+    let (pkg_arch_dir, triple) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => ("codex-linux-x64", "x86_64-unknown-linux-musl"),
+        ("linux", "aarch64") => ("codex-linux-arm64", "aarch64-unknown-linux-musl"),
+        ("macos", "x86_64") => ("codex-darwin-x64", "x86_64-apple-darwin"),
+        ("macos", "aarch64") => ("codex-darwin-arm64", "aarch64-apple-darwin"),
+        ("windows", "x86_64") => ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        ("windows", "aarch64") => ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+        _ => return None,
+    };
+    let exe_name = if cfg!(windows) { "codex.exe" } else { "codex" };
+
+    let candidates = [
+        pkg_root
+            .join("node_modules")
+            .join("@openai")
+            .join(pkg_arch_dir)
+            .join("vendor")
+            .join(triple)
+            .join("bin")
+            .join(exe_name),
+        pkg_root
+            .join("vendor")
+            .join(triple)
+            .join("bin")
+            .join(exe_name),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+async fn stream_mock_text(
+    text: &str,
+    delta_tx: &mpsc::UnboundedSender<String>,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    for chunk in text.chars().collect::<Vec<_>>().chunks(6) {
+        if cancel.is_cancelled() {
+            return Err(AiRoomError::Other("Generation canceled".into()));
+        }
+        let s: String = chunk.iter().collect();
+        let _ = delta_tx.send(s);
+        tokio::time::sleep(std::time::Duration::from_millis(12)).await;
+    }
+    Ok(())
+}

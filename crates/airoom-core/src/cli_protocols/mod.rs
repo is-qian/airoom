@@ -1,0 +1,204 @@
+pub mod agy_acp;
+pub mod claude_stream;
+pub mod codex_app_server;
+
+use crate::error::{AiRoomError, Result};
+use crate::llm::{build_augmented_path, format_messages_for_cli, resolve_codex_executable, split_cli_tokens, LlmMessage};
+use crate::models::{PromptOption, ProviderConfig, ProviderKind, ToolCallRecord};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Debug, Clone)]
+pub struct InteractionDecision {
+    pub approved: bool,
+    pub selected_option: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct CliInteractionRequest {
+    pub kind: String, // "approval" | "choice"
+    pub tool_name: String,
+    pub arguments: Value,
+    pub description: String,
+    pub options: Vec<PromptOption>,
+    pub reply: oneshot::Sender<InteractionDecision>,
+}
+
+pub struct CliTurnContext<'a> {
+    pub provider: &'a ProviderConfig,
+    pub model: &'a str,
+    pub extra_cli_args: &'a str,
+    pub workspace_root: &'a Path,
+    pub messages: &'a [LlmMessage],
+    pub delta_tx: mpsc::UnboundedSender<String>,
+    pub tool_tx: mpsc::UnboundedSender<ToolCallRecord>,
+    pub interaction_tx: mpsc::UnboundedSender<CliInteractionRequest>,
+    pub cancel: CancellationToken,
+}
+
+#[derive(Debug, Clone)]
+pub struct CliTurnResult {
+    pub content: String,
+    pub tool_calls: Vec<ToolCallRecord>,
+}
+
+pub async fn run_bidirectional_cli_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
+    match ctx.provider.kind {
+        ProviderKind::CodexCli => codex_app_server::run_turn(ctx).await,
+        ProviderKind::AgyCli => agy_acp::run_turn(ctx).await,
+        ProviderKind::ClaudeCli => claude_stream::run_turn(ctx).await,
+        _ => Err(AiRoomError::InvalidInput("Not a CLI provider".into())),
+    }
+}
+
+pub(crate) fn effective_cli_tokens(provider: &ProviderConfig, extra_cli_args: &str) -> Vec<String> {
+    let raw = if !extra_cli_args.trim().is_empty() {
+        extra_cli_args.trim()
+    } else {
+        provider.cli_args.trim()
+    };
+    split_cli_tokens(raw)
+}
+
+pub(crate) fn effective_model(provider: &ProviderConfig, model: &str) -> String {
+    if model.trim().is_empty() {
+        provider.default_model.trim().to_string()
+    } else {
+        model.trim().to_string()
+    }
+}
+
+pub(crate) fn build_cli_prompt(messages: &[LlmMessage]) -> String {
+    format_messages_for_cli(messages)
+}
+
+pub(crate) fn find_executable(raw_bin: &str, search_path: &str) -> PathBuf {
+    if Path::new(raw_bin).is_absolute() || raw_bin.contains('/') || raw_bin.contains('\\') {
+        PathBuf::from(raw_bin)
+    } else {
+        for dir in std::env::split_paths(search_path) {
+            let full = dir.join(raw_bin);
+            if full.is_file() {
+                return full;
+            }
+        }
+        PathBuf::from(raw_bin)
+    }
+}
+
+pub(crate) struct SpawnedCli {
+    pub child: Child,
+    pub stdin: ChildStdin,
+    pub stdout_lines: Lines<BufReader<ChildStdout>>,
+    pub stderr_task: tokio::task::JoinHandle<String>,
+}
+
+pub(crate) fn spawn_ndjson_cli(
+    raw_bin: &str,
+    args: &[String],
+    workspace_root: &Path,
+    use_codex_shim_resolver: bool,
+) -> Result<SpawnedCli> {
+    let child_path = build_augmented_path();
+    let (resolved_bin, managed_pkg_root) = if use_codex_shim_resolver {
+        resolve_codex_executable(raw_bin, &child_path)
+    } else {
+        (find_executable(raw_bin, &child_path), None)
+    };
+
+    let mut cmd = Command::new(&resolved_bin);
+    cmd.args(args)
+        .current_dir(workspace_root)
+        .env("PATH", &child_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Some(root) = managed_pkg_root {
+        cmd.env("CODEX_MANAGED_PACKAGE_ROOT", root);
+        cmd.env("CODEX_MANAGED_BY_NPM", "1");
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        AiRoomError::Other(format!(
+            "无法启动本地 CLI 命令 `{}`: {e}（请确认已安装且在 PATH 中）",
+            resolved_bin.display()
+        ))
+    })?;
+
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AiRoomError::Other("Failed to capture CLI stdin".into()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AiRoomError::Other("Failed to capture CLI stdout".into()))?;
+    let stderr = child.stderr.take();
+
+    let stderr_task = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr {
+            let _ = s.read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    Ok(SpawnedCli {
+        child,
+        stdin,
+        stdout_lines: BufReader::new(stdout).lines(),
+        stderr_task,
+    })
+}
+
+pub(crate) async fn write_ndjson(stdin: &mut ChildStdin, payload: &Value) -> Result<()> {
+    let mut line = serde_json::to_string(payload)?;
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await?;
+    stdin.flush().await?;
+    Ok(())
+}
+
+pub(crate) async fn ask_user_interaction(
+    interaction_tx: &mpsc::UnboundedSender<CliInteractionRequest>,
+    kind: &str,
+    tool_name: &str,
+    arguments: Value,
+    description: String,
+    options: Vec<PromptOption>,
+    cancel: &CancellationToken,
+) -> InteractionDecision {
+    let (reply_tx, reply_rx) = oneshot::channel();
+    let req = CliInteractionRequest {
+        kind: kind.to_string(),
+        tool_name: tool_name.to_string(),
+        arguments,
+        description,
+        options,
+        reply: reply_tx,
+    };
+    if interaction_tx.send(req).is_err() {
+        return InteractionDecision {
+            approved: false,
+            selected_option: None,
+        };
+    }
+
+    tokio::select! {
+        _ = cancel.cancelled() => InteractionDecision {
+            approved: false,
+            selected_option: None,
+        },
+        res = reply_rx => res.unwrap_or(InteractionDecision {
+            approved: false,
+            selected_option: None,
+        }),
+    }
+}

@@ -1,0 +1,599 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, isTauriEnv } from './api';
+import { ChatArea } from './components/ChatArea';
+import { AgentModal, GroupModal, SettingsModal } from './components/Modals';
+import { RightPanel } from './components/RightPanel';
+import { Sidebar } from './components/Sidebar';
+import { WorkspaceRail } from './components/WorkspaceRail';
+import type {
+  Agent,
+  ApprovalRequest,
+  CreateRoomInput,
+  GlobalConfig,
+  Message,
+  Room,
+  RoutingMode,
+  RuntimeEvent,
+  SearchHit,
+  SerialPortInfo,
+  SerialSessionStatus,
+  UpsertAgentInput,
+  WorkspaceInfo,
+  WorkspaceSnapshot,
+} from './types';
+
+export const App: React.FC = () => {
+  const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
+  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [globalConfig, setGlobalConfig] = useState<GlobalConfig | null>(null);
+  const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
+  const [serialStatus, setSerialStatus] = useState<SerialSessionStatus | null>(null);
+
+  const [agentStatuses, setAgentStatuses] = useState<Record<string, string>>({});
+  const [unreadByWsAndRoom, setUnreadByWsAndRoom] = useState<
+    Record<string, Record<string, number>>
+  >({});
+  const [toastError, setToastError] = useState<string | null>(null);
+
+  // Search state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchAllWorkspaces, setSearchAllWorkspaces] = useState(false);
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+
+  // Modals
+  const [editingAgent, setEditingAgent] = useState<Agent | null | undefined>(undefined); // undefined=closed, null=new
+  const [editingGroup, setEditingGroup] = useState<Room | null | undefined>(undefined); // undefined=closed, null=new
+  const [showSettings, setShowSettings] = useState(false);
+
+  const activeWsRef = useRef(activeWorkspaceId);
+  const activeRoomRef = useRef(activeRoomId);
+  activeWsRef.current = activeWorkspaceId;
+  activeRoomRef.current = activeRoomId;
+
+  const clearRoomUnread = useCallback((wsId: string, roomId: string) => {
+    setUnreadByWsAndRoom((prev) => {
+      const wsMap = prev[wsId];
+      if (!wsMap || !wsMap[roomId]) return prev;
+      const nextWs = { ...wsMap };
+      delete nextWs[roomId];
+      return { ...prev, [wsId]: nextWs };
+    });
+  }, []);
+
+  const bumpRoomUnread = useCallback((wsId: string, roomId: string) => {
+    setUnreadByWsAndRoom((prev) => {
+      const wsMap = prev[wsId] ?? {};
+      return {
+        ...prev,
+        [wsId]: {
+          ...wsMap,
+          [roomId]: (wsMap[roomId] ?? 0) + 1,
+        },
+      };
+    });
+  }, []);
+
+  const loadWorkspace = useCallback(async (wsId: string, preferredRoomId?: string) => {
+    const snap = await api.getWorkspaceSnapshot(wsId);
+    setSnapshot(snap);
+    setActiveWorkspaceId(wsId);
+    setSerialStatus(snap.serial_status);
+
+    const nextRoomId =
+      preferredRoomId && snap.rooms.some((r) => r.id === preferredRoomId)
+        ? preferredRoomId
+        : snap.rooms.find((r) => r.kind === 'group')?.id ?? snap.rooms[0]?.id ?? null;
+
+    setActiveRoomId(nextRoomId);
+    if (nextRoomId) {
+      clearRoomUnread(wsId, nextRoomId);
+      const msgs = await api.listMessages(wsId, nextRoomId, 120);
+      setMessages(msgs);
+    } else {
+      setMessages([]);
+    }
+  }, [clearRoomUnread]);
+
+  const refreshPorts = useCallback(async () => {
+    try {
+      const ports = await api.listSerialPorts();
+      setSerialPorts(ports);
+    } catch {
+      // Ignore enumeration issues on systems without serial ports
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+
+    const init = async () => {
+      const [cfg, wsList, startupWsId] = await Promise.all([
+        api.getGlobalConfig(),
+        api.getInitialWorkspaces(),
+        api.getStartupWorkspaceId(),
+      ]);
+      setGlobalConfig(cfg);
+      setWorkspaces(wsList);
+      await refreshPorts();
+
+      const targetId = startupWsId ?? wsList[0]?.id ?? null;
+      if (targetId) {
+        await loadWorkspace(targetId);
+      }
+    };
+    void init();
+
+    let unlistenEvents: (() => void) | undefined;
+    let unlistenSwitch: (() => void) | undefined;
+
+    void api
+      .listenEvents((ev: RuntimeEvent) => {
+        if (ev.type === 'workspace_opened') {
+          setWorkspaces((prev) => {
+            const exists = prev.some((w) => w.id === ev.workspace.id);
+            return exists
+              ? prev.map((w) => (w.id === ev.workspace.id ? ev.workspace : w))
+              : [ev.workspace, ...prev];
+          });
+          return;
+        }
+
+        if (ev.type === 'error') {
+          setToastError(ev.message);
+          setTimeout(() => setToastError(null), 5000);
+          return;
+        }
+
+        if (ev.type === 'serial_status_changed') {
+          if (ev.status.workspace_id === activeWsRef.current) {
+            setSerialStatus(ev.status.connected ? ev.status : null);
+          }
+          return;
+        }
+
+        if (ev.type === 'serial_log') {
+          if (ev.workspace_id === activeWsRef.current) {
+            setSerialStatus((prev) =>
+              prev
+                ? { ...prev, recent_logs: [...prev.recent_logs.slice(-299), ev.entry] }
+                : prev,
+            );
+          }
+          return;
+        }
+
+        // Workspace-scoped unread handling for inactive workspaces
+        if (ev.type === 'approval_requested' && ev.approval.workspace_id !== activeWsRef.current) {
+          bumpRoomUnread(ev.approval.workspace_id, ev.approval.room_id);
+          return;
+        }
+
+        if ('workspace_id' in ev && ev.workspace_id !== activeWsRef.current) {
+          if (ev.type === 'message_created' && ev.message.sender_kind !== 'user') {
+            bumpRoomUnread(ev.workspace_id, ev.message.room_id);
+          }
+          return;
+        }
+
+        switch (ev.type) {
+          case 'message_created': {
+            if (ev.message.room_id === activeRoomRef.current) {
+              setMessages((prev) =>
+                prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message],
+              );
+            } else if (ev.message.sender_kind !== 'user') {
+              bumpRoomUnread(ev.workspace_id, ev.message.room_id);
+            }
+            break;
+          }
+          case 'message_delta': {
+            if (ev.room_id === activeRoomRef.current) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === ev.message_id ? { ...m, content: m.content + ev.delta } : m,
+                ),
+              );
+            }
+            break;
+          }
+          case 'message_updated': {
+            if (ev.message.room_id === activeRoomRef.current) {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === ev.message.id ? ev.message : m)),
+              );
+            }
+            break;
+          }
+          case 'agent_status_changed': {
+            setAgentStatuses((prev) => ({ ...prev, [ev.agent_id]: ev.status }));
+            break;
+          }
+          case 'approval_requested': {
+            if (ev.approval.workspace_id === activeWsRef.current) {
+              setSnapshot((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      pending_approvals: [
+                        ...prev.pending_approvals.filter((a) => a.id !== ev.approval.id),
+                        ev.approval,
+                      ],
+                    }
+                  : prev,
+              );
+              if (ev.approval.room_id !== activeRoomRef.current) {
+                bumpRoomUnread(ev.approval.workspace_id, ev.approval.room_id);
+              }
+            }
+            break;
+          }
+          case 'approval_resolved': {
+            setSnapshot((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    pending_approvals: prev.pending_approvals.filter(
+                      (a) => a.id !== ev.approval_id,
+                    ),
+                  }
+                : prev,
+            );
+            break;
+          }
+          case 'room_updated': {
+            setSnapshot((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    rooms: prev.rooms.some((r) => r.id === ev.room.id)
+                      ? prev.rooms.map((r) => (r.id === ev.room.id ? ev.room : r))
+                      : [...prev.rooms, ev.room],
+                  }
+                : prev,
+            );
+            break;
+          }
+        }
+      })
+      .then((fn) => {
+        unlistenEvents = fn;
+      });
+
+    void api
+      .listenWorkspaceSwitch((wsId) => {
+        void (async () => {
+          const wsList = await api.getInitialWorkspaces();
+          setWorkspaces(wsList);
+          await loadWorkspace(wsId);
+        })();
+      })
+      .then((fn) => {
+        unlistenSwitch = fn;
+      });
+
+    return () => {
+      unlistenEvents?.();
+      unlistenSwitch?.();
+    };
+  }, [loadWorkspace, refreshPorts, bumpRoomUnread]);
+
+  // Search debounce
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!q || !isTauriEnv()) {
+      setSearchHits([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setIsSearching(true);
+      void api
+        .searchMessages(searchAllWorkspaces ? null : activeWorkspaceId, q, 40)
+        .then((hits) => setSearchHits(hits))
+        .finally(() => setIsSearching(false));
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [searchQuery, searchAllWorkspaces, activeWorkspaceId]);
+
+  const activeRoom: Room | null = useMemo(() => {
+    if (!snapshot || !activeRoomId) return null;
+    return snapshot.rooms.find((r) => r.id === activeRoomId) ?? null;
+  }, [snapshot, activeRoomId]);
+
+  const handleSelectRoom = async (roomId: string) => {
+    if (!activeWorkspaceId) return;
+    setHighlightedMessageId(null);
+    setActiveRoomId(roomId);
+    clearRoomUnread(activeWorkspaceId, roomId);
+    const msgs = await api.listMessages(activeWorkspaceId, roomId, 120);
+    setMessages(msgs);
+  };
+
+  const handleAddWorkspace = async () => {
+    const dir = await api.pickDirectory();
+    if (!dir) return;
+    const snap = await api.openWorkspace(dir);
+    const wsList = await api.getInitialWorkspaces();
+    setWorkspaces(wsList);
+    await loadWorkspace(snap.workspace.id);
+  };
+
+  const handleRemoveWorkspace = async (wsId: string) => {
+    await api.removeWorkspace(wsId);
+    const next = await api.getInitialWorkspaces();
+    setWorkspaces(next);
+    if (activeWorkspaceId === wsId && next[0]) {
+      await loadWorkspace(next[0].id);
+    }
+  };
+
+  const handleCycleWorkspaceColor = async (wsId: string, nextColor: string) => {
+    const updated = await api.setWorkspaceColor(wsId, nextColor);
+    setWorkspaces((prev) => prev.map((w) => (w.id === wsId ? updated : w)));
+    if (activeWorkspaceId === wsId) {
+      setSnapshot((prev) => (prev ? { ...prev, workspace: updated } : prev));
+    }
+  };
+
+  const handleSelectSearchHit = async (hit: SearchHit) => {
+    if (hit.workspace_id !== activeWorkspaceId) {
+      await loadWorkspace(hit.workspace_id, hit.room_id);
+    } else if (hit.room_id !== activeRoomId) {
+      await handleSelectRoom(hit.room_id);
+    }
+    setHighlightedMessageId(hit.message_id);
+  };
+
+  const handleSendMessage = async (content: string) => {
+    if (!activeWorkspaceId || !activeRoomId) return;
+    setHighlightedMessageId(null);
+    await api.sendMessage(activeWorkspaceId, activeRoomId, content, null);
+  };
+
+  const handleTogglePause = async (paused: boolean) => {
+    if (!activeWorkspaceId || !activeRoomId) return;
+    const updated = await api.setRoomPaused(activeWorkspaceId, activeRoomId, paused);
+    setSnapshot((prev) =>
+      prev
+        ? { ...prev, rooms: prev.rooms.map((r) => (r.id === updated.id ? updated : r)) }
+        : prev,
+    );
+  };
+
+  const handleChangeRoutingMode = async (mode: RoutingMode) => {
+    if (!activeWorkspaceId || !activeRoom) return;
+    const updated = await api.updateRoom(activeWorkspaceId, {
+      ...activeRoom,
+      routing_mode: mode,
+    });
+    setSnapshot((prev) =>
+      prev
+        ? { ...prev, rooms: prev.rooms.map((r) => (r.id === updated.id ? updated : r)) }
+        : prev,
+    );
+  };
+
+  const handleDeleteRoom = async (roomId: string) => {
+    if (!activeWorkspaceId) return;
+    await api.deleteRoom(activeWorkspaceId, roomId);
+    await loadWorkspace(activeWorkspaceId);
+  };
+
+  const handleResolveApproval = async (
+    approvalId: string,
+    approved: boolean,
+    selectedOption: string | null = null,
+  ) => {
+    if (!activeWorkspaceId) return;
+    await api.resolveInteraction(activeWorkspaceId, approvalId, approved, selectedOption);
+  };
+
+  const handleSaveAgent = async (input: UpsertAgentInput) => {
+    if (!activeWorkspaceId) return;
+    const isNew = !input.id;
+    const saved = await api.upsertAgent(activeWorkspaceId, input);
+    const snap = await api.getWorkspaceSnapshot(activeWorkspaceId);
+    setSnapshot(snap);
+    if (isNew) {
+      await handleSelectRoom(saved.dm_room_id);
+    }
+  };
+
+  const handleDeleteAgent = async (agentId: string) => {
+    if (!activeWorkspaceId) return;
+    await api.deleteAgent(activeWorkspaceId, agentId);
+    await loadWorkspace(activeWorkspaceId);
+  };
+
+  const handleSaveGroup = async (input: CreateRoomInput, existingRoom?: Room | null) => {
+    if (!activeWorkspaceId) return;
+    if (existingRoom) {
+      const updated = await api.updateRoom(activeWorkspaceId, {
+        ...existingRoom,
+        name: input.name,
+        topic: input.topic,
+        member_ids: input.member_ids,
+        routing_mode: input.routing_mode,
+        max_auto_turns: input.max_auto_turns ?? existingRoom.max_auto_turns,
+      });
+      const snap = await api.getWorkspaceSnapshot(activeWorkspaceId);
+      setSnapshot(snap);
+      await handleSelectRoom(updated.id);
+    } else {
+      const room = await api.createRoom(activeWorkspaceId, input);
+      const snap = await api.getWorkspaceSnapshot(activeWorkspaceId);
+      setSnapshot(snap);
+      await handleSelectRoom(room.id);
+    }
+  };
+
+  const handleSaveSettings = async (cfg: GlobalConfig) => {
+    await api.saveGlobalConfig(cfg);
+    setGlobalConfig(cfg);
+  };
+
+  if (!isTauriEnv()) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-slate-950 text-slate-200 p-6">
+        <div className="max-w-md text-center space-y-2">
+          <h1 className="text-lg font-bold">airoom 桌面端</h1>
+          <p className="text-sm text-slate-400">
+            当前页面处于纯浏览器环境，请通过 <code className="text-blue-400">airoom</code> 桌面程序或{' '}
+            <code className="text-blue-400">cargo tauri dev</code> 启动桌面窗口。
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const pendingApprovalRoomIds = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const app of snapshot?.pending_approvals ?? []) {
+      if (app.status === 'pending') {
+        map[app.room_id] = (map[app.room_id] ?? 0) + 1;
+      }
+    }
+    return map;
+  }, [snapshot?.pending_approvals]);
+
+  const unreadByWorkspace = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [wsId, roomsMap] of Object.entries(unreadByWsAndRoom)) {
+      const sum = Object.values(roomsMap).reduce((a, b) => a + b, 0);
+      if (sum > 0) map[wsId] = sum;
+    }
+    return map;
+  }, [unreadByWsAndRoom]);
+
+  const unreadByRoom = useMemo(() => {
+    if (!activeWorkspaceId) return {};
+    return unreadByWsAndRoom[activeWorkspaceId] ?? {};
+  }, [unreadByWsAndRoom, activeWorkspaceId]);
+
+  const totalUnread = useMemo(() => {
+    return Object.values(unreadByWorkspace).reduce((a, b) => a + b, 0);
+  }, [unreadByWorkspace]);
+
+  useEffect(() => {
+    const wsName = snapshot?.workspace.name ?? 'airoom';
+    document.title =
+      totalUnread > 0 ? `(${totalUnread}) airoom - ${wsName}` : `airoom - ${wsName}`;
+  }, [totalUnread, snapshot?.workspace.name]);
+
+  return (
+    <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden relative">
+      {toastError && (
+        <div className="fixed top-3 right-3 z-50 max-w-sm px-3.5 py-2 rounded-xl bg-rose-950/90 border border-rose-500/50 text-xs text-rose-200 shadow-xl">
+          {toastError}
+        </div>
+      )}
+
+      <WorkspaceRail
+        workspaces={workspaces}
+        activeWorkspaceId={activeWorkspaceId}
+        unreadByWorkspace={unreadByWorkspace}
+        onSelectWorkspace={(id) => void loadWorkspace(id)}
+        onAddWorkspace={() => void handleAddWorkspace()}
+        onRemoveWorkspace={(id) => void handleRemoveWorkspace(id)}
+        onCycleWorkspaceColor={(id, color) => void handleCycleWorkspaceColor(id, color)}
+        onOpenSettings={() => setShowSettings(true)}
+      />
+
+      <Sidebar
+        workspace={snapshot?.workspace ?? null}
+        rooms={snapshot?.rooms ?? []}
+        agents={snapshot?.agents ?? []}
+        activeRoomId={activeRoomId}
+        agentStatuses={agentStatuses}
+        unreadByRoom={unreadByRoom}
+        pendingApprovalRoomIds={pendingApprovalRoomIds}
+        searchQuery={searchQuery}
+        searchAllWorkspaces={searchAllWorkspaces}
+        searchHits={searchHits}
+        isSearching={isSearching}
+        onSearchQueryChange={setSearchQuery}
+        onToggleSearchScope={setSearchAllWorkspaces}
+        onSelectSearchHit={(hit) => void handleSelectSearchHit(hit)}
+        onSelectRoom={(id) => void handleSelectRoom(id)}
+        onOpenCreateGroup={() => setEditingGroup(null)}
+        onOpenAddAgent={() => setEditingAgent(null)}
+        onEditAgent={(agent) => setEditingAgent(agent)}
+      />
+
+      <ChatArea
+        room={activeRoom}
+        agents={snapshot?.agents ?? []}
+        messages={messages}
+        pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
+        highlightedMessageId={highlightedMessageId}
+        onSendMessage={handleSendMessage}
+        onTogglePause={(paused) => void handleTogglePause(paused)}
+        onChangeRoutingMode={(mode) => void handleChangeRoutingMode(mode)}
+        onEditRoom={(room) => setEditingGroup(room)}
+        onDeleteRoom={(id) => void handleDeleteRoom(id)}
+        onResolveApproval={(id, ok, opt) => void handleResolveApproval(id, ok, opt ?? null)}
+        onSelectDmAgent={(agent) => void handleSelectRoom(agent.dm_room_id)}
+      />
+
+      <RightPanel
+        workspaceId={activeWorkspaceId}
+        defaultPort={snapshot?.workspace.default_serial_port ?? null}
+        defaultBaudRate={snapshot?.workspace.default_baud_rate ?? 115200}
+        serialPorts={serialPorts}
+        serialStatus={serialStatus}
+        room={activeRoom}
+        agents={snapshot?.agents ?? []}
+        onRefreshPorts={() => void refreshPorts()}
+        onOpenPort={async (port, baud) => {
+          if (!activeWorkspaceId) return;
+          const st = await api.openSerialPort(activeWorkspaceId, port, baud);
+          setSerialStatus(st);
+        }}
+        onClosePort={async () => {
+          if (!activeWorkspaceId) return;
+          await api.closeSerialPort(activeWorkspaceId);
+          setSerialStatus(null);
+        }}
+        onWriteSerial={async (data, hex, nl) => {
+          if (!activeWorkspaceId) return;
+          await api.writeSerialPort(activeWorkspaceId, data, hex, nl);
+        }}
+        onSetControlLines={async (dtr, rts) => {
+          if (!activeWorkspaceId) return;
+          await api.setSerialControlLines(activeWorkspaceId, dtr, rts);
+        }}
+      />
+
+      {editingAgent !== undefined && globalConfig && (
+        <AgentModal
+          initialAgent={editingAgent}
+          providers={globalConfig.providers}
+          onClose={() => setEditingAgent(undefined)}
+          onSave={handleSaveAgent}
+          onDelete={editingAgent ? handleDeleteAgent : undefined}
+        />
+      )}
+
+      {editingGroup !== undefined && snapshot && (
+        <GroupModal
+          initialRoom={editingGroup}
+          agents={snapshot.agents}
+          onClose={() => setEditingGroup(undefined)}
+          onSave={handleSaveGroup}
+        />
+      )}
+
+      {showSettings && globalConfig && (
+        <SettingsModal
+          config={globalConfig}
+          onClose={() => setShowSettings(false)}
+          onSave={handleSaveSettings}
+        />
+      )}
+    </div>
+  );
+};

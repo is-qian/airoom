@@ -1,0 +1,206 @@
+export type ProviderKind = 'open_ai_compatible' | 'codex_cli' | 'claude_cli' | 'agy_cli' | 'mock';
+
+export interface ProviderConfig {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  api_key: string;
+  default_model: string;
+  cli_args: string;
+}
+
+export interface AgentTemplate {
+  id: string;
+  name: string;
+  role: string;
+  avatar: string;
+  color: string;
+  system_prompt: string;
+  provider_id: string;
+  model: string;
+  extra_cli_args: string;
+  can_use_fs: boolean;
+  can_use_shell: boolean;
+  can_use_serial: boolean;
+  require_approval_for_write: boolean;
+}
+
+export interface GlobalConfig {
+  providers: ProviderConfig[];
+  agent_templates: AgentTemplate[];
+  default_max_auto_turns: number;
+}
+
+export interface WorkspaceInfo {
+  id: string;
+  name: string;
+  path: string;
+  created_at: string;
+  last_opened_at: string;
+  color?: string | null;
+  default_serial_port: string | null;
+  default_baud_rate: number;
+}
+
+export interface Agent {
+  id: string;
+  name: string;
+  role: string;
+  avatar: string;
+  color: string;
+  system_prompt: string;
+  provider_id: string;
+  model: string;
+  extra_cli_args: string;
+  can_use_fs: boolean;
+  can_use_shell: boolean;
+  can_use_serial: boolean;
+  require_approval_for_write: boolean;
+  dm_room_id: string;
+  created_at: string;
+}
+
+export interface UpsertAgentInput {
+  id?: string | null;
+  name: string;
+  role: string;
+  avatar: string;
+  color: string;
+  system_prompt: string;
+  provider_id: string;
+  model: string;
+  extra_cli_args: string;
+  can_use_fs: boolean;
+  can_use_shell: boolean;
+  can_use_serial: boolean;
+  require_approval_for_write: boolean;
+}
+
+export type RoomKind = 'group' | 'dm';
+export type RoutingMode = 'mentions_only' | 'round_robin' | 'auto_respond';
+
+export interface Room {
+  id: string;
+  kind: RoomKind;
+  name: string;
+  topic: string;
+  member_ids: string[];
+  routing_mode: RoutingMode;
+  max_auto_turns: number;
+  is_paused: boolean;
+  created_at: string;
+}
+
+export interface CreateRoomInput {
+  name: string;
+  topic: string;
+  member_ids: string[];
+  routing_mode: RoutingMode;
+  max_auto_turns?: number;
+}
+
+export type SenderKind = 'user' | 'agent' | 'system';
+
+export interface ToolCallRecord {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  result: string | null;
+  status: string;
+}
+
+export interface Message {
+  id: string;
+  room_id: string;
+  sender_kind: SenderKind;
+  sender_id: string | null;
+  sender_name: string;
+  content: string;
+  tool_calls: ToolCallRecord[];
+  reply_to_id: string | null;
+  created_at: string;
+}
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PromptOption {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  workspace_id: string;
+  room_id: string;
+  message_id: string;
+  agent_id: string;
+  agent_name: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  description: string;
+  kind?: 'approval' | 'choice' | string;
+  options?: PromptOption[];
+  selected_option?: string | null;
+  status: ApprovalStatus;
+  created_at: string;
+}
+
+export interface SerialPortInfo {
+  port_name: string;
+  port_type: string;
+  description: string | null;
+  manufacturer: string | null;
+  serial_number: string | null;
+  vid: number | null;
+  pid: number | null;
+}
+
+export interface SerialLogEntry {
+  timestamp: string;
+  direction: 'rx' | 'tx' | 'sys' | string;
+  data: string;
+}
+
+export interface SerialSessionStatus {
+  workspace_id: string;
+  port_name: string;
+  baud_rate: number;
+  connected: boolean;
+  owner_agent_id: string | null;
+  recent_logs: SerialLogEntry[];
+}
+
+export interface SearchHit {
+  workspace_id: string;
+  workspace_name: string;
+  room_id: string;
+  room_name: string;
+  message_id: string;
+  sender_name: string;
+  snippet: string;
+  created_at: string;
+}
+
+export interface WorkspaceSnapshot {
+  workspace: WorkspaceInfo;
+  agents: Agent[];
+  rooms: Room[];
+  pending_approvals: ApprovalRequest[];
+  serial_status: SerialSessionStatus | null;
+}
+
+export type RuntimeEvent =
+  | { type: 'workspace_opened'; workspace: WorkspaceInfo }
+  | { type: 'message_created'; workspace_id: string; message: Message }
+  | { type: 'message_delta'; workspace_id: string; room_id: string; message_id: string; delta: string }
+  | { type: 'message_updated'; workspace_id: string; message: Message }
+  | { type: 'agent_status_changed'; workspace_id: string; agent_id: string; status: string; room_id: string | null }
+  | { type: 'approval_requested'; approval: ApprovalRequest }
+  | { type: 'approval_resolved'; workspace_id: string; approval_id: string; status: ApprovalStatus }
+  | { type: 'room_updated'; workspace_id: string; room: Room }
+  | { type: 'serial_log'; workspace_id: string; port_name: string; entry: SerialLogEntry }
+  | { type: 'serial_status_changed'; status: SerialSessionStatus }
+  | { type: 'workspace_unread'; workspace_id: string; unread_count: number }
+  | { type: 'error'; workspace_id: string | null; room_id: string | null; message: string };
