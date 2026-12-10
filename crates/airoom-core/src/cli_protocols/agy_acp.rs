@@ -1,9 +1,10 @@
 use super::{
-    ask_user_interaction, build_cli_prompt, collect_prompt_images, effective_cli_tokens,
-    effective_model, spawn_ndjson_cli, write_ndjson, CliTurnContext, CliTurnResult,
+    ask_user_interaction, build_cli_prompt, collect_prompt_images, default_cli_usage,
+    effective_cli_tokens, effective_model, make_trace_step, spawn_ndjson_cli, write_ndjson,
+    CliTurnContext, CliTurnResult,
 };
 use crate::error::{AiRoomError, Result};
-use crate::models::{PromptOption, ToolCallRecord};
+use crate::models::{PromptOption, TokenUsage, ToolCallRecord, TraceStep};
 use serde_json::{json, Value};
 
 pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
@@ -32,6 +33,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         }
     }
 
+    let cli_command = format!("{raw_bin} {}", spawn_args.join(" "));
     let mut proc = spawn_ndjson_cli(raw_bin, &spawn_args, ctx.workspace_root, false)?;
 
     // 1. initialize
@@ -127,7 +129,10 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     .await?;
 
     let mut full_content = String::new();
+    let mut reasoning_buf = String::new();
     let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
+    let mut steps: Vec<TraceStep> = Vec::new();
+    let mut reported_usage: Option<TokenUsage> = None;
 
     loop {
         let next_line = tokio::select! {
@@ -157,6 +162,28 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 let _ = proc.child.kill().await;
                 return Err(AiRoomError::Other(format!("Agy ACP prompt error: {err}")));
             }
+            if let Some(u) = msg.pointer("/result/usage").filter(|v| v.is_object()) {
+                let input_t = u
+                    .get("inputTokens")
+                    .or_else(|| u.get("input_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let output_t = u
+                    .get("outputTokens")
+                    .or_else(|| u.get("output_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                if input_t > 0 || output_t > 0 {
+                    reported_usage = Some(default_cli_usage(
+                        &ctx.provider.kind,
+                        &model,
+                        input_t,
+                        output_t,
+                        0,
+                        None,
+                    ));
+                }
+            }
             break;
         }
 
@@ -169,6 +196,12 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         if let Some(req_id) = msg.get("id").cloned() {
             if method == "session/request_permission" {
                 let result = handle_acp_permission(&ctx, &params).await;
+                steps.push(make_trace_step(
+                    "approval",
+                    "Agy ACP permission",
+                    &result.to_string(),
+                    "completed",
+                ));
                 write_ndjson(
                     &mut proc.stdin,
                     &json!({
@@ -210,6 +243,13 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         }
                     }
                 }
+                "agent_thought_chunk" | "thought" => {
+                    if let Some(txt) = extract_acp_text(update) {
+                        if !txt.is_empty() {
+                            reasoning_buf.push_str(&txt);
+                        }
+                    }
+                }
                 "tool_call" | "tool_call_update" => {
                     let id = update
                         .get("toolCallId")
@@ -229,13 +269,21 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         .to_string();
                     let rec = ToolCallRecord {
                         id: id.clone(),
-                        name,
+                        name: name.clone(),
                         arguments: update.get("rawInput").cloned().unwrap_or(Value::Null),
                         result: update
                             .get("rawOutput")
                             .map(|v| v.to_string().chars().take(1200).collect()),
-                        status,
+                        status: status.clone(),
                     };
+                    steps.push(make_trace_step(
+                        "tool_call",
+                        &format!("ACP {name} ({status})"),
+                        rec.result
+                            .as_deref()
+                            .unwrap_or(&rec.arguments.to_string()),
+                        &status,
+                    ));
                     let _ = ctx.tool_tx.send(rec.clone());
                     if let Some(existing) = tool_calls.iter_mut().find(|t| t.id == id) {
                         *existing = rec;
@@ -243,7 +291,30 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         tool_calls.push(rec);
                     }
                 }
-                _ => {}
+                _ => {
+                    if let Some(u) = update.get("usage").filter(|v| v.is_object()) {
+                        let input_t = u
+                            .get("inputTokens")
+                            .or_else(|| u.get("input_tokens"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let output_t = u
+                            .get("outputTokens")
+                            .or_else(|| u.get("output_tokens"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        if input_t > 0 || output_t > 0 {
+                            reported_usage = Some(default_cli_usage(
+                                &ctx.provider.kind,
+                                &model,
+                                input_t,
+                                output_t,
+                                0,
+                                None,
+                            ));
+                        }
+                    }
+                }
             }
         }
     }
@@ -257,9 +328,21 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         )));
     }
 
+    if !reasoning_buf.trim().is_empty() {
+        steps.insert(
+            0,
+            make_trace_step("reasoning", "Agy thinking", &reasoning_buf, "completed"),
+        );
+    }
+
     Ok(CliTurnResult {
         content: full_content,
         tool_calls,
+        cli_command,
+        reasoning: reasoning_buf,
+        steps,
+        usage: reported_usage,
+        stderr_log: stderr_text,
     })
 }
 

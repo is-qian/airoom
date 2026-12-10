@@ -71,6 +71,26 @@ export interface TranslationMessages {
   dropImagesHint: string;
   imageTooLarge: (name: string) => string;
 
+  // Usage & Inspector
+  clickToInspectDm: (name: string) => string;
+  inspectorTitle: (name: string) => string;
+  inspectorTabTrace: string;
+  inspectorTabContext: string;
+  inspectorContextUsed: string;
+  inspectorTokensConsumed: string;
+  inspectorDuration: string;
+  inspectorTurnsTitle: string;
+  inspectorNoTraces: string;
+  inspectorExactBadge: string;
+  inspectorEstimatedBadge: string;
+  inspectorCachedLabel: (tokens: string) => string;
+  inspectorInputLabel: string;
+  inspectorOutputLabel: string;
+  inspectorCliCommandLabel: string;
+  inspectorStderrLabel: string;
+  inspectorRefresh: string;
+  inspectorEstimatedHint: string;
+
   // RightPanel
   serialWorkbench: string;
   rescanPorts: string;

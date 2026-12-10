@@ -838,4 +838,27 @@ async fn image_attachments_persist_hydrate_and_trigger_mock_reply() {
     .await
     .unwrap();
     assert!(agent_reply.content.contains("image/png"));
+
+    // Verify execution trace, exact context snapshot, and room token stats were persisted
+    let traces = rt
+        .list_agent_traces(&snap.workspace.id, &alice.id, Some(&alice.dm_room_id), 10)
+        .unwrap();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].message_id.as_deref(), Some(agent_reply.id.as_str()));
+    assert!(!traces[0].context_messages.is_empty());
+    assert!(traces[0]
+        .context_messages
+        .iter()
+        .any(|m| m.image_names.contains(&"board-photo.png".to_string())));
+    assert!(traces[0].usage.total_tokens > 0);
+    assert!(traces[0].usage.is_estimated);
+
+    let after_snap = rt.get_workspace_snapshot(&snap.workspace.id).unwrap();
+    let dm_stats = after_snap
+        .room_agent_stats
+        .iter()
+        .find(|s| s.room_id == alice.dm_room_id && s.agent_id == alice.id)
+        .expect("DM stats should be recorded");
+    assert_eq!(dm_stats.turn_count, 1);
+    assert!(dm_stats.total_tokens_consumed >= traces[0].usage.total_tokens);
 }

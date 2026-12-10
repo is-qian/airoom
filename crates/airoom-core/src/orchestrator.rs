@@ -4,11 +4,12 @@ use crate::cli_protocols::{
 use crate::config::ConfigStore;
 use crate::db::WorkspaceDb;
 use crate::error::Result;
-use crate::llm::{complete_chat, LlmImage, LlmMessage};
+use crate::llm::{build_context_snapshot, complete_chat, finalize_token_usage, LlmImage, LlmMessage};
 use crate::media::{load_attachment_base64, save_image_attachment};
 use crate::models::{
-    Agent, ApprovalRequest, ApprovalStatus, Message, ProviderConfig, ProviderKind, Room, RoomKind,
-    RoutingMode, RuntimeEvent, SendImageInput, SenderKind, ToolCallRecord,
+    Agent, AgentTurnTrace, ApprovalRequest, ApprovalStatus, ContextMessageSnapshot, Message,
+    ProviderConfig, ProviderKind, Room, RoomKind, RoutingMode, RuntimeEvent, SendImageInput,
+    SenderKind, TokenUsage, ToolCallRecord, TraceStep,
 };
 use crate::tools;
 use crate::tools::serial::SerialManager;
@@ -347,6 +348,16 @@ impl RoomOrchestrator {
             &history,
             &self.workspace_root.to_string_lossy(),
         );
+        let initial_context = build_context_snapshot(&llm_messages);
+        let trace_id = Uuid::new_v4().to_string();
+        let turn_started = std::time::Instant::now();
+        let effective_model = if agent.model.trim().is_empty() {
+            provider.default_model.clone()
+        } else {
+            agent.model.clone()
+        };
+        let provider_label = provider_kind_label(&provider.kind).to_string();
+
         let tool_defs = if matches!(
             provider.kind,
             ProviderKind::CodexCli | ProviderKind::ClaudeCli | ProviderKind::AgyCli
@@ -368,11 +379,49 @@ impl RoomOrchestrator {
                     room,
                     agent,
                     &provider,
+                    &effective_model,
+                    &provider_label,
+                    &trace_id,
+                    turn_started,
+                    initial_context,
                     &llm_messages,
                     cancel,
                 )
                 .await;
         }
+
+        let mut trace_steps = vec![make_step(
+            "context_built",
+            &format!("Built LLM context ({} messages, {} tools)", initial_context.len(), tool_defs.len()),
+            &format!("provider={provider_label}, model={effective_model}"),
+            "completed",
+        )];
+        let mut last_reported_usage: Option<TokenUsage> = None;
+        let mut cumulative_output = String::new();
+
+        let running_trace = AgentTurnTrace {
+            id: trace_id.clone(),
+            room_id: room.id.clone(),
+            agent_id: agent.id.clone(),
+            message_id: None,
+            provider_kind: provider_label.clone(),
+            model: effective_model.clone(),
+            cli_command: None,
+            status: "running".to_string(),
+            duration_ms: 0,
+            usage: finalize_token_usage(
+                None,
+                &initial_context,
+                "",
+                &provider.kind,
+                &effective_model,
+            ),
+            context_messages: initial_context.clone(),
+            steps: trace_steps.clone(),
+            stderr_log: String::new(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let _ = self.db.upsert_agent_trace(&running_trace);
 
         for _step in 0..6 {
             if cancel.is_cancelled() {
@@ -430,7 +479,7 @@ impl RoomOrchestrator {
                 created
             });
 
-            let completion = complete_chat(
+            let completion_res = complete_chat(
                 &provider,
                 &agent.model,
                 &agent.extra_cli_args,
@@ -440,12 +489,90 @@ impl RoomOrchestrator {
                 delta_tx,
                 cancel.clone(),
             )
-            .await?;
+            .await;
+
+            let completion = match completion_res {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = stream_forwarder.await;
+                    trace_steps.push(make_step("error", "Model call failed", &e.to_string(), "error"));
+                    let err_trace = AgentTurnTrace {
+                        id: trace_id.clone(),
+                        room_id: room.id.clone(),
+                        agent_id: agent.id.clone(),
+                        message_id: placeholder_msg.as_ref().map(|m| m.id.clone()),
+                        provider_kind: provider_label.clone(),
+                        model: effective_model.clone(),
+                        cli_command: None,
+                        status: "error".to_string(),
+                        duration_ms: turn_started.elapsed().as_millis() as u64,
+                        usage: finalize_token_usage(
+                            last_reported_usage.clone(),
+                            &initial_context,
+                            &cumulative_output,
+                            &provider.kind,
+                            &effective_model,
+                        ),
+                        context_messages: initial_context.clone(),
+                        steps: trace_steps.clone(),
+                        stderr_log: String::new(),
+                        created_at: Utc::now().to_rfc3339(),
+                    };
+                    let _ = self.db.upsert_agent_trace(&err_trace);
+                    return Err(e);
+                }
+            };
 
             let stream_created = stream_forwarder.await.unwrap_or(false);
+            if !completion.reasoning.trim().is_empty() {
+                trace_steps.push(make_step(
+                    "reasoning",
+                    "Model reasoning",
+                    &completion.reasoning,
+                    "completed",
+                ));
+            }
+            if let Some(u) = completion.usage.clone() {
+                last_reported_usage = Some(match last_reported_usage {
+                    Some(prev) => TokenUsage {
+                        input_tokens: u.input_tokens,
+                        output_tokens: prev.output_tokens + u.output_tokens,
+                        cached_input_tokens: prev.cached_input_tokens.max(u.cached_input_tokens),
+                        total_tokens: prev.total_tokens + u.total_tokens,
+                        context_window: u.context_window,
+                        is_estimated: false,
+                    },
+                    None => u,
+                });
+            }
+            cumulative_output.push_str(&completion.content);
+
             let trimmed = completion.content.trim();
 
             if trimmed == "[PASS]" && completion.tool_calls.is_empty() {
+                trace_steps.push(make_step("response", "Agent returned [PASS]", "", "completed"));
+                let usage = finalize_token_usage(
+                    last_reported_usage.clone(),
+                    &initial_context,
+                    &cumulative_output,
+                    &provider.kind,
+                    &effective_model,
+                );
+                self.finish_agent_trace(
+                    trace_id,
+                    &room.id,
+                    &agent.id,
+                    placeholder_msg.as_ref().map(|m| m.id.clone()),
+                    provider_label,
+                    effective_model,
+                    None,
+                    "passed",
+                    turn_started.elapsed().as_millis() as u64,
+                    usage,
+                    initial_context,
+                    trace_steps,
+                    String::new(),
+                );
                 return Ok(placeholder_msg);
             }
 
@@ -490,6 +617,34 @@ impl RoomOrchestrator {
             });
 
             if completion.tool_calls.is_empty() {
+                trace_steps.push(make_step(
+                    "response",
+                    &format!("Generated response ({} chars)", msg.content.chars().count()),
+                    "",
+                    "completed",
+                ));
+                let usage = finalize_token_usage(
+                    last_reported_usage.clone(),
+                    &initial_context,
+                    &cumulative_output,
+                    &provider.kind,
+                    &effective_model,
+                );
+                self.finish_agent_trace(
+                    trace_id,
+                    &room.id,
+                    &agent.id,
+                    Some(msg.id.clone()),
+                    provider_label,
+                    effective_model,
+                    None,
+                    "completed",
+                    turn_started.elapsed().as_millis() as u64,
+                    usage,
+                    initial_context,
+                    trace_steps,
+                    String::new(),
+                );
                 return Ok(Some(msg));
             }
 
@@ -565,6 +720,12 @@ impl RoomOrchestrator {
                         _ = cancel.cancelled() => false,
                         res = rx => res.map(|d| d.approved).unwrap_or(false),
                     };
+                    trace_steps.push(make_step(
+                        "approval",
+                        &format!("Approval for `{}`", tc.function.name),
+                        &format!("approved={decision}"),
+                        if decision { "completed" } else { "rejected" },
+                    ));
 
                     let _ = self.event_tx.send(RuntimeEvent::AgentStatusChanged {
                         workspace_id: self.workspace_id.clone(),
@@ -597,6 +758,12 @@ impl RoomOrchestrator {
                     .await
                     {
                         Ok(out) => {
+                            trace_steps.push(make_step(
+                                "tool_call",
+                                &format!("Tool `{}` succeeded", tc.function.name),
+                                &format!("args: {}\nresult: {}", tc.function.arguments, out.chars().take(1200).collect::<String>()),
+                                "completed",
+                            ));
                             if let Some(last) = accumulated_tool_records.last_mut() {
                                 last.status = "completed".to_string();
                                 last.result = Some(out.clone());
@@ -605,6 +772,12 @@ impl RoomOrchestrator {
                         }
                         Err(e) => {
                             let err_str = format!("Error: {e}");
+                            trace_steps.push(make_step(
+                                "tool_call",
+                                &format!("Tool `{}` error", tc.function.name),
+                                &err_str,
+                                "error",
+                            ));
                             if let Some(last) = accumulated_tool_records.last_mut() {
                                 last.status = "error".to_string();
                                 last.result = Some(err_str.clone());
@@ -634,17 +807,115 @@ impl RoomOrchestrator {
             placeholder_msg = Some(msg);
         }
 
+        let usage = finalize_token_usage(
+            last_reported_usage,
+            &initial_context,
+            &cumulative_output,
+            &provider.kind,
+            &effective_model,
+        );
+        self.finish_agent_trace(
+            trace_id,
+            &room.id,
+            &agent.id,
+            placeholder_msg.as_ref().map(|m| m.id.clone()),
+            provider_label,
+            effective_model,
+            None,
+            "completed",
+            turn_started.elapsed().as_millis() as u64,
+            usage,
+            initial_context,
+            trace_steps,
+            String::new(),
+        );
         Ok(placeholder_msg)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn finish_agent_trace(
+        &self,
+        trace_id: String,
+        room_id: &str,
+        agent_id: &str,
+        message_id: Option<String>,
+        provider_kind: String,
+        model: String,
+        cli_command: Option<String>,
+        status: &str,
+        duration_ms: u64,
+        usage: TokenUsage,
+        context_messages: Vec<ContextMessageSnapshot>,
+        steps: Vec<TraceStep>,
+        stderr_log: String,
+    ) {
+        let trace = AgentTurnTrace {
+            id: trace_id,
+            room_id: room_id.to_string(),
+            agent_id: agent_id.to_string(),
+            message_id,
+            provider_kind,
+            model,
+            cli_command,
+            status: status.to_string(),
+            duration_ms,
+            usage: usage.clone(),
+            context_messages,
+            steps,
+            stderr_log,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let _ = self.db.upsert_agent_trace(&trace);
+        if let Ok(stats) = self.db.record_room_agent_usage(room_id, agent_id, &usage) {
+            let _ = self.event_tx.send(RuntimeEvent::AgentUsageUpdated {
+                workspace_id: self.workspace_id.clone(),
+                stats,
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn execute_cli_protocol_agent(
         &self,
         room: &Room,
         agent: &Agent,
         provider: &ProviderConfig,
+        effective_model: &str,
+        provider_label: &str,
+        trace_id: &str,
+        turn_started: std::time::Instant,
+        initial_context: Vec<ContextMessageSnapshot>,
         llm_messages: &[LlmMessage],
         cancel: &CancellationToken,
     ) -> Result<Option<Message>> {
+        let running_trace = AgentTurnTrace {
+            id: trace_id.to_string(),
+            room_id: room.id.clone(),
+            agent_id: agent.id.clone(),
+            message_id: None,
+            provider_kind: provider_label.to_string(),
+            model: effective_model.to_string(),
+            cli_command: None,
+            status: "running".to_string(),
+            duration_ms: 0,
+            usage: finalize_token_usage(
+                None,
+                &initial_context,
+                "",
+                &provider.kind,
+                effective_model,
+            ),
+            context_messages: initial_context.clone(),
+            steps: vec![make_step(
+                "context_built",
+                &format!("Built CLI context ({} messages)", initial_context.len()),
+                &format!("provider={provider_label}, model={effective_model}"),
+                "completed",
+            )],
+            stderr_log: String::new(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let _ = self.db.upsert_agent_trace(&running_trace);
         let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<String>();
         let (tool_tx, mut tool_rx) = mpsc::unbounded_channel::<ToolCallRecord>();
         let (interaction_tx, mut interaction_rx) =
@@ -760,7 +1031,7 @@ impl RoomOrchestrator {
             (created, msg)
         });
 
-        let completion = run_bidirectional_cli_turn(CliTurnContext {
+        let cli_res = run_bidirectional_cli_turn(CliTurnContext {
             provider,
             model: &agent.model,
             extra_cli_args: &agent.extra_cli_args,
@@ -771,14 +1042,92 @@ impl RoomOrchestrator {
             interaction_tx,
             cancel: cancel.clone(),
         })
-        .await?;
+        .await;
 
         let (stream_created, mut msg) = forwarder.await.map_err(|e| {
             crate::error::AiRoomError::Other(format!("CLI stream forwarder failed: {e}"))
         })?;
 
+        let completion = match cli_res {
+            Ok(c) => c,
+            Err(e) => {
+                let err_steps = vec![
+                    make_step(
+                        "context_built",
+                        &format!("Built CLI context ({} messages)", initial_context.len()),
+                        &format!("provider={provider_label}, model={effective_model}"),
+                        "completed",
+                    ),
+                    make_step("error", "CLI execution failed", &e.to_string(), "error"),
+                ];
+                let usage = finalize_token_usage(
+                    None,
+                    &initial_context,
+                    &msg.content,
+                    &provider.kind,
+                    effective_model,
+                );
+                self.finish_agent_trace(
+                    trace_id.to_string(),
+                    &room.id,
+                    &agent.id,
+                    if stream_created { Some(msg.id.clone()) } else { None },
+                    provider_label.to_string(),
+                    effective_model.to_string(),
+                    None,
+                    "error",
+                    turn_started.elapsed().as_millis() as u64,
+                    usage,
+                    initial_context,
+                    err_steps,
+                    String::new(),
+                );
+                return Err(e);
+            }
+        };
+
+        let mut all_steps = vec![
+            make_step(
+                "context_built",
+                &format!("Built CLI context ({} messages)", initial_context.len()),
+                &format!("provider={provider_label}, model={effective_model}"),
+                "completed",
+            ),
+            make_step(
+                "cli_command",
+                "Spawned bidirectional CLI process",
+                &completion.cli_command,
+                "completed",
+            ),
+        ];
+        all_steps.extend(completion.steps);
+
         let trimmed = completion.content.trim();
+        let usage = finalize_token_usage(
+            completion.usage,
+            &initial_context,
+            &completion.content,
+            &provider.kind,
+            effective_model,
+        );
+
         if trimmed == "[PASS]" && completion.tool_calls.is_empty() && msg.tool_calls.is_empty() {
+            all_steps.push(make_step("response", "Agent returned [PASS]", "", "completed"));
+            self.finish_agent_trace(
+                trace_id.to_string(),
+                &room.id,
+                &agent.id,
+                None,
+                provider_label.to_string(),
+                effective_model.to_string(),
+                Some(completion.cli_command),
+                "passed",
+                turn_started.elapsed().as_millis() as u64,
+                usage,
+                initial_context,
+                all_steps,
+                completion.stderr_log,
+            );
             return Ok(None);
         }
 
@@ -800,7 +1149,49 @@ impl RoomOrchestrator {
             message: msg.clone(),
         });
 
+        all_steps.push(make_step(
+            "response",
+            &format!("Completed response ({} chars)", msg.content.chars().count()),
+            "",
+            "completed",
+        ));
+        self.finish_agent_trace(
+            trace_id.to_string(),
+            &room.id,
+            &agent.id,
+            Some(msg.id.clone()),
+            provider_label.to_string(),
+            effective_model.to_string(),
+            Some(completion.cli_command),
+            "completed",
+            turn_started.elapsed().as_millis() as u64,
+            usage,
+            initial_context,
+            all_steps,
+            completion.stderr_log,
+        );
+
         Ok(Some(msg))
+    }
+}
+
+fn provider_kind_label(kind: &ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::OpenAiCompatible => "OpenAI Compatible",
+        ProviderKind::CodexCli => "Codex CLI (app-server)",
+        ProviderKind::ClaudeCli => "Claude CLI (stream-json)",
+        ProviderKind::AgyCli => "Agy CLI (acp)",
+        ProviderKind::Mock => "Local Mock",
+    }
+}
+
+fn make_step(kind: &str, title: &str, detail: &str, status: &str) -> TraceStep {
+    TraceStep {
+        timestamp: Utc::now().to_rfc3339(),
+        kind: kind.to_string(),
+        title: title.to_string(),
+        detail: detail.to_string(),
+        status: status.to_string(),
     }
 }
 

@@ -22,10 +22,12 @@ import type {
   ApprovalRequest,
   Message,
   Room,
+  RoomAgentStats,
   RoutingMode,
   SendImageInput,
   ToolCallRecord,
 } from '../types';
+import { formatTokenCount } from './AgentInspectorModal';
 import { MarkdownText } from './MarkdownText';
 
 interface PendingImage {
@@ -43,6 +45,7 @@ interface ChatAreaProps {
   agents: Agent[];
   messages: Message[];
   pendingApprovals: ApprovalRequest[];
+  roomAgentStats: RoomAgentStats[];
   highlightedMessageId: string | null;
   onSendMessage: (content: string, images?: SendImageInput[]) => Promise<void>;
   onTogglePause: (paused: boolean) => void;
@@ -55,6 +58,7 @@ interface ChatAreaProps {
     selectedOption?: string | null,
   ) => void;
   onSelectDmAgent: (agent: Agent) => void;
+  onInspectAgent: (agent: Agent, focusMessageId?: string | null) => void;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
@@ -63,6 +67,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   agents,
   messages,
   pendingApprovals,
+  roomAgentStats,
   highlightedMessageId,
   onSendMessage,
   onTogglePause,
@@ -71,6 +76,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onDeleteRoom,
   onResolveApproval,
   onSelectDmAgent,
+  onInspectAgent,
 }) => {
   const t = getT(lang);
   const [draft, setDraft] = useState('');
@@ -186,6 +192,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
+  const dmAgent = room?.kind === 'dm' ? roomMembers[0] : undefined;
+  const dmStats =
+    room && dmAgent
+      ? roomAgentStats.find((s) => s.room_id === room.id && s.agent_id === dmAgent.id)
+      : undefined;
+
   if (!room) {
     return (
       <main className="flex-1 flex items-center justify-center bg-slate-900/50 text-slate-400 text-sm">
@@ -236,6 +248,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <div className="flex items-center gap-2">
             {room.kind === 'group' ? (
               <Hash className="w-4 h-4 text-blue-400 shrink-0" />
+            ) : dmAgent ? (
+              <button
+                type="button"
+                onClick={() => onInspectAgent(dmAgent)}
+                title={t.clickToInspectDm(dmAgent.name)}
+                className="w-6 h-6 rounded-md flex items-center justify-center text-sm shrink-0 cursor-pointer hover:scale-105 transition-transform"
+                style={{
+                  backgroundColor: `${dmAgent.color}28`,
+                  border: `1px solid ${dmAgent.color}66`,
+                }}
+              >
+                {dmAgent.avatar}
+              </button>
             ) : (
               <User className="w-4 h-4 text-emerald-400 shrink-0" />
             )}
@@ -243,6 +268,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
               {room.kind === 'group' ? t.aiCount(roomMembers.length) : t.dmTag}
             </span>
+            {room.kind === 'dm' && dmAgent && (
+              <button
+                type="button"
+                onClick={() => onInspectAgent(dmAgent)}
+                title={t.clickToInspectDm(dmAgent.name)}
+                className="text-[11px] px-2 py-0.5 rounded bg-slate-950 border border-slate-700/80 hover:border-blue-500/60 text-slate-300 hover:text-blue-200 font-mono shrink-0 cursor-pointer transition-colors"
+              >
+                {dmStats
+                  ? `${dmStats.is_estimated ? '~' : ''}ctx ${formatTokenCount(dmStats.last_context_tokens)}/${formatTokenCount(dmStats.context_window)} (${
+                      dmStats.context_window > 0
+                        ? ((dmStats.last_context_tokens / dmStats.context_window) * 100).toFixed(1)
+                        : '0.0'
+                    }%) · ${formatTokenCount(dmStats.total_tokens_consumed)} tok`
+                  : t.inspectorTabTrace}
+              </button>
+            )}
             {room.is_paused && (
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
                 {t.pausedBadge}
@@ -369,8 +410,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => agent && onSelectDmAgent(agent)}
-                    title={agent ? t.clickToDm(agent.name) : undefined}
+                    onClick={() => {
+                      if (!agent) return;
+                      if (room.kind === 'dm') {
+                        onInspectAgent(agent, msg.id);
+                      } else {
+                        onSelectDmAgent(agent);
+                      }
+                    }}
+                    title={
+                      agent
+                        ? room.kind === 'dm'
+                          ? t.clickToInspectDm(agent.name)
+                          : t.clickToDm(agent.name)
+                        : undefined
+                    }
                     className="w-9 h-9 rounded-xl flex items-center justify-center text-base shrink-0 cursor-pointer hover:scale-105 transition-transform"
                     style={{
                       backgroundColor: `${agent?.color ?? '#64748b'}28`,

@@ -73,6 +73,26 @@ export const enMessages: TranslationMessages = {
   dropImagesHint: 'Drop image(s) to attach',
   imageTooLarge: (name: string) => `Image "${name}" exceeds the 15 MB limit`,
 
+  // Usage & Inspector
+  clickToInspectDm: (name: string) => `Inspect ${name}'s execution trace & context`,
+  inspectorTitle: (name: string) => `${name} · Execution Trace & Context`,
+  inspectorTabTrace: 'Execution Trace',
+  inspectorTabContext: 'Exact Context',
+  inspectorContextUsed: 'Context Window Usage',
+  inspectorTokensConsumed: 'Turn Tokens',
+  inspectorDuration: 'Duration',
+  inspectorTurnsTitle: 'Recent Turns',
+  inspectorNoTraces: 'No execution traces recorded for this AI yet. Send a message to start.',
+  inspectorExactBadge: 'Exact Usage',
+  inspectorEstimatedBadge: '~Estimated',
+  inspectorCachedLabel: (tokens: string) => `Cached: ${tokens}`,
+  inspectorInputLabel: 'Input',
+  inspectorOutputLabel: 'Output',
+  inspectorCliCommandLabel: 'CLI Command',
+  inspectorStderrLabel: 'CLI stderr',
+  inspectorRefresh: 'Refresh',
+  inspectorEstimatedHint: 'Estimated locally when provider does not stream token usage',
+
   // RightPanel
   serialWorkbench: 'Host Serial Workbench',
   rescanPorts: 'Rescan host serial ports',

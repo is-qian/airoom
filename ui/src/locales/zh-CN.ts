@@ -73,6 +73,26 @@ export const zhCnMessages: TranslationMessages = {
   dropImagesHint: '松开鼠标添加图片',
   imageTooLarge: (name: string) => `图片 "${name}" 超过 15 MB 限制`,
 
+  // Usage & Inspector
+  clickToInspectDm: (name: string) => `查看 ${name} 的执行过程与上下文`,
+  inspectorTitle: (name: string) => `${name} · 执行过程与上下文透视`,
+  inspectorTabTrace: '执行过程',
+  inspectorTabContext: '具体上下文',
+  inspectorContextUsed: '上下文窗口占用',
+  inspectorTokensConsumed: '本轮 Token 消耗',
+  inspectorDuration: '执行耗时',
+  inspectorTurnsTitle: '最近执行轮次',
+  inspectorNoTraces: '暂无执行记录，给该 AI 发送一条消息后即可查看执行细节与完整上下文。',
+  inspectorExactBadge: '真实计数',
+  inspectorEstimatedBadge: '~本地估算',
+  inspectorCachedLabel: (tokens: string) => `缓存命中: ${tokens}`,
+  inspectorInputLabel: '输入',
+  inspectorOutputLabel: '输出',
+  inspectorCliCommandLabel: 'CLI 启动命令',
+  inspectorStderrLabel: 'CLI stderr 日志',
+  inspectorRefresh: '刷新',
+  inspectorEstimatedHint: '当模型或 CLI 未返回 usage 字段时使用本地估算值',
+
   // RightPanel
   serialWorkbench: '主机串口工作台',
   rescanPorts: '重新扫描主机串口',

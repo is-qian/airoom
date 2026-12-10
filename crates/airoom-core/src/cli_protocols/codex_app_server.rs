@@ -1,9 +1,10 @@
 use super::{
-    ask_user_interaction, build_cli_prompt, collect_prompt_images, effective_cli_tokens,
-    effective_model, spawn_ndjson_cli, write_ndjson, CliTurnContext, CliTurnResult,
+    ask_user_interaction, build_cli_prompt, collect_prompt_images, default_cli_usage,
+    effective_cli_tokens, effective_model, make_trace_step, spawn_ndjson_cli, write_ndjson,
+    CliTurnContext, CliTurnResult,
 };
 use crate::error::{AiRoomError, Result};
-use crate::models::{PromptOption, ToolCallRecord};
+use crate::models::{PromptOption, TokenUsage, ToolCallRecord, TraceStep};
 use serde_json::{json, Value};
 
 pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
@@ -29,6 +30,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         }
     }
 
+    let cli_command = format!("{raw_bin} {}", spawn_args.join(" "));
     let mut proc = spawn_ndjson_cli(raw_bin, &spawn_args, ctx.workspace_root, true)?;
 
     // 1. initialize
@@ -131,7 +133,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         "input": input_items
     });
     if !model.is_empty() {
-        turn_params["model"] = Value::String(model);
+        turn_params["model"] = Value::String(model.clone());
     }
 
     write_ndjson(
@@ -153,7 +155,10 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         .to_string();
 
     let mut full_content = String::new();
+    let mut reasoning_buf = String::new();
     let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
+    let mut steps: Vec<TraceStep> = Vec::new();
+    let mut reported_usage: Option<TokenUsage> = None;
     let mut turn_error: Option<String> = None;
 
     loop {
@@ -209,6 +214,12 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     )
                     .await;
                     let dec_str = if decision.approved { "accept" } else { "decline" };
+                    steps.push(make_trace_step(
+                        "approval",
+                        &format!("Command approval: {command}"),
+                        &format!("decision={dec_str}"),
+                        if decision.approved { "completed" } else { "rejected" },
+                    ));
                     write_ndjson(
                         &mut proc.stdin,
                         &json!({
@@ -235,6 +246,12 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     )
                     .await;
                     let dec_str = if decision.approved { "accept" } else { "decline" };
+                    steps.push(make_trace_step(
+                        "approval",
+                        "File change approval",
+                        &format!("{reason} (decision={dec_str})"),
+                        if decision.approved { "completed" } else { "rejected" },
+                    ));
                     write_ndjson(
                         &mut proc.stdin,
                         &json!({
@@ -247,6 +264,12 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 }
                 "item/tool/requestUserInput" => {
                     let answers = handle_codex_user_input(&ctx, &params).await;
+                    steps.push(make_trace_step(
+                        "approval",
+                        "User route choice",
+                        &answers.to_string(),
+                        "completed",
+                    ));
                     write_ndjson(
                         &mut proc.stdin,
                         &json!({
@@ -283,9 +306,55 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     }
                 }
             }
+            "item/reasoning/delta" | "item/reasoning/summaryTextDelta" => {
+                if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                    if !delta.is_empty() {
+                        reasoning_buf.push_str(delta);
+                    }
+                }
+            }
+            "thread/tokenUsage/updated" => {
+                let u = params.get("tokenUsage").unwrap_or(&params);
+                let last_u = u.get("last").or_else(|| u.get("total")).unwrap_or(u);
+                let input_t = last_u
+                    .get("inputTokens")
+                    .or_else(|| last_u.get("input_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let output_t = last_u
+                    .get("outputTokens")
+                    .or_else(|| last_u.get("output_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cached_t = last_u
+                    .get("cachedInputTokens")
+                    .or_else(|| last_u.get("cached_input_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cw = u
+                    .get("modelContextWindow")
+                    .or_else(|| u.get("contextWindow"))
+                    .and_then(Value::as_u64);
+                if input_t > 0 || output_t > 0 {
+                    reported_usage = Some(default_cli_usage(
+                        &ctx.provider.kind,
+                        &model,
+                        input_t,
+                        output_t,
+                        cached_t,
+                        cw,
+                    ));
+                }
+            }
             "item/started" => {
                 if let Some(item) = params.get("item") {
                     if let Some(rec) = item_to_tool_record(item, "running") {
+                        steps.push(make_trace_step(
+                            "tool_call",
+                            &format!("Start {}", rec.name),
+                            &rec.arguments.to_string(),
+                            "running",
+                        ));
                         tool_calls.push(rec.clone());
                         let _ = ctx.tool_tx.send(rec);
                     }
@@ -293,7 +362,27 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
             }
             "item/completed" => {
                 if let Some(item) = params.get("item") {
+                    if item.get("type").and_then(Value::as_str) == Some("reasoning") {
+                        if let Some(summary) = item.get("summary").and_then(Value::as_array) {
+                            for s in summary {
+                                if let Some(txt) = s.as_str() {
+                                    if !reasoning_buf.contains(txt) {
+                                        if !reasoning_buf.is_empty() {
+                                            reasoning_buf.push('\n');
+                                        }
+                                        reasoning_buf.push_str(txt);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if let Some(rec) = item_to_tool_record(item, "completed") {
+                        steps.push(make_trace_step(
+                            "tool_call",
+                            &format!("Completed {}", rec.name),
+                            rec.result.as_deref().unwrap_or(""),
+                            &rec.status,
+                        ));
                         let _ = ctx.tool_tx.send(rec.clone());
                         if let Some(existing) = tool_calls.iter_mut().find(|t| t.id == rec.id) {
                             *existing = rec;
@@ -306,11 +395,34 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
             "error" => {
                 if let Some(err_msg) = params.pointer("/error/message").and_then(Value::as_str) {
                     turn_error = Some(err_msg.to_string());
+                    steps.push(make_trace_step("error", "Codex error", err_msg, "error"));
                 }
             }
             "turn/completed" => {
                 if let Some(err_msg) = params.pointer("/turn/error/message").and_then(Value::as_str) {
                     turn_error = Some(err_msg.to_string());
+                }
+                if let Some(u) = params.pointer("/turn/usage").filter(|v| v.is_object()) {
+                    let input_t = u
+                        .get("inputTokens")
+                        .or_else(|| u.get("input_tokens"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let output_t = u
+                        .get("outputTokens")
+                        .or_else(|| u.get("output_tokens"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    if input_t > 0 || output_t > 0 {
+                        reported_usage = Some(default_cli_usage(
+                            &ctx.provider.kind,
+                            &model,
+                            input_t,
+                            output_t,
+                            0,
+                            None,
+                        ));
+                    }
                 }
                 break;
             }
@@ -333,9 +445,21 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         )));
     }
 
+    if !reasoning_buf.trim().is_empty() {
+        steps.insert(
+            0,
+            make_trace_step("reasoning", "Codex reasoning", &reasoning_buf, "completed"),
+        );
+    }
+
     Ok(CliTurnResult {
         content: full_content,
         tool_calls,
+        cli_command,
+        reasoning: reasoning_buf,
+        steps,
+        usage: reported_usage,
+        stderr_log: stderr_text,
     })
 }
 

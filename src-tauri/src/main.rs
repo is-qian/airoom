@@ -1,8 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use airoom_core::models::{
-    Agent, CreateRoomInput, GlobalConfig, Message, Room, SearchHit, SendImageInput,
-    SerialPortInfo, SerialSessionStatus, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, Room, SearchHit,
+    SendImageInput, SerialPortInfo, SerialSessionStatus, UpsertAgentInput, WorkspaceInfo,
+    WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
 use clap::Parser;
@@ -251,7 +252,7 @@ fn delete_room(
 }
 
 #[tauri::command]
-fn set_room_paused(
+async fn set_room_paused(
     state: State<'_, DesktopState>,
     workspace_id: String,
     room_id: String,
@@ -300,6 +301,25 @@ fn search_messages(
     state
         .runtime
         .search_messages(workspace_id.as_deref(), &query, limit)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_agent_traces(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    agent_id: String,
+    room_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<AgentTurnTrace>, String> {
+    state
+        .runtime
+        .list_agent_traces(
+            &workspace_id,
+            &agent_id,
+            room_id.as_deref(),
+            limit.unwrap_or(20),
+        )
         .map_err(|e| e.to_string())
 }
 
@@ -432,6 +452,7 @@ fn main() {
             resolve_approval,
             resolve_interaction,
             search_messages,
+            list_agent_traces,
             list_serial_ports,
             open_serial_port,
             close_serial_port,

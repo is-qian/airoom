@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import type {
   Agent,
+  AgentTurnTrace,
   CreateRoomInput,
   GlobalConfig,
   Message,
@@ -80,6 +81,13 @@ export const api = {
 
   searchMessages: (workspaceId: string | null, query: string, limit = 30) =>
     invoke<SearchHit[]>('search_messages', { workspaceId, query, limit }),
+  listAgentTraces: (
+    workspaceId: string,
+    agentId: string,
+    roomId: string | null = null,
+    limit = 20,
+  ) =>
+    invoke<AgentTurnTrace[]>('list_agent_traces', { workspaceId, agentId, roomId, limit }),
 
   listSerialPorts: () => invoke<SerialPortInfo[]>('list_serial_ports'),
   openSerialPort: (workspaceId: string, portName: string, baudRate: number) =>

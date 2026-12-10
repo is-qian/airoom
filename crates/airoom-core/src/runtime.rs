@@ -1,10 +1,12 @@
 use crate::config::ConfigStore;
 use crate::db::WorkspaceDb;
 use crate::error::{AiRoomError, Result};
+use crate::llm::{estimate_text_tokens, infer_context_window};
 use crate::media::hydrate_message_attachments;
 use crate::models::{
-    Agent, CreateRoomInput, GlobalConfig, Message, Room, RuntimeEvent, SearchHit, SendImageInput,
-    SerialPortInfo, SerialSessionStatus, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProviderKind, Room,
+    RoomAgentStats, RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus,
+    UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use crate::orchestrator::RoomOrchestrator;
 use crate::tools::serial::SerialManager;
@@ -143,13 +145,69 @@ impl AppRuntime {
         let rooms = ws_rt.db.list_rooms()?;
         let pending_approvals = ws_rt.db.list_pending_approvals()?;
         let serial_status = self.serial_manager.status_for_workspace(&ws_rt.info.id);
+        let mut room_agent_stats = ws_rt.db.list_room_agent_stats()?;
+        let global_cfg = self.config_store.load_global_config()?;
+
+        // Ensure every AI's 1v1 DM always has baseline context window & token stats
+        for agent in &agents {
+            let has_dm = room_agent_stats
+                .iter()
+                .any(|s| s.room_id == agent.dm_room_id && s.agent_id == agent.id);
+            if !has_dm {
+                let provider = global_cfg
+                    .providers
+                    .iter()
+                    .find(|p| p.id == agent.provider_id);
+                let p_kind = provider
+                    .map(|p| &p.kind)
+                    .unwrap_or(&ProviderKind::OpenAiCompatible);
+                let eff_model = if agent.model.trim().is_empty() {
+                    provider.map(|p| p.default_model.as_str()).unwrap_or("")
+                } else {
+                    agent.model.as_str()
+                };
+                let context_window = infer_context_window(p_kind, eff_model);
+                let mut est_ctx = estimate_text_tokens(&agent.system_prompt) + 32;
+                if let Ok(dm_msgs) = ws_rt.db.list_messages(&agent.dm_room_id, 40) {
+                    for m in &dm_msgs {
+                        if !m.content.is_empty() {
+                            est_ctx += estimate_text_tokens(&m.content) + 4;
+                        }
+                        est_ctx += (m.attachments.len() as u64) * 256;
+                    }
+                }
+                room_agent_stats.push(RoomAgentStats {
+                    room_id: agent.dm_room_id.clone(),
+                    agent_id: agent.id.clone(),
+                    last_context_tokens: est_ctx,
+                    context_window,
+                    total_tokens_consumed: 0,
+                    turn_count: 0,
+                    is_estimated: true,
+                    updated_at: agent.created_at.clone(),
+                });
+            }
+        }
+
         Ok(WorkspaceSnapshot {
             workspace: latest_info,
             agents,
             rooms,
             pending_approvals,
             serial_status,
+            room_agent_stats,
         })
+    }
+
+    pub fn list_agent_traces(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+        room_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AgentTurnTrace>> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        ws_rt.db.list_agent_traces(agent_id, room_id, limit)
     }
 
     pub fn list_messages(

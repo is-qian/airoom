@@ -201,12 +201,66 @@ export interface SearchHit {
   created_at: string;
 }
 
+export interface TokenUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  total_tokens: number;
+  context_window: number;
+  is_estimated: boolean;
+}
+
+export interface ContextMessageSnapshot {
+  role: string;
+  content: string;
+  tool_calls_summary?: string | null;
+  image_names: string[];
+  estimated_tokens: number;
+}
+
+export interface TraceStep {
+  timestamp: string;
+  kind: string;
+  title: string;
+  detail: string;
+  status: string;
+}
+
+export interface AgentTurnTrace {
+  id: string;
+  room_id: string;
+  agent_id: string;
+  message_id: string | null;
+  provider_kind: string;
+  model: string;
+  cli_command?: string | null;
+  status: string;
+  duration_ms: number;
+  usage: TokenUsage;
+  context_messages: ContextMessageSnapshot[];
+  steps: TraceStep[];
+  stderr_log: string;
+  created_at: string;
+}
+
+export interface RoomAgentStats {
+  room_id: string;
+  agent_id: string;
+  last_context_tokens: number;
+  context_window: number;
+  total_tokens_consumed: number;
+  turn_count: number;
+  is_estimated: boolean;
+  updated_at: string;
+}
+
 export interface WorkspaceSnapshot {
   workspace: WorkspaceInfo;
   agents: Agent[];
   rooms: Room[];
   pending_approvals: ApprovalRequest[];
   serial_status: SerialSessionStatus | null;
+  room_agent_stats?: RoomAgentStats[];
 }
 
 export type RuntimeEvent =
@@ -215,6 +269,7 @@ export type RuntimeEvent =
   | { type: 'message_delta'; workspace_id: string; room_id: string; message_id: string; delta: string }
   | { type: 'message_updated'; workspace_id: string; message: Message }
   | { type: 'agent_status_changed'; workspace_id: string; agent_id: string; status: string; room_id: string | null }
+  | { type: 'agent_usage_updated'; workspace_id: string; stats: RoomAgentStats }
   | { type: 'approval_requested'; approval: ApprovalRequest }
   | { type: 'approval_resolved'; workspace_id: string; approval_id: string; status: ApprovalStatus }
   | { type: 'room_updated'; workspace_id: string; room: Room }

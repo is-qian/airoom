@@ -1,7 +1,8 @@
 use crate::error::{AiRoomError, Result};
 use crate::models::{
-    Agent, AgentTemplate, ApprovalRequest, ApprovalStatus, Attachment, CreateRoomInput, Message,
-    PromptOption, Room, RoomKind, RoutingMode, SearchHit, SenderKind, ToolCallRecord,
+    Agent, AgentTemplate, AgentTurnTrace, ApprovalRequest, ApprovalStatus, Attachment,
+    ContextMessageSnapshot, CreateRoomInput, Message, PromptOption, Room, RoomAgentStats,
+    RoomKind, RoutingMode, SearchHit, SenderKind, TokenUsage, ToolCallRecord, TraceStep,
     UpsertAgentInput,
 };
 use chrono::Utc;
@@ -134,6 +135,43 @@ impl WorkspaceDb {
                 selected_option TEXT,
                 status TEXT NOT NULL,
                 created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_traces (
+                id TEXT PRIMARY KEY,
+                room_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                message_id TEXT,
+                provider_kind TEXT NOT NULL,
+                model TEXT NOT NULL,
+                cli_command TEXT,
+                status TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                context_window INTEGER NOT NULL DEFAULT 128000,
+                is_estimated INTEGER NOT NULL DEFAULT 1,
+                context_json TEXT NOT NULL DEFAULT '[]',
+                steps_json TEXT NOT NULL DEFAULT '[]',
+                stderr_log TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_agent_traces_room_agent
+                ON agent_traces(room_id, agent_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS room_agent_usage (
+                room_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                last_context_tokens INTEGER NOT NULL DEFAULT 0,
+                context_window INTEGER NOT NULL DEFAULT 128000,
+                total_tokens_consumed INTEGER NOT NULL DEFAULT 0,
+                turn_count INTEGER NOT NULL DEFAULT 0,
+                is_estimated INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (room_id, agent_id)
             );
             ",
         )?;
@@ -890,6 +928,216 @@ impl WorkspaceDb {
             params![approval_id, status_str, selected_option],
         )?;
         Ok(())
+    }
+
+    pub fn upsert_agent_trace(&self, trace: &AgentTurnTrace) -> Result<()> {
+        let context_json = serde_json::to_string(&trace.context_messages)?;
+        let steps_json = serde_json::to_string(&trace.steps)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO agent_traces (
+                id, room_id, agent_id, message_id, provider_kind, model, cli_command,
+                status, duration_ms, input_tokens, output_tokens, cached_input_tokens,
+                total_tokens, context_window, is_estimated, context_json, steps_json,
+                stderr_log, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+             ON CONFLICT(id) DO UPDATE SET
+                message_id = excluded.message_id,
+                cli_command = excluded.cli_command,
+                status = excluded.status,
+                duration_ms = excluded.duration_ms,
+                input_tokens = excluded.input_tokens,
+                output_tokens = excluded.output_tokens,
+                cached_input_tokens = excluded.cached_input_tokens,
+                total_tokens = excluded.total_tokens,
+                context_window = excluded.context_window,
+                is_estimated = excluded.is_estimated,
+                context_json = excluded.context_json,
+                steps_json = excluded.steps_json,
+                stderr_log = excluded.stderr_log",
+            params![
+                trace.id,
+                trace.room_id,
+                trace.agent_id,
+                trace.message_id,
+                trace.provider_kind,
+                trace.model,
+                trace.cli_command,
+                trace.status,
+                trace.duration_ms as i64,
+                trace.usage.input_tokens as i64,
+                trace.usage.output_tokens as i64,
+                trace.usage.cached_input_tokens as i64,
+                trace.usage.total_tokens as i64,
+                trace.usage.context_window as i64,
+                trace.usage.is_estimated as i32,
+                context_json,
+                steps_json,
+                trace.stderr_log,
+                trace.created_at,
+            ],
+        )?;
+        let _ = conn.execute(
+            "DELETE FROM agent_traces
+             WHERE room_id = ?1 AND agent_id = ?2
+               AND id NOT IN (
+                 SELECT id FROM agent_traces
+                 WHERE room_id = ?1 AND agent_id = ?2
+                 ORDER BY created_at DESC
+                 LIMIT 30
+               )",
+            params![trace.room_id, trace.agent_id],
+        );
+        Ok(())
+    }
+
+    pub fn list_agent_traces(
+        &self,
+        agent_id: &str,
+        room_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AgentTurnTrace>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = if room_id.is_some() {
+            "SELECT id, room_id, agent_id, message_id, provider_kind, model, cli_command,
+                    status, duration_ms, input_tokens, output_tokens, cached_input_tokens,
+                    total_tokens, context_window, is_estimated, context_json, steps_json,
+                    stderr_log, created_at
+             FROM agent_traces
+             WHERE agent_id = ?1 AND room_id = ?2
+             ORDER BY created_at DESC
+             LIMIT ?3"
+        } else {
+            "SELECT id, room_id, agent_id, message_id, provider_kind, model, cli_command,
+                    status, duration_ms, input_tokens, output_tokens, cached_input_tokens,
+                    total_tokens, context_window, is_estimated, context_json, steps_json,
+                    stderr_log, created_at
+             FROM agent_traces
+             WHERE agent_id = ?1
+             ORDER BY created_at DESC
+             LIMIT ?2"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<AgentTurnTrace> {
+            let context_json: String = row.get(15)?;
+            let steps_json: String = row.get(16)?;
+            let context_messages: Vec<ContextMessageSnapshot> =
+                serde_json::from_str(&context_json).unwrap_or_default();
+            let steps: Vec<TraceStep> = serde_json::from_str(&steps_json).unwrap_or_default();
+            Ok(AgentTurnTrace {
+                id: row.get(0)?,
+                room_id: row.get(1)?,
+                agent_id: row.get(2)?,
+                message_id: row.get(3)?,
+                provider_kind: row.get(4)?,
+                model: row.get(5)?,
+                cli_command: row.get(6)?,
+                status: row.get(7)?,
+                duration_ms: row.get::<_, i64>(8)?.max(0) as u64,
+                usage: TokenUsage {
+                    input_tokens: row.get::<_, i64>(9)?.max(0) as u64,
+                    output_tokens: row.get::<_, i64>(10)?.max(0) as u64,
+                    cached_input_tokens: row.get::<_, i64>(11)?.max(0) as u64,
+                    total_tokens: row.get::<_, i64>(12)?.max(0) as u64,
+                    context_window: row.get::<_, i64>(13)?.max(0) as u64,
+                    is_estimated: row.get::<_, i32>(14)? != 0,
+                },
+                context_messages,
+                steps,
+                stderr_log: row.get(17)?,
+                created_at: row.get(18)?,
+            })
+        };
+        let mut out = Vec::new();
+        if let Some(rid) = room_id {
+            let rows = stmt.query_map(params![agent_id, rid, limit as i64], map_row)?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let rows = stmt.query_map(params![agent_id, limit as i64], map_row)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn record_room_agent_usage(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        usage: &TokenUsage,
+    ) -> Result<RoomAgentStats> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO room_agent_usage (
+                room_id, agent_id, last_context_tokens, context_window,
+                total_tokens_consumed, turn_count, is_estimated, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)
+             ON CONFLICT(room_id, agent_id) DO UPDATE SET
+                last_context_tokens = excluded.last_context_tokens,
+                context_window = excluded.context_window,
+                total_tokens_consumed = room_agent_usage.total_tokens_consumed + excluded.total_tokens_consumed,
+                turn_count = room_agent_usage.turn_count + 1,
+                is_estimated = excluded.is_estimated,
+                updated_at = excluded.updated_at",
+            params![
+                room_id,
+                agent_id,
+                usage.input_tokens as i64,
+                usage.context_window as i64,
+                usage.total_tokens as i64,
+                usage.is_estimated as i32,
+                now,
+            ],
+        )?;
+        let stats = conn.query_row(
+            "SELECT room_id, agent_id, last_context_tokens, context_window,
+                    total_tokens_consumed, turn_count, is_estimated, updated_at
+             FROM room_agent_usage WHERE room_id = ?1 AND agent_id = ?2",
+            params![room_id, agent_id],
+            |row| {
+                Ok(RoomAgentStats {
+                    room_id: row.get(0)?,
+                    agent_id: row.get(1)?,
+                    last_context_tokens: row.get::<_, i64>(2)?.max(0) as u64,
+                    context_window: row.get::<_, i64>(3)?.max(0) as u64,
+                    total_tokens_consumed: row.get::<_, i64>(4)?.max(0) as u64,
+                    turn_count: row.get::<_, i64>(5)?.max(0) as u64,
+                    is_estimated: row.get::<_, i32>(6)? != 0,
+                    updated_at: row.get(7)?,
+                })
+            },
+        )?;
+        Ok(stats)
+    }
+
+    pub fn list_room_agent_stats(&self) -> Result<Vec<RoomAgentStats>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT room_id, agent_id, last_context_tokens, context_window,
+                    total_tokens_consumed, turn_count, is_estimated, updated_at
+             FROM room_agent_usage",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(RoomAgentStats {
+                room_id: row.get(0)?,
+                agent_id: row.get(1)?,
+                last_context_tokens: row.get::<_, i64>(2)?.max(0) as u64,
+                context_window: row.get::<_, i64>(3)?.max(0) as u64,
+                total_tokens_consumed: row.get::<_, i64>(4)?.max(0) as u64,
+                turn_count: row.get::<_, i64>(5)?.max(0) as u64,
+                is_estimated: row.get::<_, i32>(6)? != 0,
+                updated_at: row.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 }
 

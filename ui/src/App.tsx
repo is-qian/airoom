@@ -12,6 +12,7 @@ import {
   DEMO_WORKSPACES,
   getDemoScene,
 } from './demoData';
+import { AgentInspectorModal } from './components/AgentInspectorModal';
 import { ChatArea } from './components/ChatArea';
 import { AgentModal, GroupModal, SettingsModal } from './components/Modals';
 import { RightPanel } from './components/RightPanel';
@@ -62,6 +63,10 @@ export const App: React.FC = () => {
   const [editingAgent, setEditingAgent] = useState<Agent | null | undefined>(undefined); // undefined=closed, null=new
   const [editingGroup, setEditingGroup] = useState<Room | null | undefined>(undefined); // undefined=closed, null=new
   const [showSettings, setShowSettings] = useState(false);
+  const [inspecting, setInspecting] = useState<{
+    agent: Agent;
+    focusMessageId?: string | null;
+  } | null>(null);
 
   const activeWsRef = useRef(activeWorkspaceId);
   const activeRoomRef = useRef(activeRoomId);
@@ -306,6 +311,26 @@ export const App: React.FC = () => {
                   }
                 : prev,
             );
+            break;
+          }
+          case 'agent_usage_updated': {
+            if (ev.workspace_id === activeWsRef.current) {
+              setSnapshot((prev) => {
+                if (!prev) return prev;
+                const existing = prev.room_agent_stats ?? [];
+                const next = existing.some(
+                  (s) =>
+                    s.room_id === ev.stats.room_id && s.agent_id === ev.stats.agent_id,
+                )
+                  ? existing.map((s) =>
+                      s.room_id === ev.stats.room_id && s.agent_id === ev.stats.agent_id
+                        ? ev.stats
+                        : s,
+                    )
+                  : [...existing, ev.stats];
+                return { ...prev, room_agent_stats: next };
+              });
+            }
             break;
           }
         }
@@ -601,6 +626,7 @@ export const App: React.FC = () => {
         agents={snapshot?.agents ?? []}
         activeRoomId={activeRoomId}
         agentStatuses={agentStatuses}
+        roomAgentStats={snapshot?.room_agent_stats ?? []}
         unreadByRoom={unreadByRoom}
         pendingApprovalRoomIds={pendingApprovalRoomIds}
         searchQuery={searchQuery}
@@ -622,6 +648,7 @@ export const App: React.FC = () => {
         agents={snapshot?.agents ?? []}
         messages={messages}
         pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
+        roomAgentStats={snapshot?.room_agent_stats ?? []}
         highlightedMessageId={highlightedMessageId}
         onSendMessage={handleSendMessage}
         onTogglePause={(paused) => void handleTogglePause(paused)}
@@ -630,6 +657,9 @@ export const App: React.FC = () => {
         onDeleteRoom={(id) => void handleDeleteRoom(id)}
         onResolveApproval={(id, ok, opt) => void handleResolveApproval(id, ok, opt ?? null)}
         onSelectDmAgent={(agent) => void handleSelectRoom(agent.dm_room_id)}
+        onInspectAgent={(agent, focusMsgId) =>
+          setInspecting({ agent, focusMessageId: focusMsgId ?? null })
+        }
       />
 
       <RightPanel
@@ -689,6 +719,23 @@ export const App: React.FC = () => {
           config={globalConfig}
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}
+        />
+      )}
+
+      {inspecting && activeWorkspaceId && snapshot && (
+        <AgentInspectorModal
+          lang={lang}
+          workspaceId={activeWorkspaceId}
+          agent={inspecting.agent}
+          rooms={snapshot.rooms}
+          currentRoomId={activeRoomId}
+          focusMessageId={inspecting.focusMessageId}
+          roomStats={snapshot.room_agent_stats?.find(
+            (s) =>
+              s.room_id === inspecting.agent.dm_room_id &&
+              s.agent_id === inspecting.agent.id,
+          )}
+          onClose={() => setInspecting(null)}
         />
       )}
     </div>

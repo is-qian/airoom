@@ -9,7 +9,8 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
-import type { Agent, Room, SearchHit, WorkspaceInfo } from '../types';
+import type { Agent, Room, RoomAgentStats, SearchHit, WorkspaceInfo } from '../types';
+import { formatTokenCount } from './AgentInspectorModal';
 import { resolveWorkspaceColor } from './WorkspaceRail';
 
 interface SidebarProps {
@@ -19,6 +20,7 @@ interface SidebarProps {
   agents: Agent[];
   activeRoomId: string | null;
   agentStatuses: Record<string, string>;
+  roomAgentStats: RoomAgentStats[];
   unreadByRoom: Record<string, number>;
   pendingApprovalRoomIds: Record<string, number>;
   searchQuery: string;
@@ -41,6 +43,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   agents,
   activeRoomId,
   agentStatuses,
+  roomAgentStats,
   unreadByRoom,
   pendingApprovalRoomIds,
   searchQuery,
@@ -217,6 +220,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const status = agentStatuses[agent.id] ?? 'idle';
                 const unread = unreadByRoom[agent.dm_room_id] ?? 0;
                 const pendingCnt = pendingApprovalRoomIds[agent.dm_room_id] ?? 0;
+                const dmStats = roomAgentStats.find(
+                  (s) => s.room_id === agent.dm_room_id && s.agent_id === agent.id,
+                );
                 return (
                   <div
                     key={agent.id}
@@ -259,6 +265,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               ? t.statusWaitingApproval
                               : agent.role}
                         </div>
+                        {dmStats && (
+                          <div
+                            className="text-[10px] text-slate-400 font-mono truncate mt-0.5"
+                            title={`Context: ${dmStats.last_context_tokens.toLocaleString()} / ${dmStats.context_window.toLocaleString()} · Consumed: ${dmStats.total_tokens_consumed.toLocaleString()} tok`}
+                          >
+                            {dmStats.is_estimated ? '~' : ''}ctx{' '}
+                            {formatTokenCount(dmStats.last_context_tokens)}/
+                            {formatTokenCount(dmStats.context_window)} (
+                            {dmStats.context_window > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round(
+                                    (dmStats.last_context_tokens / dmStats.context_window) * 100,
+                                  ),
+                                )
+                              : 0}
+                            %) · {formatTokenCount(dmStats.total_tokens_consumed)} tok
+                          </div>
+                        )}
                       </div>
                       {(unread > 0 || pendingCnt > 0) && !active && (
                         <span className="flex items-center gap-1 shrink-0 mr-1">

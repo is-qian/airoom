@@ -405,6 +405,86 @@ pub struct SearchHit {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TokenUsage {
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cached_input_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub context_window: u64,
+    #[serde(default)]
+    pub is_estimated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextMessageSnapshot {
+    pub role: String,
+    pub content: String,
+    #[serde(default)]
+    pub tool_calls_summary: Option<String>,
+    #[serde(default)]
+    pub image_names: Vec<String>,
+    #[serde(default)]
+    pub estimated_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceStep {
+    pub timestamp: String,
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentTurnTrace {
+    pub id: String,
+    pub room_id: String,
+    pub agent_id: String,
+    pub message_id: Option<String>,
+    pub provider_kind: String,
+    pub model: String,
+    #[serde(default)]
+    pub cli_command: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub usage: TokenUsage,
+    #[serde(default)]
+    pub context_messages: Vec<ContextMessageSnapshot>,
+    #[serde(default)]
+    pub steps: Vec<TraceStep>,
+    #[serde(default)]
+    pub stderr_log: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoomAgentStats {
+    pub room_id: String,
+    pub agent_id: String,
+    #[serde(default)]
+    pub last_context_tokens: u64,
+    #[serde(default)]
+    pub context_window: u64,
+    #[serde(default)]
+    pub total_tokens_consumed: u64,
+    #[serde(default)]
+    pub turn_count: u64,
+    #[serde(default)]
+    pub is_estimated: bool,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceSnapshot {
     pub workspace: WorkspaceInfo,
@@ -412,6 +492,8 @@ pub struct WorkspaceSnapshot {
     pub rooms: Vec<Room>,
     pub pending_approvals: Vec<ApprovalRequest>,
     pub serial_status: Option<SerialSessionStatus>,
+    #[serde(default)]
+    pub room_agent_stats: Vec<RoomAgentStats>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -439,6 +521,10 @@ pub enum RuntimeEvent {
         agent_id: String,
         status: String,
         room_id: Option<String>,
+    },
+    AgentUsageUpdated {
+        workspace_id: String,
+        stats: RoomAgentStats,
     },
     ApprovalRequested {
         approval: ApprovalRequest,

@@ -1,5 +1,5 @@
 use crate::error::{AiRoomError, Result};
-use crate::models::{ProviderConfig, ProviderKind};
+use crate::models::{ContextMessageSnapshot, ProviderConfig, ProviderKind, TokenUsage};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -52,6 +52,107 @@ pub struct LlmFunctionCall {
 pub struct LlmCompletion {
     pub content: String,
     pub tool_calls: Vec<LlmToolCall>,
+    pub usage: Option<TokenUsage>,
+    pub reasoning: String,
+}
+
+pub fn infer_context_window(provider_kind: &ProviderKind, model: &str) -> u64 {
+    let lower = model.trim().to_ascii_lowercase();
+    if lower.contains("gemini") || matches!(provider_kind, ProviderKind::AgyCli) {
+        return 1_000_000;
+    }
+    if lower.contains("claude")
+        || lower.contains("sonnet")
+        || lower.contains("opus")
+        || lower.contains("haiku")
+        || matches!(provider_kind, ProviderKind::ClaudeCli)
+    {
+        return 200_000;
+    }
+    if lower.contains("gpt-5")
+        || lower.contains("gpt-4.1")
+        || lower.contains("o3")
+        || lower.contains("o4")
+        || lower.contains("codex")
+        || matches!(provider_kind, ProviderKind::CodexCli)
+    {
+        return 200_000;
+    }
+    128_000
+}
+
+pub fn estimate_text_tokens(text: &str) -> u64 {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut ascii_chars = 0u64;
+    let mut non_ascii_chars = 0u64;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii_chars += 1;
+        } else {
+            non_ascii_chars += 1;
+        }
+    }
+    let est = ascii_chars.div_ceil(4) + (non_ascii_chars * 2).div_ceil(3);
+    est.max(1)
+}
+
+pub fn build_context_snapshot(messages: &[LlmMessage]) -> Vec<ContextMessageSnapshot> {
+    messages
+        .iter()
+        .map(|m| {
+            let content = m.content.clone().unwrap_or_default();
+            let tool_calls_summary = m.tool_calls.as_ref().map(|tcs| {
+                tcs.iter()
+                    .map(|t| format!("{}({})", t.function.name, t.function.arguments))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            });
+            let image_names: Vec<String> = m.images.iter().map(|i| i.name.clone()).collect();
+            let mut est = estimate_text_tokens(&content) + 4;
+            if let Some(ref tc) = tool_calls_summary {
+                est += estimate_text_tokens(tc);
+            }
+            est += (image_names.len() as u64) * 256;
+            ContextMessageSnapshot {
+                role: m.role.clone(),
+                content,
+                tool_calls_summary,
+                image_names,
+                estimated_tokens: est,
+            }
+        })
+        .collect()
+}
+
+pub fn finalize_token_usage(
+    reported: Option<TokenUsage>,
+    context_messages: &[ContextMessageSnapshot],
+    output_text: &str,
+    provider_kind: &ProviderKind,
+    model: &str,
+) -> TokenUsage {
+    let default_window = infer_context_window(provider_kind, model);
+    if let Some(mut u) = reported {
+        if u.context_window == 0 {
+            u.context_window = default_window;
+        }
+        if u.total_tokens == 0 {
+            u.total_tokens = u.input_tokens + u.output_tokens;
+        }
+        return u;
+    }
+    let input_tokens: u64 = context_messages.iter().map(|m| m.estimated_tokens).sum();
+    let output_tokens = estimate_text_tokens(output_text);
+    TokenUsage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens: 0,
+        total_tokens: input_tokens + output_tokens,
+        context_window: default_window,
+        is_estimated: true,
+    }
 }
 
 pub async fn complete_chat(
@@ -152,25 +253,47 @@ async fn openai_stream_complete(
     let url = format!("{base}/chat/completions");
 
     let serialized_messages = build_openai_messages_json(messages);
+    let effective_model = if model.is_empty() {
+        &provider.default_model
+    } else {
+        model
+    };
     let mut body = json!({
-        "model": if model.is_empty() { &provider.default_model } else { model },
+        "model": effective_model,
         "messages": serialized_messages,
-        "stream": true
+        "stream": true,
+        "stream_options": { "include_usage": true }
     });
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools.to_vec());
     }
 
     let client = reqwest::Client::new();
-    let mut req = client.post(&url).json(&body);
-    if !provider.api_key.trim().is_empty() {
-        req = req.bearer_auth(provider.api_key.trim());
-    }
-
-    let resp = tokio::select! {
-        _ = cancel.cancelled() => return Err(AiRoomError::Other("Generation canceled".into())),
-        res = req.send() => res?,
+    let send_req = |payload: &Value| {
+        let mut req = client.post(&url).json(payload);
+        if !provider.api_key.trim().is_empty() {
+            req = req.bearer_auth(provider.api_key.trim());
+        }
+        req.send()
     };
+
+    let mut resp = tokio::select! {
+        _ = cancel.cancelled() => return Err(AiRoomError::Other("Generation canceled".into())),
+        res = send_req(&body) => res?,
+    };
+
+    if resp.status().as_u16() == 400 {
+        let err_body = resp.text().await.unwrap_or_default();
+        if err_body.contains("stream_options") {
+            body.as_object_mut().map(|m| m.remove("stream_options"));
+            resp = tokio::select! {
+                _ = cancel.cancelled() => return Err(AiRoomError::Other("Generation canceled".into())),
+                res = send_req(&body) => res?,
+            };
+        } else {
+            return Err(AiRoomError::Other(format!("LLM API HTTP 400: {err_body}")));
+        }
+    }
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -183,6 +306,8 @@ async fn openai_stream_complete(
     let mut stream = resp.bytes_stream();
     let mut buffer = String::new();
     let mut full_content = String::new();
+    let mut reasoning = String::new();
+    let mut reported_usage: Option<TokenUsage> = None;
     let mut tc_acc: Vec<(String, String, String)> = Vec::new(); // (id, name, args)
 
     loop {
@@ -209,6 +334,36 @@ async fn openai_stream_complete(
             let Ok(val) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
+            if let Some(u) = val.get("usage").filter(|u| u.is_object()) {
+                let input_tokens = u
+                    .get("prompt_tokens")
+                    .or_else(|| u.get("input_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let output_tokens = u
+                    .get("completion_tokens")
+                    .or_else(|| u.get("output_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cached = u
+                    .pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let total_tokens = u
+                    .get("total_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(input_tokens + output_tokens);
+                if input_tokens > 0 || output_tokens > 0 || total_tokens > 0 {
+                    reported_usage = Some(TokenUsage {
+                        input_tokens,
+                        output_tokens,
+                        cached_input_tokens: cached,
+                        total_tokens,
+                        context_window: infer_context_window(&provider.kind, effective_model),
+                        is_estimated: false,
+                    });
+                }
+            }
             let Some(delta) = val
                 .get("choices")
                 .and_then(|c| c.get(0))
@@ -216,6 +371,16 @@ async fn openai_stream_complete(
             else {
                 continue;
             };
+
+            if let Some(reason_txt) = delta
+                .get("reasoning_content")
+                .or_else(|| delta.get("reasoning"))
+                .and_then(|v| v.as_str())
+            {
+                if !reason_txt.is_empty() {
+                    reasoning.push_str(reason_txt);
+                }
+            }
 
             if let Some(txt) = delta.get("content").and_then(|v| v.as_str()) {
                 if !txt.is_empty() {
@@ -271,6 +436,8 @@ async fn openai_stream_complete(
     Ok(LlmCompletion {
         content: full_content,
         tool_calls,
+        usage: reported_usage,
+        reasoning,
     })
 }
 
@@ -305,6 +472,8 @@ async fn mock_complete(
             return Ok(LlmCompletion {
                 content: reply,
                 tool_calls: Vec::new(),
+                usage: None,
+                reasoning: String::new(),
             });
         }
     }
@@ -330,6 +499,8 @@ async fn mock_complete(
         return Ok(LlmCompletion {
             content: reply,
             tool_calls: Vec::new(),
+            usage: None,
+            reasoning: String::new(),
         });
     }
 
@@ -363,6 +534,8 @@ async fn mock_complete(
                         .to_string(),
                     },
                 }],
+                usage: None,
+                reasoning: String::new(),
             });
         }
         if has_tool("serial_list_ports") {
@@ -376,6 +549,8 @@ async fn mock_complete(
                         arguments: "{}".to_string(),
                     },
                 }],
+                usage: None,
+                reasoning: String::new(),
             });
         }
     }
@@ -395,6 +570,8 @@ async fn mock_complete(
                     arguments: json!({ "path": "" }).to_string(),
                 },
             }],
+            usage: None,
+            reasoning: String::new(),
         });
     }
 
@@ -432,6 +609,8 @@ async fn mock_complete(
     Ok(LlmCompletion {
         content: reply,
         tool_calls: Vec::new(),
+        usage: None,
+        reasoning: String::new(),
     })
 }
 
@@ -659,6 +838,8 @@ async fn claude_cli_complete(
     Ok(LlmCompletion {
         content: final_reply,
         tool_calls: Vec::new(),
+        usage: None,
+        reasoning: String::new(),
     })
 }
 
@@ -801,6 +982,8 @@ fn finish_cli_completion(
     Ok(LlmCompletion {
         content: final_reply,
         tool_calls: Vec::new(),
+        usage: None,
+        reasoning: String::new(),
     })
 }
 

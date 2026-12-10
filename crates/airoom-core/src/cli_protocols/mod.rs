@@ -4,10 +4,11 @@ pub mod codex_app_server;
 
 use crate::error::{AiRoomError, Result};
 use crate::llm::{
-    build_augmented_path, format_messages_for_cli, resolve_codex_executable, split_cli_tokens,
-    LlmImage, LlmMessage,
+    build_augmented_path, format_messages_for_cli, infer_context_window, resolve_codex_executable,
+    split_cli_tokens, LlmImage, LlmMessage,
 };
-use crate::models::{PromptOption, ProviderConfig, ProviderKind, ToolCallRecord};
+use crate::models::{PromptOption, ProviderConfig, ProviderKind, TokenUsage, ToolCallRecord, TraceStep};
+use chrono::Utc;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -48,6 +49,42 @@ pub struct CliTurnContext<'a> {
 pub struct CliTurnResult {
     pub content: String,
     pub tool_calls: Vec<ToolCallRecord>,
+    pub cli_command: String,
+    pub reasoning: String,
+    pub steps: Vec<TraceStep>,
+    pub usage: Option<TokenUsage>,
+    pub stderr_log: String,
+}
+
+pub(crate) fn make_trace_step(kind: &str, title: &str, detail: &str, status: &str) -> TraceStep {
+    TraceStep {
+        timestamp: Utc::now().to_rfc3339(),
+        kind: kind.to_string(),
+        title: title.to_string(),
+        detail: detail.to_string(),
+        status: status.to_string(),
+    }
+}
+
+pub(crate) fn default_cli_usage(
+    kind: &ProviderKind,
+    model: &str,
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_input_tokens: u64,
+    context_window: Option<u64>,
+) -> TokenUsage {
+    let cw = context_window
+        .filter(|&w| w > 0)
+        .unwrap_or_else(|| infer_context_window(kind, model));
+    TokenUsage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        total_tokens: input_tokens + output_tokens,
+        context_window: cw,
+        is_estimated: false,
+    }
 }
 
 pub async fn run_bidirectional_cli_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
