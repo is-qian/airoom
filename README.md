@@ -26,15 +26,19 @@ Run `airoom` inside any local project directory to launch the desktop workspace 
 
 ## Key Features
 
-* **Multi-Project Workspaces & Color Coding**
-  * Distinct auto-assigned palette color per local project on the left workspace rail (hover to cycle colors anytime).
+* **Multi-Project Workspaces, Color Coding & Drag Reordering**
+  * Distinct auto-assigned palette color per local project on the left workspace rail (hover to cycle colors anytime), plus drag-and-drop reordering saved persistently in `workspaces.json`.
   * Single-instance CLI integration (`tauri-plugin-single-instance`): running `airoom .` in another terminal directory brings the existing desktop window forward and opens/switches to that workspace without spawning duplicate apps.
   * Switching workspaces never interrupts background AI turns or active serial sessions; unread message counts and pending approvals appear as live badges on both project icons and room lists.
-* **Group Channels, 1-on-1 DMs & Full-Text Search**
-  * **Group Chats**: Create specialized AI groups with configurable routing (`auto_respond` with turn limit & `[PASS]` silence, `mentions_only` via `@Name`, or `round_robin`), pause/resume controls, and live human interruption. New AI members automatically join `#General` (or `#全员大厅` in Chinese workspaces).
+* **Group Channels, 1-on-1 DMs, Image Sharing & Full-Text Search**
+  * **Group Chats**: Create specialized AI groups with configurable routing (`auto_respond` with **4 / 8 / 16 turn** quick presets or custom limit up to 32 & `[PASS]` silence, `mentions_only` via `@Name`, or `round_robin`), pause/resume controls, and live human interruption. New AI members automatically join `#General` (or `#全员大厅` in Chinese workspaces).
   * **Configurable Multi-Language UI**: Defaults to **English**, with one-click switching on the left rail (`EN` / `中`) or in Global Settings (`~/.airoom/config.json` `language` field), backed by decoupled locale packs in `ui/src/locales/`.
-  * **1-on-1 Direct Messages**: Click any AI teammate in the sidebar to open a dedicated private dialog window.
+  * **1-on-1 Direct Messages, Usage Stats & Execution Inspector**: Each AI's DM entry and header displays compact context window occupancy and cumulative token usage (`ctx ... · ... tok`), while clicking an AI avatar inside a DM opens the **Execution Trace & Exact Context Inspector** (step-by-step tool calls, reasoning, CLI commands/`stderr`, and exact context messages).
+  * **Image Attachments**: Send PNG / JPEG / WEBP / GIF images (up to 15 MB) via file picker, drag-and-drop, or `Ctrl+V` clipboard paste with lightbox preview and multimodal forwarding to OpenAI Vision, Codex (`localImage`), Claude (`stream-json`), and Antigravity (`acp`).
   * **Single & Cross-Project Search**: Powered by SQLite FTS5 + substring matching for both English identifiers and CJK text; click any hit to jump straight to that workspace, room, and message.
+* **Remote Web Access (HTTP + SSE + Bearer Token)**
+  * Enable the built-in web server in Desktop **Settings → Remote Web Access** (`127.0.0.1` local/SSH tunnel or `0.0.0.0` LAN with multi-NIC URL discovery) or run headless on a remote host via `airoom serve /path/to/project --listen 0.0.0.0:8765`.
+  * Protected by Bearer Token authentication, supporting full remote chat, image uploads, inline approval cards, serial control, and remote host directory browsing from any browser.
 * **Native Bidirectional CLI Protocols + API Models**
   * **OpenAI-Compatible APIs & Local Mock**: Works with OpenAI, Ollama, DeepSeek, or custom endpoints with built-in workspace filesystem, shell, and serial tools.
   * **Codex CLI (`codex app-server`)**: Native JSON-RPC 2.0 bidirectional streaming, inheriting `~/.codex/` config & keys, supporting sandbox approvals and interactive `requestUserInput` route-choice cards.
@@ -91,16 +95,19 @@ airoom/
 │   └── airoom-core/            # Pure Rust core library (no GUI dependencies)
 │       ├── src/
 │       │   ├── config.rs       # Global ~/.airoom/ & per-project .airoom/ config + colors
-│       │   ├── db.rs           # SQLite + FTS5 persistence & search
-│       │   ├── llm.rs          # OpenAI SSE client, Mock engine, CLI binary resolver
+│       │   ├── db.rs           # SQLite + FTS5 persistence, traces & token usage
+│       │   ├── llm.rs          # OpenAI SSE client, token estimation, Mock, CLI resolver
+│       │   ├── media.rs        # Image attachment storage, Base64 codec & path guard
 │       │   ├── cli_protocols/  # Bidirectional codex app-server, agy acp, claude stream-json
-│       │   ├── orchestrator.rs # Group/DM turn scheduler, live interrupts, approval bridge
+│       │   ├── orchestrator.rs # Group/DM turn scheduler, trace capture & approval bridge
 │       │   ├── runtime.rs      # Multi-workspace background runtime manager
+│       │   ├── web.rs          # Embedded HTTP + SSE remote web server (Bearer token auth)
 │       │   └── tools/          # Workspace-confined FS, shell runner, and SerialManager
 │       └── tests/              # Integration & mock-subprocess protocol tests
 ├── ui/                         # React + TypeScript + Vite + Tailwind CSS v4 frontend
+│   ├── src/components/         # WorkspaceRail, Sidebar, ChatArea, RightPanel, Inspector, Modals
 │   └── src/locales/            # Decoupled i18n language packs (en default, zh-CN, extensible)
-├── src-tauri/                  # Tauri 2 desktop shell, SVG/PNG icons & CLI entry point
+├── src-tauri/                  # Tauri 2 desktop shell, embedded UI assets & `serve` CLI
 └── docs/screenshots/           # README walkthrough GIF & PNG screenshots
 ```
 
@@ -143,6 +150,9 @@ sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-
 
    # Launch in the current directory (or pass any project path)
    cd /path/to/your/project && airoom
+
+   # Or start headless remote web server (LAN / SSH tunnel / Tailscale)
+   airoom serve /path/to/your/project --listen 0.0.0.0:8765
    ```
 
 ---
