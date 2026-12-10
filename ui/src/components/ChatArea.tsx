@@ -551,10 +551,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                     {/* Tool Calls */}
                     {msg.tool_calls.length > 0 && (
-                      <div className="mt-2.5 space-y-1.5 border-t border-slate-700/60 pt-2">
-                        {msg.tool_calls.map((tc) => (
-                          <ToolCallBadge key={tc.id} record={tc} lang={lang} />
-                        ))}
+                      <div className="mt-2.5 border-t border-slate-700/60 pt-2">
+                        <ToolCallsGroup toolCalls={msg.tool_calls} lang={lang} />
                       </div>
                     )}
 
@@ -901,18 +899,82 @@ const InteractionCard: React.FC<{
   );
 };
 
+function toolStatusStyle(status: string): string {
+  if (status === 'completed') {
+    return 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10';
+  }
+  if (status === 'pending_approval') {
+    return 'text-rose-300 border-rose-500/30 bg-rose-500/10';
+  }
+  if (status === 'rejected' || status === 'error') {
+    return 'text-amber-300 border-amber-500/30 bg-amber-500/10';
+  }
+  return 'text-blue-300 border-blue-500/30 bg-blue-500/10';
+}
+
+const TOOL_STATUS_ORDER = ['running', 'pending_approval', 'completed', 'rejected', 'error'];
+
+const ToolCallsGroup: React.FC<{ toolCalls: ToolCallRecord[]; lang: Lang }> = ({
+  toolCalls,
+  lang,
+}) => {
+  const t = getT(lang);
+  const [expanded, setExpanded] = useState(false);
+
+  if (toolCalls.length === 1) {
+    return <ToolCallBadge record={toolCalls[0]} lang={lang} />;
+  }
+
+  const counts = new Map<string, number>();
+  for (const tc of toolCalls) {
+    counts.set(tc.status, (counts.get(tc.status) ?? 0) + 1);
+  }
+  const orderedStatuses = [
+    ...TOOL_STATUS_ORDER.filter((s) => counts.has(s)),
+    ...Array.from(counts.keys()).filter((s) => !TOOL_STATUS_ORDER.includes(s)),
+  ];
+
+  return (
+    <div className="rounded-lg border border-slate-700/70 bg-slate-950/60 overflow-hidden text-xs">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-slate-800/50 cursor-pointer"
+      >
+        <span className="flex items-center gap-1.5 text-slate-200 shrink-0">
+          {expanded ? (
+            <ChevronDown className="w-3.5 h-3.5" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5" />
+          )}
+          <Wrench className="w-3 h-3 text-slate-400" />
+          <span className="font-medium">{t.toolCallsSummaryTitle(toolCalls.length)}</span>
+        </span>
+        <span className="flex items-center gap-1 flex-wrap justify-end">
+          {orderedStatuses.map((status) => (
+            <span
+              key={status}
+              className={`text-[10px] px-1.5 py-0.5 rounded border font-mono ${toolStatusStyle(status)}`}
+            >
+              {counts.get(status)} {status}
+            </span>
+          ))}
+        </span>
+      </button>
+      {expanded && (
+        <div className="p-1.5 space-y-1.5 border-t border-slate-800/80 bg-slate-950/30">
+          {toolCalls.map((tc) => (
+            <ToolCallBadge key={tc.id} record={tc} lang={lang} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const ToolCallBadge: React.FC<{ record: ToolCallRecord; lang: Lang }> = ({ record, lang }) => {
   const t = getT(lang);
   const [open, setOpen] = useState(false);
-
-  const statusColor =
-    record.status === 'completed'
-      ? 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10'
-      : record.status === 'pending_approval'
-        ? 'text-rose-300 border-rose-500/30 bg-rose-500/10'
-        : record.status === 'rejected' || record.status === 'error'
-          ? 'text-amber-300 border-amber-500/30 bg-amber-500/10'
-          : 'text-blue-300 border-blue-500/30 bg-blue-500/10';
 
   return (
     <div className="rounded-lg border border-slate-700/70 bg-slate-950/60 overflow-hidden text-xs">
@@ -926,7 +988,7 @@ const ToolCallBadge: React.FC<{ record: ToolCallRecord; lang: Lang }> = ({ recor
           <Wrench className="w-3 h-3 text-slate-400" />
           <span className="font-mono">{record.name}</span>
         </span>
-        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${statusColor}`}>
+        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${toolStatusStyle(record.status)}`}>
           {record.status}
         </span>
       </button>

@@ -65,6 +65,7 @@ export interface TranslationMessages {
   approveBtn: string;
   rejectBtn: string;
   toolArgsLabel: string;
+  toolCallsSummaryTitle: (count: number) => string;
   attachImageTooltip: string;
   removeImage: string;
   closePreview: string;

@@ -67,6 +67,7 @@ export const zhCnMessages: TranslationMessages = {
   approveBtn: '批准执行',
   rejectBtn: '拒绝',
   toolArgsLabel: '参数:',
+  toolCallsSummaryTitle: (count: number) => `工具调用 (${count})`,
   attachImageTooltip: '添加图片（支持选择文件、拖拽或 Ctrl+V 粘贴）',
   removeImage: '移除图片',
   closePreview: '关闭预览',
