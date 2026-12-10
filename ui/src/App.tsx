@@ -503,11 +503,12 @@ export const App: React.FC = () => {
     );
   };
 
-  const handleChangeRoutingMode = async (mode: RoutingMode) => {
+  const handleChangeRoutingMode = async (mode: RoutingMode, maxAutoTurns?: number) => {
     if (!activeWorkspaceId || !activeRoom) return;
     const updated = await api.updateRoom(activeWorkspaceId, {
       ...activeRoom,
       routing_mode: mode,
+      max_auto_turns: maxAutoTurns ?? activeRoom.max_auto_turns,
     });
     setSnapshot((prev) =>
       prev
@@ -753,7 +754,7 @@ export const App: React.FC = () => {
         highlightedMessageId={highlightedMessageId}
         onSendMessage={handleSendMessage}
         onTogglePause={(paused) => void handleTogglePause(paused)}
-        onChangeRoutingMode={(mode) => void handleChangeRoutingMode(mode)}
+        onChangeRoutingMode={(mode, turns) => void handleChangeRoutingMode(mode, turns)}
         onEditRoom={(room) => setEditingGroup(room)}
         onDeleteRoom={(id) => void handleDeleteRoom(id)}
         onResolveApproval={(id, ok, opt) => void handleResolveApproval(id, ok, opt ?? null)}

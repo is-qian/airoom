@@ -49,7 +49,7 @@ interface ChatAreaProps {
   highlightedMessageId: string | null;
   onSendMessage: (content: string, images?: SendImageInput[]) => Promise<void>;
   onTogglePause: (paused: boolean) => void;
-  onChangeRoutingMode: (mode: RoutingMode) => void;
+  onChangeRoutingMode: (mode: RoutingMode, maxAutoTurns?: number) => void;
   onEditRoom: (room: Room) => void;
   onDeleteRoom: (roomId: string) => void;
   onResolveApproval: (
@@ -296,12 +296,33 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           {room.kind === 'group' && (
             <select
-              value={room.routing_mode}
-              onChange={(e) => onChangeRoutingMode(e.target.value as RoutingMode)}
+              value={
+                room.routing_mode === 'auto_respond'
+                  ? `auto_respond:${room.max_auto_turns}`
+                  : room.routing_mode
+              }
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val.startsWith('auto_respond:')) {
+                  const turns = Number(val.split(':')[1]) || 4;
+                  onChangeRoutingMode('auto_respond', turns);
+                } else {
+                  onChangeRoutingMode(val as RoutingMode);
+                }
+              }}
               title={t.routingPolicyTitle}
               className="bg-slate-950 border border-slate-700/80 rounded-lg px-2 py-1 text-xs text-slate-200 outline-none"
             >
-              <option value="auto_respond">{t.routingAuto(room.max_auto_turns)}</option>
+              {[4, 8, 16].map((turns) => (
+                <option key={turns} value={`auto_respond:${turns}`}>
+                  {t.routingAuto(turns)}
+                </option>
+              ))}
+              {room.routing_mode === 'auto_respond' && ![4, 8, 16].includes(room.max_auto_turns) && (
+                <option value={`auto_respond:${room.max_auto_turns}`}>
+                  {t.routingAuto(room.max_auto_turns)}
+                </option>
+              )}
               <option value="mentions_only">{t.routingMentions}</option>
               <option value="round_robin">{t.routingRoundRobin}</option>
             </select>

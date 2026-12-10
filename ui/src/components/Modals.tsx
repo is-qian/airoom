@@ -540,11 +540,29 @@ export const GroupModal: React.FC<{
             </select>
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">{t.maxTurnsLabel}</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-slate-300">{t.maxTurnsLabel}</label>
+              <div className="flex items-center gap-1">
+                {[4, 8, 16].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setMaxTurns(n)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
+                      maxTurns === n
+                        ? 'bg-blue-600/30 border-blue-500 text-blue-200'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
             <input
               type="number"
               min={1}
-              max={15}
+              max={32}
               value={maxTurns}
               onChange={(e) => setMaxTurns(Number(e.target.value))}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
