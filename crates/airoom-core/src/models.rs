@@ -552,6 +552,10 @@ pub enum RuntimeEvent {
         workspace_id: String,
         message: Message,
     },
+    MessageCompleted {
+        workspace_id: String,
+        message: Message,
+    },
     AgentStatusChanged {
         workspace_id: String,
         agent_id: String,

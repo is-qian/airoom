@@ -828,12 +828,26 @@ async fn image_attachments_persist_hydrate_and_trigger_mock_reply() {
         .contains(sample_b64));
 
     let agent_reply = timeout(Duration::from_secs(5), async {
+        let mut seen_updated = false;
         loop {
-            if let Ok(RuntimeEvent::MessageUpdated { message, .. }) = rx.recv().await {
-                if message.sender_kind == SenderKind::Agent && message.content.contains("board-photo.png")
+            match rx.recv().await {
+                Ok(RuntimeEvent::MessageUpdated { message, .. })
+                    if message.sender_kind == SenderKind::Agent
+                        && message.content.contains("board-photo.png") =>
                 {
+                    seen_updated = true;
+                }
+                Ok(RuntimeEvent::MessageCompleted { message, .. })
+                    if message.sender_kind == SenderKind::Agent
+                        && message.content.contains("board-photo.png") =>
+                {
+                    assert!(
+                        seen_updated,
+                        "MessageCompleted should follow MessageUpdated"
+                    );
                     return message;
                 }
+                _ => {}
             }
         }
     })

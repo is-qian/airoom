@@ -321,7 +321,7 @@ export const App: React.FC = () => {
         }
 
         if ('workspace_id' in ev && ev.workspace_id !== activeWsRef.current) {
-          if (ev.type === 'message_created' && ev.message.sender_kind !== 'user') {
+          if (ev.type === 'message_completed' && ev.message.sender_kind !== 'user') {
             bumpRoomUnread(ev.workspace_id, ev.message.room_id);
           }
           return;
@@ -333,8 +333,6 @@ export const App: React.FC = () => {
               setMessages((prev) =>
                 prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message],
               );
-            } else if (ev.message.sender_kind !== 'user') {
-              bumpRoomUnread(ev.workspace_id, ev.message.room_id);
             }
             break;
           }
@@ -353,6 +351,18 @@ export const App: React.FC = () => {
               setMessages((prev) =>
                 prev.map((m) => (m.id === ev.message.id ? ev.message : m)),
               );
+            }
+            break;
+          }
+          case 'message_completed': {
+            if (ev.message.room_id === activeRoomRef.current) {
+              setMessages((prev) =>
+                prev.some((m) => m.id === ev.message.id)
+                  ? prev.map((m) => (m.id === ev.message.id ? ev.message : m))
+                  : [...prev, ev.message],
+              );
+            } else if (ev.message.sender_kind !== 'user') {
+              bumpRoomUnread(ev.workspace_id, ev.message.room_id);
             }
             break;
           }

@@ -314,6 +314,15 @@ impl RoomOrchestrator {
             room_id: None,
         });
 
+        if !cancel.is_cancelled() {
+            if let Ok(Some(ref msg)) = res {
+                let _ = self.event_tx.send(RuntimeEvent::MessageCompleted {
+                    workspace_id: self.workspace_id.clone(),
+                    message: msg.clone(),
+                });
+            }
+        }
+
         res
     }
 
