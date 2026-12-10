@@ -86,9 +86,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
   const [sending, setSending] = useState(false);
   const [mentionFilter, setMentionFilter] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mentionButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const roomMembers = room
     ? agents.filter((a) => room.member_ids.includes(a.id))
@@ -113,6 +115,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const before = value.slice(0, cursor);
     const match = before.match(/@([A-Za-z0-9_\u4e00-\u9fa5-]*)$/);
     setMentionFilter(match ? match[1] : null);
+    setMentionIndex(0);
   };
 
   const insertMention = (agentName: string) => {
@@ -122,7 +125,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const replaced = before.replace(/@([A-Za-z0-9_\u4e00-\u9fa5-]*)$/, `@${agentName} `);
     setDraft(replaced + after);
     setMentionFilter(null);
-    inputRef.current?.focus();
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      if (!inputRef.current) return;
+      inputRef.current.focus();
+      inputRef.current.setSelectionRange(replaced.length, replaced.length);
+    });
   };
 
   const appendImageFiles = (fileList: FileList | File[]) => {
@@ -192,6 +200,29 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
+  const filteredMentions =
+    mentionFilter !== null
+      ? roomMembers.filter((a) =>
+          a.name.toLowerCase().includes(mentionFilter.toLowerCase()),
+        )
+      : [];
+  const activeMentionIndex =
+    filteredMentions.length > 0
+      ? Math.min(mentionIndex, filteredMentions.length - 1)
+      : 0;
+
+  useEffect(() => {
+    setMentionFilter(null);
+    setMentionIndex(0);
+  }, [room?.id]);
+
+  useEffect(() => {
+    if (mentionFilter === null || filteredMentions.length === 0) return;
+    mentionButtonRefs.current[activeMentionIndex]?.scrollIntoView({
+      block: 'nearest',
+    });
+  }, [activeMentionIndex, mentionFilter, filteredMentions.length]);
+
   const dmAgent = room?.kind === 'dm' ? roomMembers[0] : undefined;
   const dmStats =
     room && dmAgent
@@ -205,13 +236,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       </main>
     );
   }
-
-  const filteredMentions =
-    mentionFilter !== null
-      ? roomMembers.filter((a) =>
-          a.name.toLowerCase().includes(mentionFilter.toLowerCase()),
-        )
-      : [];
 
   return (
     <main
@@ -555,22 +579,42 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       {/* Composer */}
       <div className="p-3 border-t border-slate-800/80 bg-slate-900/70 relative">
         {mentionFilter !== null && filteredMentions.length > 0 && (
-          <div className="absolute bottom-full left-4 mb-2 w-60 rounded-xl bg-slate-950 border border-slate-700 shadow-2xl overflow-hidden z-20">
-            <div className="px-2.5 py-1 text-[10px] text-slate-400 border-b border-slate-800">
+          <div
+            role="listbox"
+            className="absolute bottom-full left-4 mb-2 w-60 max-h-56 overflow-y-auto rounded-xl bg-slate-950 border border-slate-700 shadow-2xl z-20"
+          >
+            <div className="px-2.5 py-1 text-[10px] text-slate-400 border-b border-slate-800 sticky top-0 bg-slate-950">
               {t.mentionPickerTitle}
             </div>
-            {filteredMentions.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => insertMention(a.name)}
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-200 hover:bg-blue-600/30 text-left cursor-pointer"
-              >
-                <span>{a.avatar}</span>
-                <span className="font-medium">{a.name}</span>
-                <span className="text-[10px] text-slate-400 truncate">{a.role}</span>
-              </button>
-            ))}
+            {filteredMentions.map((a, idx) => {
+              const isActive = idx === activeMentionIndex;
+              return (
+                <button
+                  key={a.id}
+                  ref={(el) => {
+                    mentionButtonRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="option"
+                  aria-selected={isActive}
+                  onMouseEnter={() => setMentionIndex(idx)}
+                  onMouseDown={(e) => {
+                    // Prevent textarea blur before selection completes
+                    e.preventDefault();
+                  }}
+                  onClick={() => insertMention(a.name)}
+                  className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left cursor-pointer transition-colors ${
+                    isActive
+                      ? 'bg-blue-600/35 text-white'
+                      : 'text-slate-200 hover:bg-blue-600/20'
+                  }`}
+                >
+                  <span>{a.avatar}</span>
+                  <span className="font-medium">{a.name}</span>
+                  <span className="text-[10px] text-slate-400 truncate">{a.role}</span>
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -646,7 +690,38 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             onChange={(e) => handleDraftChange(e.target.value)}
             onPaste={handlePaste}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (
+                mentionFilter !== null &&
+                filteredMentions.length > 0 &&
+                !e.nativeEvent.isComposing
+              ) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setMentionIndex((prev) => (prev + 1) % filteredMentions.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionIndex(
+                    (prev) =>
+                      (prev - 1 + filteredMentions.length) %
+                      filteredMentions.length,
+                  );
+                  return;
+                }
+                if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                  e.preventDefault();
+                  const selected = filteredMentions[activeMentionIndex];
+                  if (selected) insertMention(selected.name);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setMentionFilter(null);
+                  return;
+                }
+              }
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void submit();
               }
