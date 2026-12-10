@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, isTauriEnv } from './api';
+import {
+  api,
+  getRemoteToken,
+  isTauriEnv,
+  onRemoteAuthRequired,
+  setRemoteToken,
+} from './api';
 import { getNextLang, getT, normalizeLang } from './i18n';
 import {
   DEMO_DM_MESSAGES,
@@ -14,7 +20,7 @@ import {
 } from './demoData';
 import { AgentInspectorModal } from './components/AgentInspectorModal';
 import { ChatArea } from './components/ChatArea';
-import { AgentModal, GroupModal, SettingsModal } from './components/Modals';
+import { AgentModal, GroupModal, RemoteDirModal, SettingsModal } from './components/Modals';
 import { RightPanel } from './components/RightPanel';
 import { Sidebar } from './components/Sidebar';
 import { WorkspaceRail } from './components/WorkspaceRail';
@@ -63,6 +69,13 @@ export const App: React.FC = () => {
   const [editingAgent, setEditingAgent] = useState<Agent | null | undefined>(undefined); // undefined=closed, null=new
   const [editingGroup, setEditingGroup] = useState<Room | null | undefined>(undefined); // undefined=closed, null=new
   const [showSettings, setShowSettings] = useState(false);
+  const [showRemoteDirModal, setShowRemoteDirModal] = useState(false);
+  const [remoteAuthRequired, setRemoteAuthRequired] = useState(
+    () => !isTauriEnv() && !getDemoScene() && !getRemoteToken(),
+  );
+  const [remoteTokenInput, setRemoteTokenInput] = useState('');
+  const [remoteLoginError, setRemoteLoginError] = useState<string | null>(null);
+  const [remoteConnecting, setRemoteConnecting] = useState(false);
   const [inspecting, setInspecting] = useState<{
     agent: Agent;
     focusMessageId?: string | null;
@@ -164,21 +177,40 @@ export const App: React.FC = () => {
       return;
     }
 
-    if (!isTauriEnv()) return;
+    const unsubAuth = onRemoteAuthRequired(() => {
+      if (!isTauriEnv() && !getDemoScene()) {
+        setRemoteAuthRequired(true);
+      }
+    });
+
+    if (!isTauriEnv() && !getRemoteToken()) {
+      return () => {
+        unsubAuth();
+      };
+    }
 
     const init = async () => {
-      const [cfg, wsList, startupWsId] = await Promise.all([
-        api.getGlobalConfig(),
-        api.getInitialWorkspaces(),
-        api.getStartupWorkspaceId(),
-      ]);
-      setGlobalConfig(cfg);
-      setWorkspaces(wsList);
-      await refreshPorts();
+      try {
+        const [cfg, wsList, startupWsId] = await Promise.all([
+          api.getGlobalConfig(),
+          api.getInitialWorkspaces(),
+          api.getStartupWorkspaceId(),
+        ]);
+        setRemoteAuthRequired(false);
+        setGlobalConfig(cfg);
+        setWorkspaces(wsList);
+        await refreshPorts();
 
-      const targetId = startupWsId ?? wsList[0]?.id ?? null;
-      if (targetId) {
-        await loadWorkspace(targetId);
+        const targetId = startupWsId ?? wsList[0]?.id ?? null;
+        if (targetId) {
+          await loadWorkspace(targetId);
+        }
+      } catch (err) {
+        if (String(err).includes('Unauthorized')) {
+          setRemoteAuthRequired(true);
+        } else {
+          setToastError(String(err));
+        }
       }
     };
     void init();
@@ -352,6 +384,7 @@ export const App: React.FC = () => {
       });
 
     return () => {
+      unsubAuth();
       unlistenEvents?.();
       unlistenSwitch?.();
     };
@@ -360,7 +393,7 @@ export const App: React.FC = () => {
   // Search debounce
   useEffect(() => {
     const q = searchQuery.trim();
-    if (!q || !isTauriEnv()) {
+    if (!q || Boolean(getDemoScene())) {
       if (!getDemoScene()) setSearchHits([]);
       return;
     }
@@ -388,13 +421,21 @@ export const App: React.FC = () => {
     setMessages(msgs);
   };
 
-  const handleAddWorkspace = async () => {
-    const dir = await api.pickDirectory(t.addWorkspace);
-    if (!dir) return;
+  const openRemoteOrLocalDir = async (dir: string) => {
     const snap = await api.openWorkspace(dir);
     const wsList = await api.getInitialWorkspaces();
     setWorkspaces(wsList);
     await loadWorkspace(snap.workspace.id);
+  };
+
+  const handleAddWorkspace = async () => {
+    if (!isTauriEnv()) {
+      setShowRemoteDirModal(true);
+      return;
+    }
+    const dir = await api.pickDirectory(t.addWorkspace);
+    if (!dir) return;
+    await openRemoteOrLocalDir(dir);
   };
 
   const handleRemoveWorkspace = async (wsId: string) => {
@@ -427,7 +468,7 @@ export const App: React.FC = () => {
       }
       return [...next, ...map.values()];
     });
-    if (isTauriEnv()) {
+    if (!getDemoScene()) {
       try {
         const persisted = await api.reorderWorkspaces(orderedIds);
         setWorkspaces(persisted);
@@ -533,7 +574,7 @@ export const App: React.FC = () => {
   const t = getT(lang);
 
   const handleSaveSettings = async (cfg: GlobalConfig) => {
-    if (isTauriEnv()) {
+    if (!getDemoScene()) {
       await api.saveGlobalConfig(cfg);
     }
     setGlobalConfig(cfg);
@@ -545,19 +586,79 @@ export const App: React.FC = () => {
     await handleSaveSettings({ ...globalConfig, language: nextLang });
   };
 
-  if (!isTauriEnv() && !getDemoScene()) {
+  const handleRemoteLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const candidate = remoteTokenInput.trim();
+    if (!candidate) return;
+    setRemoteConnecting(true);
+    setRemoteLoginError(null);
+    try {
+      const ok = await api.verifyRemoteToken(candidate);
+      if (!ok) {
+        setRemoteLoginError(t.remoteLoginInvalid);
+        return;
+      }
+      setRemoteToken(candidate);
+      setRemoteAuthRequired(false);
+      const [cfg, wsList, startupWsId] = await Promise.all([
+        api.getGlobalConfig(),
+        api.getInitialWorkspaces(),
+        api.getStartupWorkspaceId(),
+      ]);
+      setGlobalConfig(cfg);
+      setWorkspaces(wsList);
+      await refreshPorts();
+      const targetId = startupWsId ?? wsList[0]?.id ?? null;
+      if (targetId) {
+        await loadWorkspace(targetId);
+      }
+    } catch {
+      setRemoteLoginError(t.remoteLoginInvalid);
+    } finally {
+      setRemoteConnecting(false);
+    }
+  };
+
+  if (!isTauriEnv() && !getDemoScene() && remoteAuthRequired) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-slate-950 text-slate-200 p-6">
-        <div className="max-w-md text-center space-y-2">
-          <h1 className="text-lg font-bold">{t.desktopOnlyTitle}</h1>
-          <p className="text-sm text-slate-400">
-            {t.desktopOnlyPrefix}
-            <code className="text-blue-400">airoom</code>
-            {t.desktopOnlyMid}
-            <code className="text-blue-400">cargo tauri dev</code>
-            {t.desktopOnlySuffix}
-          </p>
-        </div>
+      <div className="h-screen w-screen flex items-center justify-center bg-slate-950 text-slate-100 p-6">
+        <form
+          onSubmit={(e) => void handleRemoteLogin(e)}
+          className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-6 shadow-2xl space-y-4"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-400 via-blue-600 to-indigo-600 flex items-center justify-center text-white font-bold text-sm shadow-lg shadow-blue-500/20">
+              AI
+            </div>
+            <div>
+              <h1 className="text-base font-semibold text-white">{t.remoteLoginTitle}</h1>
+              <p className="text-xs text-slate-400">{t.remoteLoginDesc}</p>
+            </div>
+          </div>
+
+          <input
+            type="password"
+            value={remoteTokenInput}
+            onChange={(e) => setRemoteTokenInput(e.target.value)}
+            placeholder={t.remoteLoginPlaceholder}
+            autoFocus
+            className="w-full bg-slate-950 border border-slate-700 focus:border-blue-500 rounded-xl px-3 py-2 text-sm text-white font-mono outline-none"
+          />
+
+          {remoteLoginError && (
+            <div className="text-xs text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded-lg px-3 py-2">
+              {remoteLoginError}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={remoteConnecting || !remoteTokenInput.trim()}
+            className="w-full py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-medium cursor-pointer transition-colors"
+          >
+            {remoteConnecting ? t.saving : t.remoteLoginSubmit}
+          </button>
+        </form>
       </div>
     );
   }
@@ -719,6 +820,14 @@ export const App: React.FC = () => {
           config={globalConfig}
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}
+        />
+      )}
+
+      {showRemoteDirModal && (
+        <RemoteDirModal
+          lang={lang}
+          onClose={() => setShowRemoteDirModal(false)}
+          onSelectPath={openRemoteOrLocalDir}
         />
       )}
 

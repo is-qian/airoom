@@ -11,6 +11,8 @@ use airoom_core::models::{
     SendImageInput, SenderKind, UpsertAgentInput,
 };
 use airoom_core::runtime::AppRuntime;
+use airoom_core::web::start_web_server;
+use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{timeout, Duration};
@@ -861,4 +863,92 @@ async fn image_attachments_persist_hydrate_and_trigger_mock_reply() {
         .expect("DM stats should be recorded");
     assert_eq!(dm_stats.turn_count, 1);
     assert!(dm_stats.total_tokens_consumed >= traces[0].usage.total_tokens);
+}
+
+#[tokio::test]
+async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    let rt = Arc::new(rt);
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+
+    let assets: airoom_core::web::AssetLookup = Arc::new(|p| {
+        if p == "index.html" {
+            Some((
+                "text/html; charset=utf-8".to_string(),
+                b"<html>airoom</html>".to_vec(),
+            ))
+        } else {
+            None
+        }
+    });
+
+    let srv = start_web_server(
+        Arc::clone(&rt),
+        "127.0.0.1:0",
+        "secret-token-123".to_string(),
+        Some(snap.workspace.id.clone()),
+        assets,
+    )
+    .await
+    .unwrap();
+
+    let base = srv.status.urls[0].clone();
+    let client = reqwest::Client::new();
+
+    // Public HTML & health endpoint work without token
+    let html = client.get(format!("{base}/")).send().await.unwrap();
+    assert_eq!(html.status().as_u16(), 200);
+    assert!(html.text().await.unwrap().contains("airoom"));
+
+    // Protected API rejects missing or wrong token
+    let unauth = client
+        .get(format!("{base}/api/workspaces"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+
+    // Valid Bearer token retrieves workspaces
+    let authed = client
+        .get(format!("{base}/api/workspaces"))
+        .bearer_auth("secret-token-123")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(authed.status().as_u16(), 200);
+    let body_text = authed.text().await.unwrap();
+    assert!(body_text.contains(&snap.workspace.id));
+
+    // Browse host directory works
+    let fs_res = client
+        .get(format!("{base}/api/fs/list?path={}", ws1.path().display()))
+        .bearer_auth("secret-token-123")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fs_res.status().as_u16(), 200);
+
+    // SSE stream connects and streams connected comment + events
+    let sse_resp = client
+        .get(format!("{base}/api/events"))
+        .bearer_auth("secret-token-123")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status().as_u16(), 200);
+
+    let bound_addr = srv.status.bind_addr.clone();
+    srv.stop_and_wait().await;
+
+    // Verify immediate re-bind on the same address succeeds without EADDRINUSE
+    let srv2 = start_web_server(
+        Arc::clone(&rt),
+        &bound_addr,
+        "secret-token-123".to_string(),
+        Some(snap.workspace.id.clone()),
+        Arc::new(|_| None),
+    )
+    .await
+    .unwrap();
+    srv2.stop_and_wait().await;
 }

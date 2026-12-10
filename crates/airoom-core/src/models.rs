@@ -45,10 +45,45 @@ fn default_language() -> String {
     "en".to_string()
 }
 
+fn default_remote_bind() -> String {
+    "127.0.0.1:8765".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteAccessConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_remote_bind")]
+    pub bind_addr: String,
+    #[serde(default)]
+    pub token: String,
+}
+
+impl Default for RemoteAccessConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_addr: default_remote_bind(),
+            token: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteServerStatus {
+    pub running: bool,
+    pub enabled: bool,
+    pub bind_addr: String,
+    pub token: String,
+    pub urls: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalConfig {
     #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default)]
+    pub remote_access: RemoteAccessConfig,
     pub providers: Vec<ProviderConfig>,
     pub agent_templates: Vec<AgentTemplate>,
     pub default_max_auto_turns: usize,
@@ -58,6 +93,7 @@ impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
             language: default_language(),
+            remote_access: RemoteAccessConfig::default(),
             providers: vec![
                 ProviderConfig {
                     id: "mock".to_string(),

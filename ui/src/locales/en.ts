@@ -93,6 +93,28 @@ export const enMessages: TranslationMessages = {
   inspectorRefresh: 'Refresh',
   inspectorEstimatedHint: 'Estimated locally when provider does not stream token usage',
 
+  // Remote Web Access
+  remoteAccessTitle: 'Remote Web Access (Browser / LAN / Tailscale)',
+  remoteAccessEnable: 'Enable HTTP + SSE remote web server',
+  remoteBindLabel: 'Listen Address',
+  remoteTokenLabel: 'Access Token',
+  remoteRegenerate: 'Regenerate',
+  remoteCopy: 'Copy',
+  remoteUrlsLabel: 'Browser URLs',
+  remoteSecurityNote:
+    'Always keep Bearer Token enabled. Use 127.0.0.1 + SSH tunnel or Tailscale/HTTPS for remote networks.',
+  remoteLoginTitle: 'Connect to Remote airoom Host',
+  remoteLoginDesc:
+    'Enter the Access Token printed by `airoom serve` or shown in the host desktop Settings.',
+  remoteLoginPlaceholder: 'Paste Bearer Access Token...',
+  remoteLoginSubmit: 'Connect',
+  remoteLoginInvalid: 'Invalid token or host unreachable.',
+  remoteDirTitle: 'Open Project Directory on Remote Host',
+  remoteDirPathLabel: 'Remote Directory Path',
+  remoteDirOpenBtn: 'Open Workspace',
+  remoteDirParent: 'Parent',
+  remoteSignOut: 'Switch Remote Token',
+
   // RightPanel
   serialWorkbench: 'Host Serial Workbench',
   rescanPorts: 'Rescan host serial ports',

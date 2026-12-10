@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Copy, Folder, Globe, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { api, isTauriEnv, setRemoteToken } from '../api';
 import { getT, normalizeLang, SUPPORTED_LOCALES, type Lang } from '../i18n';
 import type {
   Agent,
   CreateRoomInput,
   GlobalConfig,
   ProviderConfig,
+  RemoteServerStatus,
   Room,
   RoutingMode,
   UpsertAgentInput,
@@ -597,7 +599,65 @@ export const SettingsModal: React.FC<{
   const [language, setLanguage] = useState<Lang>(normalizeLang(config.language ?? lang));
   const t = getT(language);
   const [providers, setProviders] = useState<ProviderConfig[]>(config.providers);
+  const [remoteEnabled, setRemoteEnabled] = useState<boolean>(
+    config.remote_access?.enabled ?? false,
+  );
+  const [remoteBind, setRemoteBind] = useState<string>(
+    config.remote_access?.bind_addr || '127.0.0.1:8765',
+  );
+  const [remoteTokenInput, setRemoteTokenInput] = useState<string>(
+    config.remote_access?.token || '',
+  );
+  const [remoteStatus, setRemoteStatus] = useState<RemoteServerStatus | null>(null);
+  const [remoteBusy, setRemoteBusy] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    void api
+      .getRemoteStatus()
+      .then((st) => {
+        setRemoteStatus(st);
+        setRemoteEnabled(st.enabled);
+        if (st.bind_addr) setRemoteBind(st.bind_addr);
+        if (st.token) setRemoteTokenInput(st.token);
+      })
+      .catch(() => {});
+  }, []);
+
+  const copyText = (key: string, val: string) => {
+    void navigator.clipboard?.writeText(val);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1500);
+  };
+
+  const applyRemoteConfig = async (
+    nextEnabled: boolean,
+    nextBind: string,
+    nextToken: string,
+    regenerate: boolean,
+  ) => {
+    setRemoteBusy(true);
+    setRemoteError(null);
+    try {
+      const st = await api.configureRemoteAccess(
+        nextEnabled,
+        nextBind,
+        nextToken || null,
+        regenerate,
+      );
+      setRemoteStatus(st);
+      setRemoteEnabled(st.enabled);
+      setRemoteBind(st.bind_addr);
+      setRemoteTokenInput(st.token);
+    } catch (err) {
+      setRemoteError(String(err));
+    } finally {
+      setRemoteBusy(false);
+    }
+  };
 
   const updateProvider = (idx: number, patch: Partial<ProviderConfig>) => {
     setProviders((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)));
@@ -621,9 +681,35 @@ export const SettingsModal: React.FC<{
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setRemoteError(null);
     try {
-      await onSave({ ...config, language, providers });
+      let nextRemote = {
+        enabled: remoteEnabled,
+        bind_addr: remoteBind.trim() || '127.0.0.1:8765',
+        token: remoteTokenInput.trim(),
+      };
+      if (isTauriEnv()) {
+        const st = await api.configureRemoteAccess(
+          nextRemote.enabled,
+          nextRemote.bind_addr,
+          nextRemote.token || null,
+          false,
+        );
+        nextRemote = {
+          enabled: st.enabled,
+          bind_addr: st.bind_addr,
+          token: st.token,
+        };
+      }
+      await onSave({
+        ...config,
+        language,
+        remote_access: nextRemote,
+        providers,
+      });
       onClose();
+    } catch (err) {
+      setRemoteError(String(err));
     } finally {
       setSaving(false);
     }
@@ -649,6 +735,187 @@ export const SettingsModal: React.FC<{
           </div>
           <p className="text-[11px] text-slate-400">{t.interfaceLangDesc}</p>
         </div>
+
+        {isTauriEnv() ? (
+          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+                <Globe className="w-3.5 h-3.5 text-blue-400" />
+                <span>{t.remoteAccessTitle}</span>
+              </div>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={remoteEnabled}
+                  disabled={remoteBusy}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRemoteEnabled(checked);
+                    void applyRemoteConfig(checked, remoteBind, remoteTokenInput, false);
+                  }}
+                />
+                <span>{t.remoteAccessEnable}</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-slate-300">{t.remoteBindLabel}</label>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={remoteBusy}
+                      onClick={() => {
+                        const port = remoteBind.includes(':')
+                          ? remoteBind.split(':').pop() || '8765'
+                          : '8765';
+                        const nextBind = `127.0.0.1:${port}`;
+                        setRemoteBind(nextBind);
+                        if (remoteEnabled) {
+                          void applyRemoteConfig(true, nextBind, remoteTokenInput, false);
+                        }
+                      }}
+                      className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                        remoteBind.startsWith('127.0.0.1:')
+                          ? 'bg-blue-600/30 border-blue-500 text-blue-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Local
+                    </button>
+                    <button
+                      type="button"
+                      disabled={remoteBusy}
+                      onClick={() => {
+                        const port = remoteBind.includes(':')
+                          ? remoteBind.split(':').pop() || '8765'
+                          : '8765';
+                        const nextBind = `0.0.0.0:${port}`;
+                        setRemoteBind(nextBind);
+                        if (remoteEnabled) {
+                          void applyRemoteConfig(true, nextBind, remoteTokenInput, false);
+                        }
+                      }}
+                      className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                        remoteBind.startsWith('0.0.0.0:')
+                          ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                          : 'bg-slate-900 border-slate-700 text-amber-300 hover:text-white'
+                      }`}
+                    >
+                      LAN 0.0.0.0
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  <input
+                    value={remoteBind}
+                    onChange={(e) => setRemoteBind(e.target.value)}
+                    className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono outline-none"
+                  />
+                  {remoteEnabled && remoteStatus?.bind_addr !== remoteBind.trim() && (
+                    <button
+                      type="button"
+                      disabled={remoteBusy}
+                      onClick={() =>
+                        void applyRemoteConfig(true, remoteBind, remoteTokenInput, false)
+                      }
+                      className="px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-medium cursor-pointer shrink-0"
+                    >
+                      {t.submit}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-slate-300">{t.remoteTokenLabel}</label>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={remoteBusy}
+                      onClick={() => copyText('token', remoteTokenInput)}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-300 hover:text-white cursor-pointer"
+                    >
+                      {copiedKey === 'token' ? (
+                        <Check className="w-2.5 h-2.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-2.5 h-2.5" />
+                      )}
+                      <span>{t.remoteCopy}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={remoteBusy}
+                      onClick={() =>
+                        void applyRemoteConfig(remoteEnabled, remoteBind, '', true)
+                      }
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-blue-300 hover:text-white cursor-pointer"
+                    >
+                      <RefreshCw className="w-2.5 h-2.5" />
+                      <span>{t.remoteRegenerate}</span>
+                    </button>
+                  </div>
+                </div>
+                <input
+                  value={remoteTokenInput}
+                  onChange={(e) => setRemoteTokenInput(e.target.value)}
+                  placeholder="Auto-generated when enabled"
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono outline-none"
+                />
+              </div>
+            </div>
+
+            {remoteStatus?.running && remoteStatus.urls.length > 0 && (
+              <div className="p-2 rounded-lg bg-emerald-950/30 border border-emerald-500/30 space-y-1">
+                <div className="text-[11px] font-medium text-emerald-300">{t.remoteUrlsLabel}</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {remoteStatus.urls.map((u) => (
+                    <button
+                      key={u}
+                      type="button"
+                      onClick={() => copyText(`url-${u}`, u)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] font-mono text-blue-300 hover:text-white cursor-pointer"
+                    >
+                      <span>{u}</span>
+                      {copiedKey === `url-${u}` ? (
+                        <Check className="w-3 h-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {remoteError && (
+              <div className="text-[11px] text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded px-2 py-1">
+                {remoteError}
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-400">{t.remoteSecurityNote}</p>
+          </div>
+        ) : (
+          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between">
+            <span className="text-slate-300 flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 text-blue-400" />
+              {t.remoteAccessTitle}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setRemoteToken('');
+                window.location.reload();
+              }}
+              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-600/70 text-slate-200 cursor-pointer"
+            >
+              {t.remoteSignOut}
+            </button>
+          </div>
+        )}
 
         <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
           {providers.map((p, idx) => (
@@ -814,3 +1081,121 @@ const ModalShell: React.FC<{
     </div>
   </div>
 );
+
+export const RemoteDirModal: React.FC<{
+  lang: Lang;
+  onClose: () => void;
+  onSelectPath: (path: string) => Promise<void>;
+}> = ({ lang, onClose, onSelectPath }) => {
+  const t = getT(lang);
+  const [pathInput, setPathInput] = useState('');
+  const [parentPath, setParentPath] = useState<string | null>(null);
+  const [dirs, setDirs] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const browse = async (target?: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.browseRemoteDirs(target);
+      setPathInput(res.path);
+      setParentPath(res.parent);
+      setDirs(res.dirs);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void browse();
+  }, []);
+
+  const handleOpen = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pathInput.trim()) return;
+    setOpening(true);
+    setError(null);
+    try {
+      await onSelectPath(pathInput.trim());
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  return (
+    <ModalShell title={t.remoteDirTitle} onClose={onClose}>
+      <form onSubmit={(e) => void handleOpen(e)} className="space-y-3 text-xs">
+        <div>
+          <label className="block text-slate-300 mb-1">{t.remoteDirPathLabel}</label>
+          <div className="flex gap-1.5">
+            <input
+              value={pathInput}
+              onChange={(e) => setPathInput(e.target.value)}
+              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono outline-none"
+            />
+            {parentPath && (
+              <button
+                type="button"
+                onClick={() => void browse(parentPath)}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              >
+                {t.remoteDirParent}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="h-52 overflow-y-auto rounded-xl bg-slate-950 border border-slate-800 p-1.5 space-y-0.5">
+          {loading ? (
+            <div className="text-slate-400 text-center py-8">{t.searching}</div>
+          ) : (
+            dirs.map((d) => {
+              const joined = pathInput.endsWith('/') ? `${pathInput}${d}` : `${pathInput}/${d}`;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => void browse(joined)}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-slate-800 cursor-pointer"
+                >
+                  <Folder className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  <span className="truncate font-mono">{d}</span>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {error && (
+          <div className="text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
+            {error}
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 cursor-pointer"
+          >
+            {t.cancel}
+          </button>
+          <button
+            type="submit"
+            disabled={opening || !pathInput.trim()}
+            className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer"
+          >
+            {opening ? t.saving : t.remoteDirOpenBtn}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+};

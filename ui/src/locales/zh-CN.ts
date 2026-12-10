@@ -93,6 +93,28 @@ export const zhCnMessages: TranslationMessages = {
   inspectorRefresh: '刷新',
   inspectorEstimatedHint: '当模型或 CLI 未返回 usage 字段时使用本地估算值',
 
+  // Remote Web Access
+  remoteAccessTitle: '网页远程访问（浏览器 / 局域网 / Tailscale）',
+  remoteAccessEnable: '开启内置 HTTP + SSE 远程网页服务',
+  remoteBindLabel: '监听地址',
+  remoteTokenLabel: '访问口令 (Token)',
+  remoteRegenerate: '重置口令',
+  remoteCopy: '复制',
+  remoteUrlsLabel: '浏览器访问地址',
+  remoteSecurityNote:
+    '访问受 Bearer Token 保护；公网/跨网连接建议配合 SSH 隧道、Tailscale 或 HTTPS 反向代理。',
+  remoteLoginTitle: '连接到远程 airoom 主机',
+  remoteLoginDesc:
+    '请输入宿主机执行 `airoom serve` 时输出的访问口令，或桌面端「全局设置」里显示的 Token。',
+  remoteLoginPlaceholder: '输入访问口令 (Access Token)...',
+  remoteLoginSubmit: '验证并连接',
+  remoteLoginInvalid: '口令无效或无法连接到主机。',
+  remoteDirTitle: '打开远程主机上的项目目录',
+  remoteDirPathLabel: '远程主机目录路径',
+  remoteDirOpenBtn: '打开此工作区',
+  remoteDirParent: '上一级',
+  remoteSignOut: '切换远程访问口令',
+
   // RightPanel
   serialWorkbench: '主机串口工作台',
   rescanPorts: '重新扫描主机串口',

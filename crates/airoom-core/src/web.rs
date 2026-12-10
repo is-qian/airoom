@@ -1,0 +1,763 @@
+use crate::error::{AiRoomError, Result};
+use crate::models::{
+    CreateRoomInput, GlobalConfig, RemoteServerStatus, Room, SendImageInput, UpsertAgentInput,
+};
+use crate::runtime::AppRuntime;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::{interval, Duration};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+pub type AssetLookup = Arc<dyn Fn(&str) -> Option<(String, Vec<u8>)> + Send + Sync>;
+
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn generate_remote_token() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+#[derive(Clone)]
+pub struct WebServerHandle {
+    cancel: CancellationToken,
+    accept_task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    pub status: RemoteServerStatus,
+}
+
+impl WebServerHandle {
+    pub fn stop(&self) {
+        self.cancel.cancel();
+    }
+
+    pub async fn stop_and_wait(&self) {
+        self.cancel.cancel();
+        if let Some(handle) = self.accept_task.lock().await.take() {
+            let _ = handle.await;
+        }
+    }
+}
+
+pub async fn start_web_server(
+    runtime: Arc<AppRuntime>,
+    bind_addr: &str,
+    token: String,
+    startup_workspace_id: Option<String>,
+    assets: AssetLookup,
+) -> Result<WebServerHandle> {
+    let resolved_token = if token.trim().is_empty() {
+        generate_remote_token()
+    } else {
+        token.trim().to_string()
+    };
+
+    let listener = TcpListener::bind(bind_addr).await.map_err(|e| {
+        AiRoomError::Other(format!("Failed to bind remote server on {bind_addr}: {e}"))
+    })?;
+    let local_addr = listener.local_addr()?;
+    let urls = build_access_urls(local_addr);
+    let cancel = CancellationToken::new();
+
+    let status = RemoteServerStatus {
+        running: true,
+        enabled: true,
+        bind_addr: local_addr.to_string(),
+        token: resolved_token.clone(),
+        urls,
+    };
+
+    let loop_cancel = cancel.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let accept_res = tokio::select! {
+                _ = loop_cancel.cancelled() => break,
+                res = listener.accept() => res,
+            };
+            let Ok((stream, _peer)) = accept_res else {
+                continue;
+            };
+            let rt = Arc::clone(&runtime);
+            let tok = resolved_token.clone();
+            let startup_ws = startup_workspace_id.clone();
+            let assets_ref = Arc::clone(&assets);
+            let conn_cancel = loop_cancel.clone();
+            tokio::spawn(async move {
+                let _ = handle_connection(stream, rt, &tok, startup_ws, assets_ref, conn_cancel).await;
+            });
+        }
+    });
+
+    Ok(WebServerHandle {
+        cancel,
+        accept_task: Arc::new(tokio::sync::Mutex::new(Some(task))),
+        status,
+    })
+}
+
+fn build_access_urls(addr: SocketAddr) -> Vec<String> {
+    let port = addr.port();
+    let mut urls = Vec::new();
+    match addr.ip() {
+        IpAddr::V4(v4) if v4.is_unspecified() => {
+            urls.push(format!("http://127.0.0.1:{port}"));
+            for lan_ip in detect_all_lan_ips() {
+                if !lan_ip.is_loopback() {
+                    let url = format!("http://{lan_ip}:{port}");
+                    if !urls.contains(&url) {
+                        urls.push(url);
+                    }
+                }
+            }
+        }
+        IpAddr::V6(v6) if v6.is_unspecified() => {
+            urls.push(format!("http://127.0.0.1:{port}"));
+            for lan_ip in detect_all_lan_ips() {
+                if !lan_ip.is_loopback() {
+                    let url = format!("http://{lan_ip}:{port}");
+                    if !urls.contains(&url) {
+                        urls.push(url);
+                    }
+                }
+            }
+        }
+        ip => {
+            urls.push(format!("http://{ip}:{port}"));
+        }
+    }
+    urls
+}
+
+fn detect_all_lan_ips() -> Vec<IpAddr> {
+    let mut ips = Vec::new();
+    #[cfg(target_os = "linux")]
+    if let Ok(out) = std::process::Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "up", "scope", "global"])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                // Format: "2: eno1    inet 192.168.130.224/24 brd ..."
+                let mut tokens = line.split_whitespace();
+                while let Some(tok) = tokens.next() {
+                    if tok == "inet" {
+                        if let Some(cidr) = tokens.next() {
+                            if let Some((ip_str, _)) = cidr.split_once('/') {
+                                if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                                    if !ips.contains(&ip) {
+                                        ips.push(ip);
+                                    }
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(primary) = detect_primary_lan_ip() {
+        if !ips.contains(&primary) {
+            ips.push(primary);
+        }
+    }
+    ips
+}
+
+fn detect_primary_lan_ip() -> Option<IpAddr> {
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    Some(sock.local_addr().ok()?.ip())
+}
+
+struct ParsedRequest {
+    method: String,
+    raw_target: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> Result<Option<ParsedRequest>> {
+    let mut reader = BufReader::new(stream);
+    let mut req_line = String::new();
+    let n = reader.read_line(&mut req_line).await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    let req_line = req_line.trim_end_matches(&['\r', '\n'][..]);
+    let mut parts = req_line.split_whitespace();
+    let Some(method) = parts.next() else {
+        return Ok(None);
+    };
+    let Some(raw_target) = parts.next() else {
+        return Ok(None);
+    };
+    let method = method.to_ascii_uppercase();
+    let raw_target = raw_target.to_string();
+
+    let mut headers = HashMap::new();
+    let mut header_bytes = n;
+    loop {
+        let mut line = String::new();
+        let len = reader.read_line(&mut line).await?;
+        if len == 0 {
+            break;
+        }
+        header_bytes += len;
+        if header_bytes > MAX_HEADER_BYTES {
+            return Err(AiRoomError::InvalidInput("HTTP headers too large".into()));
+        }
+        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
+    let content_len = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    if content_len > MAX_BODY_BYTES {
+        return Err(AiRoomError::InvalidInput("Request body too large".into()));
+    }
+    let mut body = vec![0u8; content_len];
+    if content_len > 0 {
+        reader.read_exact(&mut body).await?;
+    }
+
+    Ok(Some(ParsedRequest {
+        method,
+        raw_target,
+        headers,
+        body,
+    }))
+}
+
+async fn handle_connection(
+    mut stream: TcpStream,
+    runtime: Arc<AppRuntime>,
+    token: &str,
+    startup_workspace_id: Option<String>,
+    assets: AssetLookup,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let Some(req) = read_http_request(&mut stream).await? else {
+        return Ok(());
+    };
+
+    if req.method == "OPTIONS" {
+        return write_response(
+            &mut stream,
+            204,
+            "No Content",
+            "text/plain",
+            b"",
+            &[],
+        )
+        .await;
+    }
+
+    let (raw_path, query_str) = req
+        .raw_target
+        .split_once('?')
+        .unwrap_or((req.raw_target.as_str(), ""));
+    let query = parse_query(query_str);
+
+    // Public endpoints: health check & static UI assets (HTML/JS/CSS carry no secrets)
+    if req.method == "GET" && raw_path == "/api/health" {
+        return write_json(&mut stream, 200, &json!({ "ok": true, "requires_auth": true })).await;
+    }
+
+    if !raw_path.starts_with("/api/") {
+        if req.method != "GET" && req.method != "HEAD" {
+            return write_json(&mut stream, 405, &json!({ "error": "Method not allowed" })).await;
+        }
+        let lookup_path = if raw_path == "/" {
+            "index.html"
+        } else {
+            raw_path.trim_start_matches('/')
+        };
+        if let Some((mime, bytes)) = assets(lookup_path).or_else(|| {
+            if !lookup_path.contains('.') {
+                assets("index.html")
+            } else {
+                None
+            }
+        }) {
+            return write_response(
+                &mut stream,
+                200,
+                "OK",
+                &mime,
+                if req.method == "HEAD" { &[] } else { &bytes },
+                &[("Cache-Control", "no-cache")],
+            )
+            .await;
+        }
+        return write_json(&mut stream, 404, &json!({ "error": "Asset not found" })).await;
+    }
+
+    // All other /api/* endpoints require valid Bearer or X-Airoom-Token
+    if !is_authorized(&req.headers, token) {
+        return write_json(&mut stream, 401, &json!({ "error": "Unauthorized" })).await;
+    }
+
+    if req.method == "GET" && raw_path == "/api/events" {
+        return stream_sse_events(stream, runtime, cancel).await;
+    }
+
+    match dispatch_api(
+        &req.method,
+        raw_path,
+        &query,
+        &req.body,
+        &runtime,
+        startup_workspace_id,
+    )
+    .await
+    {
+        Ok((status, val)) => write_json(&mut stream, status, &val).await,
+        Err(AiRoomError::NotFound(msg)) => write_json(&mut stream, 404, &json!({ "error": msg })).await,
+        Err(AiRoomError::InvalidInput(msg)) => write_json(&mut stream, 400, &json!({ "error": msg })).await,
+        Err(err) => write_json(&mut stream, 500, &json!({ "error": err.to_string() })).await,
+    }
+}
+
+async fn stream_sse_events(
+    mut stream: TcpStream,
+    runtime: Arc<AppRuntime>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n: connected\n\n";
+    stream.write_all(header.as_bytes()).await?;
+    stream.flush().await?;
+
+    let mut rx = runtime.subscribe();
+    let mut ping = interval(Duration::from_secs(15));
+    ping.tick().await;
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = ping.tick() => {
+                if stream.write_all(b": keepalive\n\n").await.is_err() {
+                    break;
+                }
+                let _ = stream.flush().await;
+            }
+            ev_res = rx.recv() => {
+                match ev_res {
+                    Ok(ev) => {
+                        if let Ok(payload) = serde_json::to_string(&ev) {
+                            let frame = format!("data: {payload}\n\n");
+                            if stream.write_all(frame.as_bytes()).await.is_err() {
+                                break;
+                            }
+                            let _ = stream.flush().await;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn dispatch_api(
+    method: &str,
+    path: &str,
+    query: &HashMap<String, String>,
+    body: &[u8],
+    runtime: &Arc<AppRuntime>,
+    startup_workspace_id: Option<String>,
+) -> Result<(u16, Value)> {
+    let segs: Vec<String> = path
+        .trim_start_matches('/')
+        .split('/')
+        .map(percent_decode)
+        .collect();
+
+    match (method, segs.as_slice()) {
+        ("GET", [a, b, c]) if a == "api" && b == "auth" && c == "verify" => {
+            Ok((200, json!({ "ok": true })))
+        }
+        ("GET", [a, b]) if a == "api" && b == "workspaces" => {
+            let list = runtime.list_workspaces()?;
+            Ok((200, serde_json::to_value(list)?))
+        }
+        ("GET", [a, b]) if a == "api" && b == "startup_workspace_id" => {
+            Ok((200, serde_json::to_value(startup_workspace_id)?))
+        }
+        ("POST", [a, b, c]) if a == "api" && b == "workspaces" && c == "open" => {
+            #[derive(Deserialize)]
+            struct Body {
+                path: String,
+            }
+            let req: Body = parse_json_body(body)?;
+            let snap = runtime.open_workspace(Path::new(&req.path))?;
+            Ok((200, serde_json::to_value(snap)?))
+        }
+        ("POST", [a, b, c]) if a == "api" && b == "workspaces" && c == "reorder" => {
+            #[derive(Deserialize)]
+            struct Body {
+                ordered_ids: Vec<String>,
+            }
+            let req: Body = parse_json_body(body)?;
+            let list = runtime.reorder_workspaces(req.ordered_ids)?;
+            Ok((200, serde_json::to_value(list)?))
+        }
+        ("GET", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "snapshot" => {
+            let snap = runtime.get_workspace_snapshot(ws_id)?;
+            Ok((200, serde_json::to_value(snap)?))
+        }
+        ("DELETE", [a, b, ws_id]) if a == "api" && b == "workspaces" => {
+            runtime.remove_workspace(ws_id)?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("POST", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "color" => {
+            #[derive(Deserialize)]
+            struct Body {
+                color: String,
+            }
+            let req: Body = parse_json_body(body)?;
+            let ws = runtime.set_workspace_color(ws_id, req.color)?;
+            Ok((200, serde_json::to_value(ws)?))
+        }
+        ("GET", [a, b]) if a == "api" && b == "config" => {
+            let cfg = runtime.get_global_config()?;
+            Ok((200, serde_json::to_value(cfg)?))
+        }
+        ("POST", [a, b]) if a == "api" && b == "config" => {
+            let cfg: GlobalConfig = parse_json_body(body)?;
+            runtime.save_global_config(cfg)?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("GET", [a, b, ws_id, d, room_id, f])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "messages" =>
+        {
+            let limit = query
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(100);
+            let msgs = runtime.list_messages(ws_id, room_id, limit)?;
+            Ok((200, serde_json::to_value(msgs)?))
+        }
+        ("POST", [a, b, ws_id, d, room_id, f])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "messages" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                content: String,
+                #[serde(default)]
+                reply_to_id: Option<String>,
+                #[serde(default)]
+                images: Vec<SendImageInput>,
+            }
+            let req: Body = parse_json_body(body)?;
+            let msg = runtime
+                .send_message_with_images(ws_id, room_id, &req.content, req.images, req.reply_to_id)
+                .await?;
+            Ok((200, serde_json::to_value(msg)?))
+        }
+        ("POST", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "agents" => {
+            let input: UpsertAgentInput = parse_json_body(body)?;
+            let agent = runtime.upsert_agent(ws_id, input)?;
+            Ok((200, serde_json::to_value(agent)?))
+        }
+        ("DELETE", [a, b, ws_id, d, agent_id])
+            if a == "api" && b == "workspaces" && d == "agents" =>
+        {
+            runtime.delete_agent(ws_id, agent_id)?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("GET", [a, b, ws_id, d, agent_id, f])
+            if a == "api" && b == "workspaces" && d == "agents" && f == "traces" =>
+        {
+            let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);
+            let limit = query
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20);
+            let traces = runtime.list_agent_traces(ws_id, agent_id, room_id, limit)?;
+            Ok((200, serde_json::to_value(traces)?))
+        }
+        ("POST", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "rooms" => {
+            let input: CreateRoomInput = parse_json_body(body)?;
+            let room = runtime.create_room(ws_id, input)?;
+            Ok((200, serde_json::to_value(room)?))
+        }
+        ("PUT", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "rooms" => {
+            let room: Room = parse_json_body(body)?;
+            let updated = runtime.update_room(ws_id, room)?;
+            Ok((200, serde_json::to_value(updated)?))
+        }
+        ("DELETE", [a, b, ws_id, d, room_id])
+            if a == "api" && b == "workspaces" && d == "rooms" =>
+        {
+            runtime.delete_room(ws_id, room_id)?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("POST", [a, b, ws_id, d, room_id, f])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "paused" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                paused: bool,
+            }
+            let req: Body = parse_json_body(body)?;
+            let room = runtime.set_room_paused(ws_id, room_id, req.paused)?;
+            Ok((200, serde_json::to_value(room)?))
+        }
+        ("POST", [a, b, ws_id, d, approval_id])
+            if a == "api" && b == "workspaces" && d == "interactions" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                approved: bool,
+                #[serde(default)]
+                selected_option: Option<String>,
+            }
+            let req: Body = parse_json_body(body)?;
+            runtime.resolve_interaction(ws_id, approval_id, req.approved, req.selected_option)?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("GET", [a, b]) if a == "api" && b == "search" => {
+            let ws_id = query
+                .get("workspace_id")
+                .filter(|s| !s.is_empty())
+                .map(String::as_str);
+            let q = query.get("query").map(String::as_str).unwrap_or("");
+            let limit = query
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(30);
+            let hits = runtime.search_messages(ws_id, q, limit)?;
+            Ok((200, serde_json::to_value(hits)?))
+        }
+        ("GET", [a, b, c]) if a == "api" && b == "serial" && c == "ports" => {
+            let ports = runtime.list_serial_ports()?;
+            Ok((200, serde_json::to_value(ports)?))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "serial" && e == "open" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                port_name: String,
+                baud_rate: u32,
+            }
+            let req: Body = parse_json_body(body)?;
+            let st = runtime
+                .open_serial_port(ws_id, &req.port_name, req.baud_rate)
+                .await?;
+            Ok((200, serde_json::to_value(st)?))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "serial" && e == "close" =>
+        {
+            runtime.close_serial_port(ws_id).await;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "serial" && e == "write" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                data: String,
+                hex_mode: bool,
+                append_newline: bool,
+            }
+            let req: Body = parse_json_body(body)?;
+            let n = runtime
+                .write_serial_port(ws_id, &req.data, req.hex_mode, req.append_newline)
+                .await?;
+            Ok((200, serde_json::to_value(n)?))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "serial" && e == "control_lines" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                dtr: Option<bool>,
+                rts: Option<bool>,
+            }
+            let req: Body = parse_json_body(body)?;
+            runtime
+                .set_serial_control_lines(ws_id, req.dtr, req.rts)
+                .await?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("GET", [a, b, c]) if a == "api" && b == "fs" && c == "list" => {
+            let target = query
+                .get("path")
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| PathBuf::from("/"));
+            if !target.is_dir() {
+                return Err(AiRoomError::InvalidInput(format!(
+                    "Not a directory: {}",
+                    target.display()
+                )));
+            }
+            let canonical = std::fs::canonicalize(&target).unwrap_or(target);
+            let parent = canonical.parent().map(|p| p.to_string_lossy().to_string());
+            let mut dirs_out = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&canonical) {
+                for entry in entries.flatten() {
+                    if let Ok(ft) = entry.file_type() {
+                        if ft.is_dir() {
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            if !name.starts_with('.') {
+                                dirs_out.push(name);
+                            }
+                        }
+                    }
+                }
+            }
+            dirs_out.sort_by_key(|a| a.to_lowercase());
+            Ok((
+                200,
+                json!({
+                    "path": canonical.to_string_lossy(),
+                    "parent": parent,
+                    "dirs": dirs_out
+                }),
+            ))
+        }
+        _ => Err(AiRoomError::NotFound(format!("Unknown endpoint {method} {path}"))),
+    }
+}
+
+fn parse_json_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T> {
+    serde_json::from_slice(body)
+        .map_err(|e| AiRoomError::InvalidInput(format!("Invalid JSON body: {e}")))
+}
+
+fn is_authorized(headers: &HashMap<String, String>, expected_token: &str) -> bool {
+    if expected_token.is_empty() {
+        return true;
+    }
+    if let Some(auth) = headers.get("authorization") {
+        if let Some(bearer) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
+            return constant_time_eq(bearer.trim().as_bytes(), expected_token.as_bytes());
+        }
+    }
+    if let Some(custom) = headers.get("x-airoom-token") {
+        return constant_time_eq(custom.trim().as_bytes(), expected_token.as_bytes());
+    }
+    false
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn parse_query(q: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if q.is_empty() {
+        return map;
+    }
+    for pair in q.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(percent_decode(k), percent_decode(v));
+    }
+    map
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+async fn write_json(stream: &mut TcpStream, status: u16, value: &Value) -> Result<()> {
+    let body = serde_json::to_vec(value)?;
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        _ => "Internal Server Error",
+    };
+    write_response(
+        stream,
+        status,
+        reason,
+        "application/json; charset=utf-8",
+        &body,
+        &[("Cache-Control", "no-store")],
+    )
+    .await
+}
+
+async fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &[u8],
+    extra_headers: &[(&str, &str)],
+) -> Result<()> {
+    let mut head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, X-Airoom-Token\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n",
+        body.len()
+    );
+    for (k, v) in extra_headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    if !body.is_empty() {
+        stream.write_all(body).await?;
+    }
+    stream.flush().await?;
+    Ok(())
+}

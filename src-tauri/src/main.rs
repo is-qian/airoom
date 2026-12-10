@@ -1,26 +1,55 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use airoom_core::models::{
-    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, Room, SearchHit,
-    SendImageInput, SerialPortInfo, SerialSessionStatus, UpsertAgentInput, WorkspaceInfo,
-    WorkspaceSnapshot,
+    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, RemoteServerStatus, Room,
+    SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus, UpsertAgentInput,
+    WorkspaceInfo, WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
-use clap::Parser;
+use airoom_core::web::{generate_remote_token, start_web_server, AssetLookup, WebServerHandle};
+use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
+
 #[derive(Parser, Debug)]
-#[command(name = "airoom", about = "本地多 AI 协作与串口监督桌面聊天室")]
+#[command(
+    name = "airoom",
+    about = "Local & remote multi-AI collaboration and serial workbench",
+    args_conflicts_with_subcommands = true
+)]
 struct CliArgs {
-    /// 要打开的项目目录（默认当前目录）
+    #[command(subcommand)]
+    command: Option<CliSubcommand>,
+    /// Project directory to open (defaults to current working directory)
     path: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+enum CliSubcommand {
+    /// Start headless HTTP + SSE server for browser remote access
+    Serve {
+        /// Project directory to open (defaults to current working directory)
+        path: Option<PathBuf>,
+        /// Listen address, e.g. 127.0.0.1:8765 or 0.0.0.0:8765
+        #[arg(long, default_value = "127.0.0.1:8765")]
+        listen: String,
+        /// Optional access token (defaults to saved config token or generated random token)
+        #[arg(long)]
+        token: Option<String>,
+    },
 }
 
 struct DesktopState {
     runtime: Arc<AppRuntime>,
     startup_workspace_id: Option<String>,
+    remote_server: Arc<tokio::sync::Mutex<Option<WebServerHandle>>>,
+}
+
+fn embedded_asset_lookup() -> AssetLookup {
+    Arc::new(|path: &str| lookup_embedded_ui(path))
 }
 
 fn resolve_target_dir(arg: Option<&str>, base_cwd: &Path) -> PathBuf {
@@ -380,8 +409,174 @@ async fn set_serial_control_lines(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn get_remote_status(state: State<'_, DesktopState>) -> Result<RemoteServerStatus, String> {
+    let guard = state.remote_server.lock().await;
+    if let Some(handle) = guard.as_ref() {
+        return Ok(handle.status.clone());
+    }
+    let cfg = state
+        .runtime
+        .get_global_config()
+        .map_err(|e| e.to_string())?;
+    Ok(RemoteServerStatus {
+        running: false,
+        enabled: cfg.remote_access.enabled,
+        bind_addr: cfg.remote_access.bind_addr,
+        token: cfg.remote_access.token,
+        urls: Vec::new(),
+    })
+}
+
+#[tauri::command]
+async fn configure_remote_access(
+    state: State<'_, DesktopState>,
+    enabled: bool,
+    bind_addr: String,
+    token: Option<String>,
+    regenerate_token: bool,
+) -> Result<RemoteServerStatus, String> {
+    let mut cfg = state
+        .runtime
+        .get_global_config()
+        .map_err(|e| e.to_string())?;
+
+    let mut guard = state.remote_server.lock().await;
+    let cleaned_bind = if bind_addr.trim().is_empty() {
+        "127.0.0.1:8765".to_string()
+    } else {
+        bind_addr.trim().to_string()
+    };
+
+    let resolved_token = if regenerate_token {
+        generate_remote_token()
+    } else if let Some(t) = token.filter(|s| !s.trim().is_empty()) {
+        t.trim().to_string()
+    } else if !cfg.remote_access.token.trim().is_empty() {
+        cfg.remote_access.token.trim().to_string()
+    } else {
+        generate_remote_token()
+    };
+
+    if enabled {
+        if let Some(existing) = guard.as_ref() {
+            if existing.status.bind_addr == cleaned_bind && existing.status.token == resolved_token {
+                cfg.remote_access.enabled = true;
+                cfg.remote_access.bind_addr = cleaned_bind;
+                cfg.remote_access.token = resolved_token;
+                state
+                    .runtime
+                    .save_global_config(cfg)
+                    .map_err(|e| e.to_string())?;
+                return Ok(existing.status.clone());
+            }
+        }
+    }
+
+    if let Some(prev) = guard.take() {
+        prev.stop_and_wait().await;
+    }
+
+    cfg.remote_access.enabled = enabled;
+    cfg.remote_access.bind_addr = cleaned_bind.clone();
+    cfg.remote_access.token = resolved_token.clone();
+    state
+        .runtime
+        .save_global_config(cfg)
+        .map_err(|e| e.to_string())?;
+
+    if !enabled {
+        return Ok(RemoteServerStatus {
+            running: false,
+            enabled: false,
+            bind_addr: cleaned_bind,
+            token: resolved_token,
+            urls: Vec::new(),
+        });
+    }
+
+    let handle = start_web_server(
+        Arc::clone(&state.runtime),
+        &cleaned_bind,
+        resolved_token,
+        state.startup_workspace_id.clone(),
+        embedded_asset_lookup(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let status = handle.status.clone();
+    *guard = Some(handle);
+    Ok(status)
+}
+
+fn run_headless_serve(path: Option<PathBuf>, listen: String, token: Option<String>) {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let initial_dir = match path {
+        Some(p) if p.is_absolute() => p,
+        Some(p) => cwd.join(p),
+        None => cwd,
+    };
+
+    let runtime = Arc::new(AppRuntime::new().expect("Failed to initialize airoom runtime"));
+    let startup_workspace_id = runtime
+        .open_workspace(&initial_dir)
+        .ok()
+        .map(|snap| snap.workspace.id);
+
+    let mut cfg = runtime
+        .get_global_config()
+        .expect("Failed to load global config");
+    let resolved_token = token
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            if cfg.remote_access.token.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.remote_access.token.clone())
+            }
+        })
+        .unwrap_or_else(generate_remote_token);
+    if cfg.remote_access.token != resolved_token {
+        cfg.remote_access.token = resolved_token.clone();
+        let _ = runtime.save_global_config(cfg);
+    }
+
+    let rt = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
+    rt.block_on(async move {
+        let handle = start_web_server(
+            runtime,
+            &listen,
+            resolved_token,
+            startup_workspace_id,
+            embedded_asset_lookup(),
+        )
+        .await
+        .expect("Failed to start airoom web server");
+
+        println!("airoom remote web server listening on {}", handle.status.bind_addr);
+        for url in &handle.status.urls {
+            println!("  URL:   {url}");
+        }
+        println!("  Token: {}", handle.status.token);
+        println!("Press Ctrl+C to stop.");
+
+        let _ = tokio::signal::ctrl_c().await;
+        handle.stop();
+    });
+}
+
 fn main() {
     let args = CliArgs::parse();
+    if let Some(CliSubcommand::Serve {
+        path,
+        listen,
+        token,
+    }) = args.command
+    {
+        run_headless_serve(path, listen, token);
+        return;
+    }
+
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let initial_dir = match args.path {
         Some(p) if p.is_absolute() => p,
@@ -395,8 +590,12 @@ fn main() {
         .ok()
         .map(|snap| snap.workspace.id);
 
+    let remote_server = Arc::new(tokio::sync::Mutex::new(None));
     let rt_for_single = Arc::clone(&runtime);
     let rt_for_events = Arc::clone(&runtime);
+    let rt_for_remote = Arc::clone(&runtime);
+    let remote_for_setup = Arc::clone(&remote_server);
+    let startup_for_remote = startup_workspace_id.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -411,6 +610,7 @@ fn main() {
         .manage(DesktopState {
             runtime,
             startup_workspace_id,
+            remote_server,
         })
         .setup(move |app| {
             #[cfg(target_os = "linux")]
@@ -427,6 +627,28 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 while let Ok(ev) = rx.recv().await {
                     let _ = handle.emit("airoom://event", &ev);
+                }
+            });
+
+            tauri::async_runtime::spawn(async move {
+                if let Ok(mut cfg) = rt_for_remote.get_global_config() {
+                    if cfg.remote_access.enabled {
+                        if cfg.remote_access.token.trim().is_empty() {
+                            cfg.remote_access.token = generate_remote_token();
+                            let _ = rt_for_remote.save_global_config(cfg.clone());
+                        }
+                        if let Ok(srv) = start_web_server(
+                            Arc::clone(&rt_for_remote),
+                            &cfg.remote_access.bind_addr,
+                            cfg.remote_access.token,
+                            startup_for_remote,
+                            embedded_asset_lookup(),
+                        )
+                        .await
+                        {
+                            *remote_for_setup.lock().await = Some(srv);
+                        }
+                    }
                 }
             });
             Ok(())
@@ -458,6 +680,8 @@ fn main() {
             close_serial_port,
             write_serial_port,
             set_serial_control_lines,
+            get_remote_status,
+            configure_remote_access,
         ])
         .run(tauri::generate_context!())
         .expect("error while running airoom desktop application");

@@ -26,8 +26,29 @@ export interface AgentTemplate {
   require_approval_for_write: boolean;
 }
 
+export interface RemoteAccessConfig {
+  enabled: boolean;
+  bind_addr: string;
+  token: string;
+}
+
+export interface RemoteServerStatus {
+  running: boolean;
+  enabled: boolean;
+  bind_addr: string;
+  token: string;
+  urls: string[];
+}
+
+export interface RemoteDirListing {
+  path: string;
+  parent: string | null;
+  dirs: string[];
+}
+
 export interface GlobalConfig {
   language?: string;
+  remote_access?: RemoteAccessConfig;
   providers: ProviderConfig[];
   agent_templates: AgentTemplate[];
   default_max_auto_turns: number;

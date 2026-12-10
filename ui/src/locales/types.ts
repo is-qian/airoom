@@ -91,6 +91,26 @@ export interface TranslationMessages {
   inspectorRefresh: string;
   inspectorEstimatedHint: string;
 
+  // Remote Web Access
+  remoteAccessTitle: string;
+  remoteAccessEnable: string;
+  remoteBindLabel: string;
+  remoteTokenLabel: string;
+  remoteRegenerate: string;
+  remoteCopy: string;
+  remoteUrlsLabel: string;
+  remoteSecurityNote: string;
+  remoteLoginTitle: string;
+  remoteLoginDesc: string;
+  remoteLoginPlaceholder: string;
+  remoteLoginSubmit: string;
+  remoteLoginInvalid: string;
+  remoteDirTitle: string;
+  remoteDirPathLabel: string;
+  remoteDirOpenBtn: string;
+  remoteDirParent: string;
+  remoteSignOut: string;
+
   // RightPanel
   serialWorkbench: string;
   rescanPorts: string;
