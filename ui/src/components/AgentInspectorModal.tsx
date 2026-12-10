@@ -29,6 +29,59 @@ export function formatTokenCount(n: number): string {
   return String(n);
 }
 
+/** Aggregate an AI employee's context & token consumption across all rooms (DM + groups). */
+export function aggregateAgentStats(
+  roomAgentStats: RoomAgentStats[],
+  agentId: string,
+  dmRoomId?: string,
+): RoomAgentStats | undefined {
+  const entries = roomAgentStats.filter((s) => s.agent_id === agentId);
+  if (entries.length === 0) return undefined;
+
+  const parseTs = (iso: string) => {
+    const t = Date.parse(iso);
+    return Number.isFinite(t) ? t : 0;
+  };
+
+  const dmStats = dmRoomId ? entries.find((s) => s.room_id === dmRoomId) : undefined;
+  let latestActive: RoomAgentStats | undefined;
+  let latestActiveTs = -1;
+  let latestAny: RoomAgentStats = entries[0];
+  let latestAnyTs = parseTs(entries[0].updated_at);
+  let totalTokensConsumed = 0;
+  let totalTurnCount = 0;
+  let maxContextWindow = 0;
+
+  for (const s of entries) {
+    totalTokensConsumed += s.total_tokens_consumed;
+    totalTurnCount += s.turn_count;
+    if (s.context_window > maxContextWindow) {
+      maxContextWindow = s.context_window;
+    }
+    const ts = parseTs(s.updated_at);
+    if (ts >= latestAnyTs) {
+      latestAny = s;
+      latestAnyTs = ts;
+    }
+    if (s.turn_count > 0 && ts >= latestActiveTs) {
+      latestActive = s;
+      latestActiveTs = ts;
+    }
+  }
+
+  const contextSource = latestActive ?? dmStats ?? latestAny;
+  return {
+    room_id: dmRoomId ?? contextSource.room_id,
+    agent_id: agentId,
+    last_context_tokens: contextSource.last_context_tokens,
+    context_window: contextSource.context_window || maxContextWindow,
+    total_tokens_consumed: totalTokensConsumed,
+    turn_count: totalTurnCount,
+    is_estimated: contextSource.is_estimated,
+    updated_at: latestAny.updated_at,
+  };
+}
+
 interface AgentInspectorModalProps {
   lang: Lang;
   workspaceId: string;

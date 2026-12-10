@@ -27,7 +27,7 @@ import type {
   SendImageInput,
   ToolCallRecord,
 } from '../types';
-import { formatTokenCount } from './AgentInspectorModal';
+import { aggregateAgentStats, formatTokenCount } from './AgentInspectorModal';
 import { MarkdownText } from './MarkdownText';
 
 interface PendingImage {
@@ -226,7 +226,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const dmAgent = room?.kind === 'dm' ? roomMembers[0] : undefined;
   const dmStats =
     room && dmAgent
-      ? roomAgentStats.find((s) => s.room_id === room.id && s.agent_id === dmAgent.id)
+      ? aggregateAgentStats(roomAgentStats, dmAgent.id, room.id)
       : undefined;
 
   if (!room) {

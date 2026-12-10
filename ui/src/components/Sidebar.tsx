@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
 import type { Agent, Room, RoomAgentStats, SearchHit, WorkspaceInfo } from '../types';
-import { formatTokenCount } from './AgentInspectorModal';
+import { aggregateAgentStats, formatTokenCount } from './AgentInspectorModal';
 import { resolveWorkspaceColor } from './WorkspaceRail';
 
 interface SidebarProps {
@@ -220,8 +220,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const status = agentStatuses[agent.id] ?? 'idle';
                 const unread = unreadByRoom[agent.dm_room_id] ?? 0;
                 const pendingCnt = pendingApprovalRoomIds[agent.dm_room_id] ?? 0;
-                const dmStats = roomAgentStats.find(
-                  (s) => s.room_id === agent.dm_room_id && s.agent_id === agent.id,
+                const dmStats = aggregateAgentStats(
+                  roomAgentStats,
+                  agent.id,
+                  agent.dm_room_id,
                 );
                 return (
                   <div
@@ -268,7 +270,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {dmStats && (
                           <div
                             className="text-[10px] text-slate-400 font-mono truncate mt-0.5"
-                            title={`Context: ${dmStats.last_context_tokens.toLocaleString()} / ${dmStats.context_window.toLocaleString()} · Consumed: ${dmStats.total_tokens_consumed.toLocaleString()} tok`}
+                            title={`Context: ${dmStats.last_context_tokens.toLocaleString()} / ${dmStats.context_window.toLocaleString()} · Consumed (all rooms): ${dmStats.total_tokens_consumed.toLocaleString()} tok (${dmStats.turn_count} turns)`}
                           >
                             {dmStats.is_estimated ? '~' : ''}ctx{' '}
                             {formatTokenCount(dmStats.last_context_tokens)}/

@@ -18,7 +18,10 @@ import {
   DEMO_WORKSPACES,
   getDemoScene,
 } from './demoData';
-import { AgentInspectorModal } from './components/AgentInspectorModal';
+import {
+  AgentInspectorModal,
+  aggregateAgentStats,
+} from './components/AgentInspectorModal';
 import { ChatArea } from './components/ChatArea';
 import { AgentModal, GroupModal, RemoteDirModal, SettingsModal } from './components/Modals';
 import { RightPanel } from './components/RightPanel';
@@ -902,10 +905,10 @@ export const App: React.FC = () => {
           rooms={snapshot.rooms}
           currentRoomId={activeRoomId}
           focusMessageId={inspecting.focusMessageId}
-          roomStats={snapshot.room_agent_stats?.find(
-            (s) =>
-              s.room_id === inspecting.agent.dm_room_id &&
-              s.agent_id === inspecting.agent.id,
+          roomStats={aggregateAgentStats(
+            snapshot.room_agent_stats ?? [],
+            inspecting.agent.id,
+            inspecting.agent.dm_room_id,
           )}
           onClose={() => setInspecting(null)}
         />
