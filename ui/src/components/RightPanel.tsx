@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Cable,
   Cpu,
+  FolderTree,
   Plug,
   PlugZap,
   RefreshCw,
@@ -11,10 +12,12 @@ import {
 } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
 import type { Agent, Room, SerialPortInfo, SerialSessionStatus } from '../types';
+import { ProjectTree } from './ProjectTree';
 
 interface RightPanelProps {
   lang: Lang;
   workspaceId: string | null;
+  workspaceName: string;
   defaultPort: string | null;
   defaultBaudRate: number;
   serialPorts: SerialPortInfo[];
@@ -31,6 +34,7 @@ interface RightPanelProps {
 export const RightPanel: React.FC<RightPanelProps> = ({
   lang,
   workspaceId,
+  workspaceName,
   defaultPort,
   defaultBaudRate,
   serialPorts,
@@ -45,6 +49,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 }) => {
   const t = getT(lang);
   const [selectedPort, setSelectedPort] = useState(defaultPort ?? '');
+  const [panelMode, setPanelMode] = useState<'serial' | 'project'>('serial');
   const [baudRate, setBaudRate] = useState(defaultBaudRate || 115200);
   const [txInput, setTxInput] = useState('');
   const [hexMode, setHexMode] = useState(false);
@@ -99,23 +104,48 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
   return (
     <aside className="w-80 shrink-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col overflow-hidden">
-      {/* Serial Panel */}
-      <div className="p-3 border-b border-slate-800/80 space-y-2.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-            <Cable className="w-4 h-4 text-emerald-400" />
-            <span>{t.serialWorkbench}</span>
-          </div>
+      <div className="p-2 border-b border-slate-800/80 flex items-center gap-1.5">
+        <div className="flex-1 min-w-0 grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-900/80">
+          <button
+            type="button"
+            onClick={() => setPanelMode('serial')}
+            className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] cursor-pointer ${
+              panelMode === 'serial'
+                ? 'bg-slate-800 text-emerald-300'
+                : 'text-slate-500 hover:text-slate-300'
+            }`}
+          >
+            <Cable className="w-3.5 h-3.5" />
+            <span className="truncate">{t.serialTool}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanelMode('project')}
+            className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] cursor-pointer ${
+              panelMode === 'project'
+                ? 'bg-slate-800 text-blue-300'
+                : 'text-slate-500 hover:text-slate-300'
+            }`}
+          >
+            <FolderTree className="w-3.5 h-3.5" />
+            <span className="truncate">{t.projectDirectory}</span>
+          </button>
+        </div>
+        {panelMode === 'serial' && (
           <button
             type="button"
             onClick={onRefreshPorts}
             title={t.rescanPorts}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+            className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
-        </div>
+        )}
+      </div>
 
+      {panelMode === 'serial' ? (
+        <>
+          <div className="p-3 border-b border-slate-800/80 space-y-2.5">
         <div className="grid grid-cols-3 gap-1.5">
           <select
             value={selectedPort}
@@ -187,10 +217,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             {errorMsg}
           </div>
         )}
-      </div>
+          </div>
 
-      {/* Live Serial Terminal Logs */}
-      <div className="flex-1 min-h-0 flex flex-col border-b border-slate-800/80">
+          {/* Live Serial Terminal Logs */}
+          <div className="flex-1 min-h-0 flex flex-col border-b border-slate-800/80">
         <div className="px-3 py-1.5 bg-slate-900/60 border-b border-slate-800/60 flex items-center justify-between text-[11px] text-slate-300">
           <span className="flex items-center gap-1">
             <Terminal className="w-3 h-3" />
@@ -266,7 +296,16 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             <Send className="w-3 h-3" />
           </button>
         </div>
-      </div>
+          </div>
+        </>
+      ) : workspaceId ? (
+        <ProjectTree
+          lang={lang}
+          workspaceId={workspaceId}
+          workspaceName={workspaceName}
+          active={panelMode === 'project'}
+        />
+      ) : null}
 
       {/* Room Member Permissions Overview */}
       <div className="p-3 max-h-56 overflow-y-auto space-y-2">

@@ -27,6 +27,44 @@ fn make_runtime() -> (TempDir, TempDir, TempDir, AppRuntime) {
     (global_dir, ws1_dir, ws2_dir, rt)
 }
 
+#[test]
+fn project_directory_listing_is_sorted_and_confined_to_workspace() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    std::fs::create_dir(ws1.path().join("src")).unwrap();
+    std::fs::create_dir(ws1.path().join("Assets")).unwrap();
+    std::fs::write(ws1.path().join("README.md"), "demo").unwrap();
+    std::fs::write(ws1.path().join("src/main.rs"), "fn main() {}").unwrap();
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+
+    let root = rt
+        .list_project_directory(&snap.workspace.id, None)
+        .unwrap();
+    assert_eq!(root.path, "");
+    assert_eq!(root.parent, None);
+    let names = root
+        .entries
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect::<Vec<_>>();
+    let assets = names.iter().position(|name| *name == "Assets").unwrap();
+    let src = names.iter().position(|name| *name == "src").unwrap();
+    let readme = names.iter().position(|name| *name == "README.md").unwrap();
+    assert!(assets < src && src < readme);
+
+    let nested = rt
+        .list_project_directory(&snap.workspace.id, Some("src"))
+        .unwrap();
+    assert_eq!(nested.parent.as_deref(), Some(""));
+    assert_eq!(nested.entries[0].path, "src/main.rs");
+    assert!(!nested.entries[0].is_dir);
+    assert!(rt
+        .list_project_directory(&snap.workspace.id, Some("../outside"))
+        .is_err());
+    assert!(rt
+        .list_project_directory(&snap.workspace.id, Some(ws1.path().to_str().unwrap()))
+        .is_err());
+}
+
 #[tokio::test]
 async fn multi_workspace_isolation_and_seeded_chatrooms() {
     let (_g, ws1, ws2, rt) = make_runtime();
@@ -941,6 +979,22 @@ async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
         .await
         .unwrap();
     assert_eq!(fs_res.status().as_u16(), 200);
+
+    let project_res = client
+        .get(format!(
+            "{base}/api/workspaces/{}/project",
+            snap.workspace.id
+        ))
+        .bearer_auth("secret-token-123")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(project_res.status().as_u16(), 200);
+    assert!(project_res
+        .text()
+        .await
+        .unwrap()
+        .contains(".airoom"));
 
     // SSE stream connects and streams connected comment + events
     let sse_resp = client

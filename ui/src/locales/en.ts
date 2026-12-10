@@ -118,6 +118,11 @@ export const enMessages: TranslationMessages = {
 
   // RightPanel
   serialWorkbench: 'Host Serial Workbench',
+  serialTool: 'Serial',
+  projectDirectory: 'Project Files',
+  projectLoading: 'Loading directory...',
+  projectEmpty: 'Empty directory',
+  refreshProjectTree: 'Refresh project tree',
   rescanPorts: 'Rescan host serial ports',
   selectPort: 'Select serial port...',
   disconnectPort: (port: string) => `Disconnect (${port})`,

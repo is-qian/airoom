@@ -421,6 +421,13 @@ async fn dispatch_api(
             let snap = runtime.get_workspace_snapshot(ws_id)?;
             Ok((200, serde_json::to_value(snap)?))
         }
+        ("GET", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "project" => {
+            let listing = runtime.list_project_directory(
+                ws_id,
+                query.get("path").map(String::as_str),
+            )?;
+            Ok((200, serde_json::to_value(listing)?))
+        }
         ("DELETE", [a, b, ws_id]) if a == "api" && b == "workspaces" => {
             runtime.remove_workspace(ws_id)?;
             Ok((200, json!({ "ok": true })))

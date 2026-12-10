@@ -4,14 +4,14 @@ use crate::error::{AiRoomError, Result};
 use crate::llm::{estimate_text_tokens, infer_context_window};
 use crate::media::hydrate_message_attachments;
 use crate::models::{
-    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProviderKind, Room,
-    RoomAgentStats, RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus,
-    UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
+    ProviderKind, Room, RoomAgentStats, RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo,
+    SerialSessionStatus, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use crate::orchestrator::RoomOrchestrator;
 use crate::tools::serial::SerialManager;
 use dashmap::DashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -77,6 +77,73 @@ impl AppRuntime {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
         self.unread_counts.insert(workspace_id.to_string(), 0);
         self.snapshot_from_runtime(&ws_rt)
+    }
+
+    pub fn list_project_directory(
+        &self,
+        workspace_id: &str,
+        path: Option<&str>,
+    ) -> Result<ProjectDirectory> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        let root = std::fs::canonicalize(&ws_rt.info.path)?;
+        let mut relative = PathBuf::new();
+        for component in Path::new(path.unwrap_or("")).components() {
+            match component {
+                Component::Normal(part) => relative.push(part),
+                Component::CurDir => {}
+                _ => {
+                    return Err(AiRoomError::Permission(
+                        "Project path must stay inside the workspace".into(),
+                    ))
+                }
+            }
+        }
+
+        let target = std::fs::canonicalize(root.join(&relative))?;
+        if !target.starts_with(&root) {
+            return Err(AiRoomError::Permission(
+                "Project path must stay inside the workspace".into(),
+            ));
+        }
+        if !target.is_dir() {
+            return Err(AiRoomError::InvalidInput(format!(
+                "Not a directory: {}",
+                relative.display()
+            )));
+        }
+
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(&target)? {
+            let entry = entry?;
+            let entry_path = relative.join(entry.file_name());
+            entries.push(ProjectEntry {
+                name: entry.file_name().to_string_lossy().to_string(),
+                path: entry_path.to_string_lossy().replace('\\', "/"),
+                is_dir: entry.file_type()?.is_dir(),
+            });
+        }
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
+        let parent = if relative.as_os_str().is_empty() {
+            None
+        } else {
+            Some(
+                relative
+                    .parent()
+                    .unwrap_or_else(|| Path::new(""))
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            )
+        };
+        Ok(ProjectDirectory {
+            path: relative.to_string_lossy().replace('\\', "/"),
+            parent,
+            entries,
+        })
     }
 
     pub fn remove_workspace(&self, workspace_id: &str) -> Result<()> {

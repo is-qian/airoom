@@ -45,6 +45,7 @@ Run `airoom` inside any local project directory to launch the desktop workspace 
   * **Claude CLI (`claude --print --input-format stream-json --output-format stream-json`)**: Bidirectional NDJSON control stream with live text deltas, tool approval cards, and `AskUserQuestion` choice cards, inheriting `~/.claude/`.
   * **Antigravity CLI (`agy acp --stdio`)**: Native Agent Client Protocol (ACP) client with `--model` selection, streaming chunks, and `session/request_permission` interactive cards, inheriting `~/.gemini/antigravity-cli/`.
 * **Host Serial Workbench & Human-in-the-Loop Safety**
+  * Switch the right panel between the serial workbench and a lazy-loaded project file tree; directory access is confined to the active workspace in both desktop and remote web modes.
   * Native `tokio-serial` port scanner, configurable baud rates, DTR/RTS reset toggle, real-time RX/TX/SYS terminal monitor, and manual text/hex sender.
   * Global cross-workspace port lock prevents two projects from opening the same physical serial device concurrently.
   * Risky operations (`write_file`, `run_command`, `serial_write`, `serial_set_control_lines`) pause and render inline **Approve / Reject** cards right inside the chat stream.

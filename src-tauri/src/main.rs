@@ -1,9 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use airoom_core::models::{
-    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, RemoteServerStatus, Room,
-    SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus, UpsertAgentInput,
-    WorkspaceInfo, WorkspaceSnapshot,
+    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProjectDirectory,
+    RemoteServerStatus, Room, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus,
+    UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
 use airoom_core::web::{generate_remote_token, start_web_server, AssetLookup, WebServerHandle};
@@ -135,6 +135,18 @@ fn get_workspace_snapshot(
     state
         .runtime
         .get_workspace_snapshot(&workspace_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_project_directory(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    path: String,
+) -> Result<ProjectDirectory, String> {
+    state
+        .runtime
+        .list_project_directory(&workspace_id, Some(&path))
         .map_err(|e| e.to_string())
 }
 
@@ -658,6 +670,7 @@ fn main() {
             get_startup_workspace_id,
             open_workspace,
             get_workspace_snapshot,
+            list_project_directory,
             remove_workspace,
             set_workspace_color,
             reorder_workspaces,

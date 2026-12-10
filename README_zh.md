@@ -34,7 +34,7 @@
 * **支持发送图片**：支持按钮选图、`Ctrl+V` 剪贴板粘贴、拖拽上传（PNG/JPEG/WEBP/GIF，最大 15 MB）及气泡大图预览，并适配 OpenAI Vision、`codex app-server`（`localImage`）、`claude stream-json` 与 `agy acp` 多模态协议。
 * **网页远程访问（HTTP + SSE + Token 鉴权）**：可在桌面端「全局设置」一键启用内置 Web 服务（自动列出本机与多网卡局域网 IP 访问地址），也可通过 `airoom serve /项目路径 --listen 0.0.0.0:8765` 无头启动，任意浏览器输入 Access Token 即可远程监督、收发消息/图片、审批操作与控制主机串口。
 * **原生双向本地 CLI 协议 + API 模型混编**：支持 `codex app-server`、`claude stream-json`、`agy acp`、OpenAI 兼容接口（Ollama / DeepSeek / OpenAI）与本地 Mock 演示模型，内置去耦合多语言包（默认英文，左上/设置一键切换中英文）。
-* **主机串口工作台**：基于 `tokio-serial` 原生扫描端口、DTR/RTS 复位、实时 RX/TX/SYS 终端监控、跨项目串口独占锁，以及危险操作内联审批拦截。
+* **主机串口工作台与项目目录**：右侧面板可切换串口工具和按需展开的项目文件树，桌面及远程网页模式均限制在当前工作区内；基于 `tokio-serial` 原生扫描端口、DTR/RTS 复位、实时 RX/TX/SYS 终端监控、跨项目串口独占锁，以及危险操作内联审批拦截。
 
 ---
 

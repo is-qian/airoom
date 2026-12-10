@@ -118,6 +118,11 @@ export const zhCnMessages: TranslationMessages = {
 
   // RightPanel
   serialWorkbench: '主机串口工作台',
+  serialTool: '串口工具',
+  projectDirectory: '项目目录',
+  projectLoading: '正在读取目录...',
+  projectEmpty: '空目录',
+  refreshProjectTree: '刷新项目目录',
   rescanPorts: '重新扫描主机串口',
   selectPort: '选择串口设备...',
   disconnectPort: (port: string) => `断开 (${port})`,

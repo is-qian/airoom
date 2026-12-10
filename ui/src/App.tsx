@@ -842,6 +842,7 @@ export const App: React.FC = () => {
       <RightPanel
         lang={lang}
         workspaceId={activeWorkspaceId}
+        workspaceName={snapshot?.workspace.name ?? ''}
         defaultPort={snapshot?.workspace.default_serial_port ?? null}
         defaultBaudRate={snapshot?.workspace.default_baud_rate ?? 115200}
         serialPorts={serialPorts}

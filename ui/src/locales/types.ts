@@ -114,6 +114,11 @@ export interface TranslationMessages {
 
   // RightPanel
   serialWorkbench: string;
+  serialTool: string;
+  projectDirectory: string;
+  projectLoading: string;
+  projectEmpty: string;
+  refreshProjectTree: string;
   rescanPorts: string;
   selectPort: string;
   disconnectPort: (port: string) => string;

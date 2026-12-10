@@ -7,6 +7,7 @@ import type {
   CreateRoomInput,
   GlobalConfig,
   Message,
+  ProjectDirectory,
   RemoteDirListing,
   RemoteServerStatus,
   Room,
@@ -120,6 +121,13 @@ export const api = {
       ? invoke<WorkspaceSnapshot>('get_workspace_snapshot', { workspaceId })
       : apiFetch<WorkspaceSnapshot>(
           `/api/workspaces/${encodeURIComponent(workspaceId)}/snapshot`,
+        ),
+
+  listProjectDirectory: (workspaceId: string, path = '') =>
+    isTauriEnv()
+      ? invoke<ProjectDirectory>('list_project_directory', { workspaceId, path })
+      : apiFetch<ProjectDirectory>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/project${qs({ path })}`,
         ),
 
   removeWorkspace: (workspaceId: string) =>

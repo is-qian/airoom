@@ -46,6 +46,18 @@ export interface RemoteDirListing {
   dirs: string[];
 }
 
+export interface ProjectEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+}
+
+export interface ProjectDirectory {
+  path: string;
+  parent: string | null;
+  entries: ProjectEntry[];
+}
+
 export interface GlobalConfig {
   language?: string;
   remote_access?: RemoteAccessConfig;

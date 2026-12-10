@@ -79,6 +79,20 @@ pub struct RemoteServerStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectDirectory {
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<ProjectEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalConfig {
     #[serde(default = "default_language")]
     pub language: String,
