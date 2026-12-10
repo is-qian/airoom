@@ -42,6 +42,29 @@ import type {
   WorkspaceSnapshot,
 } from './types';
 
+const LAST_ROOM_STORAGE_KEY = 'airoom_last_room_by_ws';
+
+function loadSavedRoomMap(): Record<string, string> {
+  if (getDemoScene()) return {};
+  try {
+    const raw = window.localStorage.getItem(LAST_ROOM_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object') {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string' && v.length > 0) {
+          out[k] = v;
+        }
+      }
+      return out;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return {};
+}
+
 export const App: React.FC = () => {
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
@@ -83,8 +106,28 @@ export const App: React.FC = () => {
 
   const activeWsRef = useRef(activeWorkspaceId);
   const activeRoomRef = useRef(activeRoomId);
+  const lastRoomByWsRef = useRef<Record<string, string>>(loadSavedRoomMap());
+  const loadSeqRef = useRef(0);
   activeWsRef.current = activeWorkspaceId;
   activeRoomRef.current = activeRoomId;
+
+  const rememberWorkspaceRoom = useCallback((wsId: string, roomId: string | null) => {
+    if (roomId) {
+      lastRoomByWsRef.current[wsId] = roomId;
+    } else {
+      delete lastRoomByWsRef.current[wsId];
+    }
+    if (!getDemoScene()) {
+      try {
+        window.localStorage.setItem(
+          LAST_ROOM_STORAGE_KEY,
+          JSON.stringify(lastRoomByWsRef.current),
+        );
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+  }, []);
 
   const clearRoomUnread = useCallback((wsId: string, roomId: string) => {
     setUnreadByWsAndRoom((prev) => {
@@ -110,25 +153,39 @@ export const App: React.FC = () => {
   }, []);
 
   const loadWorkspace = useCallback(async (wsId: string, preferredRoomId?: string) => {
+    const seq = ++loadSeqRef.current;
     const snap = await api.getWorkspaceSnapshot(wsId);
+    if (seq !== loadSeqRef.current) return;
+
     setSnapshot(snap);
     setActiveWorkspaceId(wsId);
     setSerialStatus(snap.serial_status);
 
-    const nextRoomId =
+    const savedRoomId = lastRoomByWsRef.current[wsId];
+    const candidateRoomId =
       preferredRoomId && snap.rooms.some((r) => r.id === preferredRoomId)
         ? preferredRoomId
-        : snap.rooms.find((r) => r.kind === 'group')?.id ?? snap.rooms[0]?.id ?? null;
+        : savedRoomId && snap.rooms.some((r) => r.id === savedRoomId)
+          ? savedRoomId
+          : null;
+
+    const nextRoomId =
+      candidateRoomId ??
+      snap.rooms.find((r) => r.kind === 'group')?.id ??
+      snap.rooms[0]?.id ??
+      null;
 
     setActiveRoomId(nextRoomId);
+    rememberWorkspaceRoom(wsId, nextRoomId);
     if (nextRoomId) {
       clearRoomUnread(wsId, nextRoomId);
       const msgs = await api.listMessages(wsId, nextRoomId, 120);
+      if (seq !== loadSeqRef.current) return;
       setMessages(msgs);
     } else {
       setMessages([]);
     }
-  }, [clearRoomUnread]);
+  }, [clearRoomUnread, rememberWorkspaceRoom]);
 
   const refreshPorts = useCallback(async () => {
     try {
@@ -414,10 +471,14 @@ export const App: React.FC = () => {
 
   const handleSelectRoom = async (roomId: string) => {
     if (!activeWorkspaceId) return;
+    const wsId = activeWorkspaceId;
+    const seq = ++loadSeqRef.current;
     setHighlightedMessageId(null);
     setActiveRoomId(roomId);
-    clearRoomUnread(activeWorkspaceId, roomId);
-    const msgs = await api.listMessages(activeWorkspaceId, roomId, 120);
+    rememberWorkspaceRoom(wsId, roomId);
+    clearRoomUnread(wsId, roomId);
+    const msgs = await api.listMessages(wsId, roomId, 120);
+    if (seq !== loadSeqRef.current) return;
     setMessages(msgs);
   };
 
@@ -440,6 +501,7 @@ export const App: React.FC = () => {
 
   const handleRemoveWorkspace = async (wsId: string) => {
     await api.removeWorkspace(wsId);
+    rememberWorkspaceRoom(wsId, null);
     const next = await api.getInitialWorkspaces();
     setWorkspaces(next);
     if (activeWorkspaceId === wsId && next[0]) {
