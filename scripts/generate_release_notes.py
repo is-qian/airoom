@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""Generate categorized GitHub Release notes from git history + optional CHANGELOG.md."""
+"""Generate categorized GitHub Release notes from git history + optional Gemini AI summary."""
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 
 
 COMMIT_RE = re.compile(r"^([a-zA-Z]+)(?:\(([^)]+)\))?!?:\s*(.+)$")
+MAX_PROMPT_COMMITS = 80
 
 CATEGORIES = [
     ("feat", "### ✨ Features / 新功能"),
@@ -58,22 +64,27 @@ def resolve_commit_range(tag: str) -> tuple[str | None, str]:
     return None, end_ref
 
 
-def categorize_commits(commit_range: str) -> dict[str, list[str]]:
+def fetch_raw_commits(commit_range: str) -> list[tuple[str, str]]:
     rc, log_out = run_git(
         ["log", "--no-merges", "--pretty=format:%h%x09%s", commit_range]
     )
-    grouped: dict[str, list[str]] = {}
+    commits: list[tuple[str, str]] = []
     if rc != 0 or not log_out:
-        return grouped
-
-    heading_for_type = dict(CATEGORIES)
+        return commits
     for line in log_out.splitlines():
         if "\t" not in line:
             continue
         sha, subject = line.split("\t", 1)
         subject = subject.strip()
-        if not subject:
-            continue
+        if subject:
+            commits.append((sha.strip(), subject))
+    return commits
+
+
+def categorize_commits(commits: list[tuple[str, str]]) -> dict[str, list[str]]:
+    grouped: dict[str, list[str]] = {}
+    heading_for_type = dict(CATEGORIES)
+    for sha, subject in commits:
         match = COMMIT_RE.match(subject)
         if match:
             kind = match.group(1).lower()
@@ -92,18 +103,92 @@ def categorize_commits(commit_range: str) -> dict[str, list[str]]:
     return grouped
 
 
+def summarize_with_gemini(
+    tag: str,
+    prev_tag: str | None,
+    commits: list[tuple[str, str]],
+    diff_stat: str,
+) -> str:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key or not commits:
+        return ""
+
+    model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
+    commit_lines = "\n".join(
+        f"- {sha}: {subject}" for sha, subject in commits[:MAX_PROMPT_COMMITS]
+    )
+    if len(commits) > MAX_PROMPT_COMMITS:
+        commit_lines += f"\n... (+{len(commits) - MAX_PROMPT_COMMITS} more commits)"
+
+    range_desc = f"{prev_tag}..{tag}" if prev_tag else tag
+    prompt = (
+        f"You are writing concise, accurate release notes for **airoom {tag}** "
+        f"(commit range: {range_desc}).\n"
+        "Summarize ONLY what actually appears in the git commits below — do not invent features.\n"
+        "Output clean Markdown with two short subsections:\n"
+        "1. `### 更新亮点 / Highlights` (3-6 concise Chinese + English bullet points summarizing user-facing new features & improvements)\n"
+        "2. `### 修复与工程变更 / Fixes & Engineering` (bullet points for bug fixes, CI/docs/refactoring)\n"
+        "Keep every bullet crisp and readable inside a desktop/web update dialog.\n\n"
+        f"Git diff stat:\n{diff_stat or '(N/A)'}\n\n"
+        f"Commits:\n{commit_lines}\n"
+    )
+
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{urllib.parse.quote(model, safe='')}:generateContent"
+        f"?key={urllib.parse.quote(api_key, safe='')}"
+    )
+    payload = json.dumps(
+        {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200},
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        candidates = data.get("candidates") or []
+        parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+        text = "".join(p.get("text", "") for p in parts).strip()
+        if text:
+            print(f"Generated AI release summary via Gemini ({model}).", file=sys.stderr)
+        return text
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError) as exc:
+        print(
+            f"Warning: Gemini summary failed ({exc}); falling back to rule-based changelog.",
+            file=sys.stderr,
+        )
+        return ""
+
+
 def build_notes(tag: str, changelog_path: pathlib.Path) -> str:
     sections: list[str] = []
-
-    curated = extract_changelog_section(changelog_path, tag)
-    if curated:
-        sections.append(curated)
-
     prev_tag, commit_range = resolve_commit_range(tag)
-    grouped = categorize_commits(commit_range)
+    commits = fetch_raw_commits(commit_range)
+
+    diff_stat = ""
+    if commits:
+        _, diff_stat = run_git(["diff", "--shortstat", commit_range])
+
+    ai_summary = summarize_with_gemini(tag, prev_tag, commits, diff_stat)
+    if ai_summary:
+        sections.append(ai_summary)
+    else:
+        curated = extract_changelog_section(changelog_path, tag)
+        if curated:
+            sections.append(curated)
+
+    grouped = categorize_commits(commits)
     if grouped:
         range_label = f"`{prev_tag}` → `{tag}`" if prev_tag else f"`{tag}`"
-        sections.append(f"## Auto-Summarized Changes ({range_label})")
+        sections.append(f"## Commits ({range_label})")
         seen_headings: set[str] = set()
         for _, heading in CATEGORIES:
             if heading in seen_headings or heading not in grouped:
