@@ -27,6 +27,13 @@ import { AgentModal, GroupModal, RemoteDirModal, SettingsModal } from './compone
 import { RightPanel } from './components/RightPanel';
 import { Sidebar } from './components/Sidebar';
 import { WorkspaceRail } from './components/WorkspaceRail';
+import {
+  clampNumber,
+  loadStoredBool,
+  loadStoredNumber,
+  saveStoredValue,
+  startPointerResize,
+} from './layoutDrag';
 import type {
   Agent,
   ApprovalRequest,
@@ -83,6 +90,15 @@ export const App: React.FC = () => {
     Record<string, Record<string, number>>
   >({});
   const [toastError, setToastError] = useState<string | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState(() =>
+    loadStoredNumber('airoom_sidebar_width', 256, 200, 480),
+  );
+  const [rightPanelWidth, setRightPanelWidth] = useState(() =>
+    loadStoredNumber('airoom_right_panel_width', 320, 240, 560),
+  );
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useState(
+    () => !loadStoredBool('airoom_right_panel_open', false),
+  );
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -798,6 +814,7 @@ export const App: React.FC = () => {
 
       <Sidebar
         lang={lang}
+        width={sidebarWidth}
         workspace={snapshot?.workspace ?? null}
         rooms={snapshot?.rooms ?? []}
         agents={snapshot?.agents ?? []}
@@ -817,6 +834,26 @@ export const App: React.FC = () => {
         onOpenCreateGroup={() => setEditingGroup(null)}
         onOpenAddAgent={() => setEditingAgent(null)}
         onEditAgent={(agent) => setEditingAgent(agent)}
+      />
+
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        title={t.resizeSidebar}
+        onPointerDown={(e) => {
+          const startW = sidebarWidth;
+          startPointerResize(
+            e,
+            'x',
+            (deltaX) => {
+              const next = clampNumber(startW + deltaX, 200, 480);
+              setSidebarWidth(next);
+              return next;
+            },
+            (finalW) => saveStoredValue('airoom_sidebar_width', String(finalW)),
+          );
+        }}
+        className="w-1.5 -mx-[3px] z-10 shrink-0 cursor-col-resize hover:bg-blue-500/60 active:bg-blue-500 transition-colors"
       />
 
       <ChatArea
@@ -839,8 +876,39 @@ export const App: React.FC = () => {
         }
       />
 
+      {!rightPanelCollapsed && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          title={t.resizeRightPanel}
+          onPointerDown={(e) => {
+            const startW = rightPanelWidth;
+            startPointerResize(
+              e,
+              'x',
+              (deltaX) => {
+                const next = clampNumber(startW - deltaX, 240, 560);
+                setRightPanelWidth(next);
+                return next;
+              },
+              (finalW) => saveStoredValue('airoom_right_panel_width', String(finalW)),
+            );
+          }}
+          className="w-1.5 -mx-[3px] z-10 shrink-0 cursor-col-resize hover:bg-blue-500/60 active:bg-blue-500 transition-colors"
+        />
+      )}
+
       <RightPanel
         lang={lang}
+        width={rightPanelWidth}
+        collapsed={rightPanelCollapsed}
+        onToggleCollapse={() =>
+          setRightPanelCollapsed((prev) => {
+            const nextCollapsed = !prev;
+            saveStoredValue('airoom_right_panel_open', String(!nextCollapsed));
+            return nextCollapsed;
+          })
+        }
         workspaceId={activeWorkspaceId}
         workspaceName={snapshot?.workspace.name ?? ''}
         defaultPort={snapshot?.workspace.default_serial_port ?? null}

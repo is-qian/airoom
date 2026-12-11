@@ -112,7 +112,7 @@ export interface TranslationMessages {
   remoteDirParent: string;
   remoteSignOut: string;
 
-  // RightPanel
+  // RightPanel & Resizable Layout
   serialWorkbench: string;
   serialTool: string;
   projectDirectory: string;
@@ -120,6 +120,11 @@ export interface TranslationMessages {
   projectEmpty: string;
   refreshProjectTree: string;
   rescanPorts: string;
+  collapseRightPanel: string;
+  expandRightPanel: string;
+  resizeSidebar: string;
+  resizeRightPanel: string;
+  resizeComposer: string;
   selectPort: string;
   disconnectPort: (port: string) => string;
   connectPort: string;

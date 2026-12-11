@@ -29,6 +29,12 @@ import type {
 } from '../types';
 import { aggregateAgentStats, formatTokenCount } from './AgentInspectorModal';
 import { MarkdownText } from './MarkdownText';
+import {
+  clampNumber,
+  loadStoredNumber,
+  saveStoredValue,
+  startPointerResize,
+} from '../layoutDrag';
 
 interface PendingImage {
   id: string;
@@ -79,18 +85,55 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onInspectAgent,
 }) => {
   const t = getT(lang);
-  const [draft, setDraft] = useState('');
-  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  const [draftsByRoom, setDraftsByRoom] = useState<Record<string, string>>({});
+  const [imagesByRoom, setImagesByRoom] = useState<Record<string, PendingImage[]>>({});
   const [imageError, setImageError] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
   const [sending, setSending] = useState(false);
   const [mentionFilter, setMentionFilter] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [composerHeight, setComposerHeight] = useState(() =>
+    loadStoredNumber('airoom_composer_height', 132, 84, 440),
+  );
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mentionButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const currentRoomId = room?.id ?? '';
+  const draft = currentRoomId ? (draftsByRoom[currentRoomId] ?? '') : '';
+  const pendingImages = currentRoomId ? (imagesByRoom[currentRoomId] ?? []) : [];
+
+  const setRoomDraft = (roomId: string, value: string) => {
+    if (!roomId) return;
+    setDraftsByRoom((prev) => {
+      if (!value) {
+        if (!(roomId in prev)) return prev;
+        const next = { ...prev };
+        delete next[roomId];
+        return next;
+      }
+      return { ...prev, [roomId]: value };
+    });
+  };
+
+  const updateRoomImages = (
+    roomId: string,
+    updater: (prev: PendingImage[]) => PendingImage[],
+  ) => {
+    if (!roomId) return;
+    setImagesByRoom((prev) => {
+      const nextList = updater(prev[roomId] ?? []);
+      if (nextList.length === 0) {
+        if (!(roomId in prev)) return prev;
+        const next = { ...prev };
+        delete next[roomId];
+        return next;
+      }
+      return { ...prev, [roomId]: nextList };
+    });
+  };
 
   const roomMembers = room
     ? agents.filter((a) => room.member_ids.includes(a.id))
@@ -110,7 +153,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [messages.length, room?.id, highlightedMessageId]);
 
   const handleDraftChange = (value: string) => {
-    setDraft(value);
+    setRoomDraft(currentRoomId, value);
     const cursor = inputRef.current?.selectionStart ?? value.length;
     const before = value.slice(0, cursor);
     const match = before.match(/@([A-Za-z0-9_\u4e00-\u9fa5-]*)$/);
@@ -123,7 +166,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const before = draft.slice(0, cursor);
     const after = draft.slice(cursor);
     const replaced = before.replace(/@([A-Za-z0-9_\u4e00-\u9fa5-]*)$/, `@${agentName} `);
-    setDraft(replaced + after);
+    setRoomDraft(currentRoomId, replaced + after);
     setMentionFilter(null);
     setMentionIndex(0);
     requestAnimationFrame(() => {
@@ -134,6 +177,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   };
 
   const appendImageFiles = (fileList: FileList | File[]) => {
+    if (!currentRoomId) return;
+    const targetRoomId = currentRoomId;
     setImageError(null);
     const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
     for (const file of files) {
@@ -145,7 +190,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       reader.onload = () => {
         const result = typeof reader.result === 'string' ? reader.result : '';
         if (!result) return;
-        setPendingImages((prev) => [
+        updateRoomImages(targetRoomId, (prev) => [
           ...prev.slice(0, 5),
           {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -177,22 +222,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   };
 
   const submit = async () => {
-    const trimmed = draft.trim();
+    const rawDraft = draft;
+    const trimmed = rawDraft.trim();
     if ((!trimmed && pendingImages.length === 0) || !room || sending) return;
-    const imagesToSend: SendImageInput[] = pendingImages.map((img) => ({
+    const targetRoomId = room.id;
+    const rawImages = pendingImages;
+    const imagesToSend: SendImageInput[] = rawImages.map((img) => ({
       name: img.name,
       mime_type: img.mimeType,
       data_base64: img.dataUrl,
     }));
     setSending(true);
-    setDraft('');
-    setPendingImages([]);
+    setRoomDraft(targetRoomId, '');
+    updateRoomImages(targetRoomId, () => []);
     setImageError(null);
     setMentionFilter(null);
     try {
       await onSendMessage(trimmed, imagesToSend);
     } catch (err) {
-      setDraft(trimmed);
+      setRoomDraft(targetRoomId, rawDraft);
+      updateRoomImages(targetRoomId, () => rawImages);
       setImageError(String(err));
     } finally {
       setSending(false);
@@ -214,6 +263,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   useEffect(() => {
     setMentionFilter(null);
     setMentionIndex(0);
+    setImageError(null);
+    setIsDraggingFile(false);
   }, [room?.id]);
 
   useEffect(() => {
@@ -575,7 +626,29 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       </div>
 
       {/* Composer */}
-      <div className="p-3 border-t border-slate-800/80 bg-slate-900/70 relative">
+      <div className="p-3 pt-1.5 border-t border-slate-800/80 bg-slate-900/70 relative">
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          title={t.resizeComposer}
+          onPointerDown={(e) => {
+            const startH = composerHeight;
+            const maxH = Math.min(440, Math.max(220, Math.floor(window.innerHeight * 0.55)));
+            startPointerResize(
+              e,
+              'y',
+              (deltaY) => {
+                const next = clampNumber(startH - deltaY, 84, maxH);
+                setComposerHeight(next);
+                return next;
+              },
+              (finalH) => saveStoredValue('airoom_composer_height', String(finalH)),
+            );
+          }}
+          className="group h-2.5 -mt-1.5 mb-1 flex items-center justify-center cursor-row-resize select-none"
+        >
+          <span className="w-12 h-1 rounded-full bg-slate-700/80 group-hover:bg-blue-400 transition-colors" />
+        </div>
         {mentionFilter !== null && filteredMentions.length > 0 && (
           <div
             role="listbox"
@@ -648,7 +721,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   type="button"
                   title={t.removeImage}
                   onClick={() =>
-                    setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
+                    updateRoomImages(currentRoomId, (prev) =>
+                      prev.filter((item) => item.id !== img.id),
+                    )
                   }
                   className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-800 border border-slate-600 text-slate-200 hover:bg-rose-600 flex items-center justify-center cursor-pointer"
                 >
@@ -683,8 +758,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </button>
           <textarea
             ref={inputRef}
-            rows={2}
             value={draft}
+            style={{ height: `${composerHeight}px` }}
             onChange={(e) => handleDraftChange(e.target.value)}
             onPaste={handlePaste}
             onKeyDown={(e) => {
@@ -729,7 +804,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 ? t.groupPlaceholder
                 : t.dmPlaceholder(room.name.replace(' (私聊)', '').replace(' (DM)', ''))
             }
-            className="flex-1 bg-slate-950 text-sm text-white placeholder-slate-400 outline-none resize-none px-1.5 py-1"
+            className="flex-1 bg-slate-950 text-sm leading-5 text-white placeholder-slate-400 outline-none resize-none px-1.5 py-1 overflow-y-auto"
           />
           <button
             type="button"

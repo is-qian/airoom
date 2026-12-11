@@ -3,6 +3,8 @@ import {
   Cable,
   Cpu,
   FolderTree,
+  PanelRightClose,
+  PanelRightOpen,
   Plug,
   PlugZap,
   RefreshCw,
@@ -16,6 +18,9 @@ import { ProjectTree } from './ProjectTree';
 
 interface RightPanelProps {
   lang: Lang;
+  width: number;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   workspaceId: string | null;
   workspaceName: string;
   defaultPort: string | null;
@@ -33,6 +38,9 @@ interface RightPanelProps {
 
 export const RightPanel: React.FC<RightPanelProps> = ({
   lang,
+  width,
+  collapsed,
+  onToggleCollapse,
   workspaceId,
   workspaceName,
   defaultPort,
@@ -102,8 +110,51 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
   const roomMembers = room ? agents.filter((a) => room.member_ids.includes(a.id)) : [];
 
+  if (collapsed) {
+    return (
+      <aside className="w-10 shrink-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col items-center py-2.5 gap-3">
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title={t.expandRightPanel}
+          className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer transition-colors"
+        >
+          <PanelRightOpen className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title={t.expandRightPanel}
+          className="flex flex-col items-center gap-2 py-2 px-1 rounded-lg hover:bg-slate-800/60 text-slate-300 hover:text-white cursor-pointer transition-colors"
+        >
+          {panelMode === 'serial' ? (
+            <Cable
+              className={`w-4 h-4 ${
+                serialStatus?.connected ? 'text-emerald-400' : 'text-slate-400'
+              }`}
+            />
+          ) : (
+            <FolderTree className="w-4 h-4 text-blue-400" />
+          )}
+          {serialStatus?.connected && (
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          )}
+          <span
+            className="text-[11px] text-slate-400 tracking-wider select-none"
+            style={{ writingMode: 'vertical-rl' }}
+          >
+            {panelMode === 'serial' ? t.serialWorkbench : t.projectDirectory}
+          </span>
+        </button>
+      </aside>
+    );
+  }
+
   return (
-    <aside className="w-80 shrink-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col overflow-hidden">
+    <aside
+      style={{ width }}
+      className="shrink-0 min-w-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col overflow-hidden"
+    >
       <div className="p-2 border-b border-slate-800/80 flex items-center gap-1.5">
         <div className="flex-1 min-w-0 grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-900/80">
           <button
@@ -141,6 +192,14 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
         )}
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title={t.collapseRightPanel}
+          className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+        >
+          <PanelRightClose className="w-3.5 h-3.5" />
+        </button>
       </div>
 
       {panelMode === 'serial' ? (

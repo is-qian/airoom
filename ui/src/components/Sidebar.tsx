@@ -15,6 +15,7 @@ import { resolveWorkspaceColor } from './WorkspaceRail';
 
 interface SidebarProps {
   lang: Lang;
+  width: number;
   workspace: WorkspaceInfo | null;
   rooms: Room[];
   agents: Agent[];
@@ -38,6 +39,7 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   lang,
+  width,
   workspace,
   rooms,
   agents,
@@ -63,7 +65,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const wsColor = resolveWorkspaceColor(workspace);
 
   return (
-    <aside className="w-64 shrink-0 bg-slate-900/95 border-r border-slate-800/80 flex flex-col overflow-hidden">
+    <aside
+      style={{ width }}
+      className="shrink-0 min-w-0 bg-slate-900/95 border-r border-slate-800/80 flex flex-col overflow-hidden"
+    >
       {/* Current workspace header */}
       <div
         className="px-3.5 py-3 border-b border-slate-800/80 border-t-2"

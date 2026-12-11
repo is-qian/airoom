@@ -116,7 +116,7 @@ export const enMessages: TranslationMessages = {
   remoteDirParent: 'Parent',
   remoteSignOut: 'Switch Remote Token',
 
-  // RightPanel
+  // RightPanel & Resizable Layout
   serialWorkbench: 'Host Serial Workbench',
   serialTool: 'Serial',
   projectDirectory: 'Project Files',
@@ -124,6 +124,11 @@ export const enMessages: TranslationMessages = {
   projectEmpty: 'Empty directory',
   refreshProjectTree: 'Refresh project tree',
   rescanPorts: 'Rescan host serial ports',
+  collapseRightPanel: 'Collapse right panel',
+  expandRightPanel: 'Expand right panel',
+  resizeSidebar: 'Drag left/right to resize sidebar',
+  resizeRightPanel: 'Drag left/right to resize right panel',
+  resizeComposer: 'Drag up/down to resize input box',
   selectPort: 'Select serial port...',
   disconnectPort: (port: string) => `Disconnect (${port})`,
   connectPort: 'Connect Serial',

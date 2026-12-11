@@ -116,7 +116,7 @@ export const zhCnMessages: TranslationMessages = {
   remoteDirParent: '上一级',
   remoteSignOut: '切换远程访问口令',
 
-  // RightPanel
+  // RightPanel & Resizable Layout
   serialWorkbench: '主机串口工作台',
   serialTool: '串口工具',
   projectDirectory: '项目目录',
@@ -124,6 +124,11 @@ export const zhCnMessages: TranslationMessages = {
   projectEmpty: '空目录',
   refreshProjectTree: '刷新项目目录',
   rescanPorts: '重新扫描主机串口',
+  collapseRightPanel: '收起右侧面板',
+  expandRightPanel: '展开右侧面板',
+  resizeSidebar: '左右拖动调整侧边栏宽度',
+  resizeRightPanel: '左右拖动调整右侧面板宽度',
+  resizeComposer: '上下拖动调整输入框高度',
   selectPort: '选择串口设备...',
   disconnectPort: (port: string) => `断开 (${port})`,
   connectPort: '连接串口',
