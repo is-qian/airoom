@@ -44,7 +44,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 "clientInfo": {
                     "name": "airoom",
                     "title": "airoom desktop",
-                    "version": "0.1.0"
+                    "version": env!("CARGO_PKG_VERSION")
                 },
                 "capabilities": {
                     "experimentalApi": true
