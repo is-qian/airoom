@@ -4,7 +4,7 @@
 
 # airoom
 
-**A local-first desktop multi-AI collaboration chatroom for supervising AI teammates, coordinating group workflows, and debugging host serial hardware.**
+**A local-first desktop multi-AI collaboration chatroom where heterogeneous AI agents work together, discuss with each other via `@mentions`, and execute tasks under live human supervision.**
 
 Built with **Rust + Tauri 2 + React + SQLite FTS5 + `tokio-serial`**.
 
@@ -14,53 +14,65 @@ Built with **Rust + Tauri 2 + React + SQLite FTS5 + `tokio-serial`**.
 
 ---
 
+## Why airoom?
+
+Instead of juggling disconnected terminal tabs for Codex, Claude, Antigravity, or API models, **`airoom`** brings multiple AI teammates into one project-scoped chatroom where they **collaborate and discuss directly with one another**:
+
+* **Cross-Model & Cross-CLI Team in One Channel**: Mix **Codex CLI**, **Claude CLI**, **Antigravity CLI**, **OpenAI / DeepSeek / Ollama APIs**, and **Local Mock** agents inside the same group chat—each with its own role, system prompt, workspace permissions, avatar, and badge color.
+* **Autonomous Multi-AI Discussion & `@Mention` Handoffs**: Agents know every teammate in the room (`@Name (Role)`) and can `@mention` each other to propose architectures, hand off implementation, critique edge cases, or request reviews across multiple autonomous turns.
+* **Three Team Collaboration Modes**:
+  * **Smart Collaboration (`auto_respond`)**: Teammates evaluate the prompt, discuss back and forth across **4 / 8 / 16 turn** presets (or custom limits up to **32 turns**), hand off work via `@Name`, and stay silent cleanly with `[PASS]` when they have nothing new to add.
+  * **Directed Mentions (`mentions_only`)**: Trigger exact specialists on demand via `@Name` (with keyboard `↑` / `↓` / `Enter` autocomplete).
+  * **Round-Robin (`round_robin`)**: Step sequentially through every AI member for structured multi-perspective design reviews and debates.
+* **Human-in-the-Loop Supervision at Any Moment**: Pause/resume group discussions mid-flow, interrupt with new instructions, open a 1-on-1 DM with any teammate to coach them privately, inspect collapsible tool calls / exact LLM context, and approve or reject sensitive file, shell, or serial writes inline.
+
+---
+
 ## Live Preview
 
 <p align="center">
   <img src="docs/screenshots/demo.gif" alt="airoom walkthrough" width="960" />
 </p>
 
-Run `airoom` inside any local project directory to launch the desktop workspace window. Each project gets its own isolated SQLite database (`.airoom/chat.db`), distinct workspace color, AI team members, group channels, 1-on-1 DMs, and host serial port lock—while sharing global model configs and templates across all projects.
+Run `airoom` inside any local project directory to launch the desktop workspace window. Each project gets its own isolated SQLite database (`.airoom/chat.db`), distinct workspace color, AI team members, group channels, 1-on-1 DMs, embedded project directory & PTY terminal, and host serial port lock—while sharing global model configs and templates across all projects.
 
 ---
 
 ## Key Features
 
-* **Multi-Project Workspaces, Color Coding & Drag Reordering**
-  * Distinct auto-assigned palette color per local project on the left workspace rail (hover to cycle colors anytime), plus drag-and-drop reordering saved persistently in `workspaces.json`.
-  * Single-instance CLI integration (`tauri-plugin-single-instance`): running `airoom .` in another terminal directory brings the existing desktop window forward and opens/switches to that workspace without spawning duplicate apps.
-  * Switching workspaces never interrupts background AI turns or active serial sessions; unread message counts and pending approvals appear as live badges on both project icons and room lists.
-* **Group Channels, 1-on-1 DMs, Image Sharing & Full-Text Search**
-  * **Group Chats**: Create specialized AI groups with configurable routing (`auto_respond` with **4 / 8 / 16 turn** quick presets or custom limit up to 32 & `[PASS]` silence, `mentions_only` via `@Name`, or `round_robin`), pause/resume controls, and live human interruption. New AI members automatically join `#General` (or `#全员大厅` in Chinese workspaces).
-  * **Configurable Multi-Language UI**: Defaults to **English**, with one-click switching on the left rail (`EN` / `中`) or in Global Settings (`~/.airoom/config.json` `language` field), backed by decoupled locale packs in `ui/src/locales/`.
-  * **1-on-1 Direct Messages, Usage Stats & Execution Inspector**: Each AI's DM entry and header displays compact context window occupancy and cumulative token usage (`ctx ... · ... tok`), while clicking an AI avatar inside a DM opens the **Execution Trace & Exact Context Inspector** (step-by-step tool calls, reasoning, CLI commands/`stderr`, and exact context messages).
-  * **Image Attachments**: Send PNG / JPEG / WEBP / GIF images (up to 15 MB) via file picker, drag-and-drop, or `Ctrl+V` clipboard paste with lightbox preview and multimodal forwarding to OpenAI Vision, Codex (`localImage`), Claude (`stream-json`), and Antigravity (`acp`).
-  * **Single & Cross-Project Search**: Powered by SQLite FTS5 + substring matching for both English identifiers and CJK text; click any hit to jump straight to that workspace, room, and message.
-* **Remote Web Access (HTTP + SSE + Bearer Token)**
-  * Enable the built-in web server in Desktop **Settings → Remote Web Access** (`127.0.0.1` local/SSH tunnel or `0.0.0.0` LAN with multi-NIC URL discovery) or run headless on a remote host via `airoom serve /path/to/project --listen 0.0.0.0:8765`.
-  * Protected by Bearer Token authentication, supporting full remote chat, image uploads, inline approval cards, serial control, and remote host directory browsing from any browser.
-* **Native Bidirectional CLI Protocols + API Models**
-  * **OpenAI-Compatible APIs & Local Mock**: Works with OpenAI, Ollama, DeepSeek, or custom endpoints with built-in workspace filesystem, shell, and serial tools.
-  * **Codex CLI (`codex app-server`)**: Native JSON-RPC 2.0 bidirectional streaming, inheriting `~/.codex/` config & keys, supporting sandbox approvals and interactive `requestUserInput` route-choice cards.
-  * **Claude CLI (`claude --print --input-format stream-json --output-format stream-json`)**: Bidirectional NDJSON control stream with live text deltas, tool approval cards, and `AskUserQuestion` choice cards, inheriting `~/.claude/`.
-  * **Antigravity CLI (`agy acp --stdio`)**: Native Agent Client Protocol (ACP) client with `--model` selection, streaming chunks, and `session/request_permission` interactive cards, inheriting `~/.gemini/antigravity-cli/`.
-* **Host Serial Workbench & Human-in-the-Loop Safety**
-  * Switch the right panel between the serial workbench and a lazy-loaded project file tree; directory access is confined to the active workspace in both desktop and remote web modes.
-  * Native `tokio-serial` port scanner, configurable baud rates, DTR/RTS reset toggle, real-time RX/TX/SYS terminal monitor, and manual text/hex sender.
-  * Global cross-workspace port lock prevents two projects from opening the same physical serial device concurrently.
-  * Risky operations (`write_file`, `run_command`, `serial_write`, `serial_set_control_lines`) pause and render inline **Approve / Reject** cards right inside the chat stream.
+* **Multi-AI Group Channels & Inter-Agent Collaboration**
+  * Create multiple topic-specific group channels alongside the auto-populated `#General` (`#全员大厅` in Chinese workspaces) room; newly added AI agents automatically join `#General`.
+  * Type `@` with keyboard `↑` / `↓` / `Enter` navigation to target teammates; agents can also `@mention` each other to drive multi-step division of labor (e.g., Architect `@Coder` → `@Reviewer` → summary).
+  * Collapsible tool-call badges summarize multi-step CLI/tool runs (`completed` / `running` / `error`) without cluttering the discussion stream, while preserving expandable step-by-step details.
+* **1-on-1 Direct Messages, Token/Context Tracking & Execution Inspector**
+  * Click any AI member to talk privately without interrupting ongoing group threads or other workspaces.
+  * DM entries and headers display compact context window occupancy and cumulative token usage across all rooms (`ctx ... · ... tok`), and clicking an AI avatar inside a DM opens the **Execution Trace & Exact Context Inspector** (reasoning steps, tool inputs/outputs, CLI commands/`stderr`, and exact messages sent to the model).
+* **Multi-Project Workspaces, Color Coding, Draft Isolation & Notifications**
+  * Distinct auto-assigned palette color per local project on the left workspace rail (hover to cycle colors anytime), drag-and-drop workspace reordering, and remembered active room per project.
+  * Isolated per-room message drafts, resizable & collapsible left/right sidebars and composer, completion-triggered unread badges on projects/rooms/tray icon, and desktop notifications.
+  * Single-instance CLI integration (`tauri-plugin-single-instance`): running `airoom .` in another terminal directory brings the existing desktop window forward and opens/switches to that workspace.
+* **Image Attachments & Cross-Project Full-Text Search**
+  * Send PNG / JPEG / WEBP / GIF images (up to 15 MB) via picker, drag-and-drop, or `Ctrl+V` clipboard paste with lightbox preview and multimodal forwarding to OpenAI Vision, Codex (`localImage`), Claude (`stream-json`), and Antigravity (`acp`).
+  * Powered by SQLite FTS5 + CJK substring matching across the active workspace or all registered projects; click any hit to jump straight to that workspace, room, and message.
+* **Project File Tree, Embedded Terminal & Host Serial Workbench**
+  * Default right-panel **Project Files** tree confined to the active workspace: preview files inline, right-click to insert relative paths into chat, drag-and-drop files in to upload, and create/rename/delete files and folders.
+  * Embedded **Workspace PTY Terminal** running in the active project root alongside the **Host Serial Workbench** (`tokio-serial` scanner, baud config, DTR/RTS toggle, real-time RX/TX/SYS terminal, text/hex sender, and global cross-workspace port lock).
+  * Risky operations (`write_file`, `run_command`, `serial_write`, `serial_set_control_lines`) pause and render inline **Approve / Reject** cards inside the chat stream.
+* **Remote Web Access (HTTP + SSE + Bearer Token) & Configurable UI Language**
+  * Enable Desktop **Settings → Remote Web Access** (`127.0.0.1` or `0.0.0.0` LAN with multi-NIC discovery), run `airoom serve`, or use the standalone **`airoom-server`** binary on desktop-less Linux servers (zero Tauri/GTK/WebKit dependencies), preserving the active workspace across browser refreshes.
+  * Decoupled `en` (default) and `zh-CN` locale packs in `ui/src/locales/` with one-click switching on the left rail or in Global Settings.
 
 ---
 
 ## UI Views & Screenshots
 
 ### 1. Multi-AI Group Collaboration, Approvals & Route Choice Cards
-Collaborate with multiple AI agents (API models and native CLI agents together), inspect collapsible tool call results, approve/reject hardware writes inline, and choose between proposed implementation strategies via interactive cards.
+Collaborate with multiple AI agents (API models and native CLI agents together), watch them discuss and hand off via `@mentions`, inspect collapsible tool call results, approve/reject writes inline, and choose between proposed strategies via interactive cards.
 
 ![Group Collaboration and Approval Cards](docs/screenshots/01-group-collaboration.png)
 
 ### 2. 1-on-1 Direct Messages & Real-Time Unread Badges
-Click any AI member to talk privately while other group chats and background projects continue running and accumulate unread count badges across the workspace rail, group list, DM list, and window title.
+Click any AI member to talk privately while other group chats and background projects continue running and accumulate completion-time unread badges across the workspace rail, group list, DM list, and tray icon.
 
 ![1v1 DM and Unread Badges](docs/screenshots/02-dm-and-unread.png)
 
@@ -93,22 +105,26 @@ Search past debugging logs, protocol notes, and AI conversations across the acti
 ```text
 airoom/
 ├── crates/
-│   └── airoom-core/            # Pure Rust core library (no GUI dependencies)
-│       ├── src/
-│       │   ├── config.rs       # Global ~/.airoom/ & per-project .airoom/ config + colors
-│       │   ├── db.rs           # SQLite + FTS5 persistence, traces & token usage
-│       │   ├── llm.rs          # OpenAI SSE client, token estimation, Mock, CLI resolver
-│       │   ├── media.rs        # Image attachment storage, Base64 codec & path guard
-│       │   ├── cli_protocols/  # Bidirectional codex app-server, agy acp, claude stream-json
-│       │   ├── orchestrator.rs # Group/DM turn scheduler, trace capture & approval bridge
-│       │   ├── runtime.rs      # Multi-workspace background runtime manager
-│       │   ├── web.rs          # Embedded HTTP + SSE remote web server (Bearer token auth)
-│       │   └── tools/          # Workspace-confined FS, shell runner, and SerialManager
-│       └── tests/              # Integration & mock-subprocess protocol tests
+│   ├── airoom-core/            # Pure Rust core library (no GUI dependencies)
+│   │   ├── src/
+│   │   │   ├── config.rs       # Global ~/.airoom/ & per-project .airoom/ config + colors
+│   │   │   ├── db.rs           # SQLite + FTS5 persistence, traces & token usage
+│   │   │   ├── llm.rs          # OpenAI SSE client, token estimation, Mock, CLI resolver
+│   │   │   ├── media.rs        # Image attachment storage, Base64 codec & path guard
+│   │   │   ├── cli_protocols/  # Bidirectional codex app-server, agy acp, claude stream-json
+│   │   │   ├── orchestrator.rs # Group/DM multi-AI turn scheduler, @mention routing & approvals
+│   │   │   ├── runtime.rs      # Multi-workspace background runtime manager
+│   │   │   ├── terminal.rs     # Embedded workspace PTY terminal sessions
+│   │   │   ├── web.rs          # Embedded HTTP + SSE remote web server (Bearer token auth)
+│   │   │   └── tools/          # Workspace-confined FS, shell runner, and SerialManager
+│   │   └── tests/              # Integration & mock-subprocess protocol tests
+│   └── airoom-server/          # Standalone headless HTTP + SSE binary (zero Tauri/GTK deps)
+├── scripts/
+│   └── embed_ui.rs             # Shared static UI asset embedder (`ui/dist` -> Rust)
 ├── ui/                         # React + TypeScript + Vite + Tailwind CSS v4 frontend
 │   ├── src/components/         # WorkspaceRail, Sidebar, ChatArea, RightPanel, Inspector, Modals
 │   └── src/locales/            # Decoupled i18n language packs (en default, zh-CN, extensible)
-├── src-tauri/                  # Tauri 2 desktop shell, embedded UI assets & `serve` CLI
+├── src-tauri/                  # Tauri 2 desktop shell, tray notifications, embedded UI & `serve`
 └── docs/screenshots/           # README walkthrough GIF & PNG screenshots
 ```
 
@@ -119,16 +135,18 @@ airoom/
 
 ## Prerequisites (Linux / Ubuntu / Debian)
 
-```bash
-sudo apt update
-sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-```
+* **Desktop app (`airoom`)** requires GTK / WebKit2GTK runtime libraries:
+  ```bash
+  sudo apt update
+  sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+  ```
+* **Headless server binary (`airoom-server`)** has **zero desktop/Tauri/GTK/WebKit dependencies** (only standard `libc` and `libudev-dev` at build time if building from source on Linux).
 
 ---
 
 ## Build, Test & Run
 
-1. **Run Rust core tests** (covers workspace isolation, CJK/FTS5 search, PTY serial I/O & port locks, and bidirectional CLI protocol round-trips):
+1. **Run Rust core tests** (covers multi-AI group orchestration, workspace isolation, CJK/FTS5 search, PTY serial I/O & port locks, and bidirectional CLI protocol round-trips):
    ```bash
    cargo test -p airoom-core
    ```
@@ -139,21 +157,25 @@ sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-
    npm --prefix ui run build
    ```
 
-3. **Build the standalone desktop binary** (embeds `ui/dist` directly via Tauri `custom-protocol`):
+3. **Build the desktop binary (`airoom`) and/or standalone headless server (`airoom-server`)**:
    ```bash
+   # Desktop + embedded `airoom serve`
    cargo build -p airoom --release
+
+   # Pure headless HTTP + SSE server (no Tauri / GTK / X11 / Wayland required)
+   cargo build -p airoom-server --release
    ```
 
-4. **Install into `PATH` and launch from any project directory**:
+4. **Install into `PATH` and launch**:
    ```bash
    mkdir -p ~/.local/bin
-   cp target/release/airoom ~/.local/bin/
+   cp target/release/airoom target/release/airoom-server ~/.local/bin/
 
-   # Launch in the current directory (or pass any project path)
+   # Launch desktop app in the current directory
    cd /path/to/your/project && airoom
 
-   # Or start headless remote web server (LAN / SSH tunnel / Tailscale)
-   airoom serve /path/to/your/project --listen 0.0.0.0:8765
+   # Or start pure headless web server on a desktop-less server (LAN / SSH tunnel / Tailscale)
+   airoom-server /path/to/your/project --listen 0.0.0.0:8765
    ```
 
 ---
