@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate categorized GitHub Release notes from git history + optional Gemini AI summary."""
+"""Generate categorized GitHub Release notes from git history + Gemini / GitHub Models AI summary."""
 
 from __future__ import annotations
 
@@ -103,17 +103,12 @@ def categorize_commits(commits: list[tuple[str, str]]) -> dict[str, list[str]]:
     return grouped
 
 
-def summarize_with_gemini(
+def build_ai_prompt(
     tag: str,
     prev_tag: str | None,
     commits: list[tuple[str, str]],
     diff_stat: str,
 ) -> str:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key or not commits:
-        return ""
-
-    model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
     commit_lines = "\n".join(
         f"- {sha}: {subject}" for sha, subject in commits[:MAX_PROMPT_COMMITS]
     )
@@ -121,7 +116,7 @@ def summarize_with_gemini(
         commit_lines += f"\n... (+{len(commits) - MAX_PROMPT_COMMITS} more commits)"
 
     range_desc = f"{prev_tag}..{tag}" if prev_tag else tag
-    prompt = (
+    return (
         f"You are writing concise, accurate release notes for **airoom {tag}** "
         f"(commit range: {range_desc}).\n"
         "Summarize ONLY what actually appears in the git commits below — do not invent features.\n"
@@ -133,27 +128,35 @@ def summarize_with_gemini(
         f"Commits:\n{commit_lines}\n"
     )
 
+
+def post_json(url: str, payload: dict, headers: dict[str, str]) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def summarize_with_gemini(prompt: str) -> str:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return ""
+
+    model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{urllib.parse.quote(model, safe='')}:generateContent"
         f"?key={urllib.parse.quote(api_key, safe='')}"
     )
-    payload = json.dumps(
-        {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200},
-        }
-    ).encode("utf-8")
-
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200},
+    }
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        data = post_json(url, payload, {})
         candidates = data.get("candidates") or []
         parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
         text = "".join(p.get("text", "") for p in parts).strip()
@@ -162,7 +165,46 @@ def summarize_with_gemini(
         return text
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError) as exc:
         print(
-            f"Warning: Gemini summary failed ({exc}); falling back to rule-based changelog.",
+            f"Warning: Gemini summary failed ({exc}); checking GitHub Models fallback.",
+            file=sys.stderr,
+        )
+        return ""
+
+
+def summarize_with_github_models(prompt: str) -> str:
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        return ""
+
+    model = os.environ.get("GITHUB_MODEL", "").strip() or "openai/gpt-4o-mini"
+    url = "https://models.github.ai/inference/chat/completions"
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.2,
+        "max_tokens": 1200,
+    }
+    try:
+        data = post_json(
+            url,
+            payload,
+            {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        choices = data.get("choices") or []
+        message = (choices[0].get("message") or {}) if choices else {}
+        text = (message.get("content") or "").strip()
+        if text:
+            print(
+                f"Generated AI release summary via GitHub Models ({model}).",
+                file=sys.stderr,
+            )
+        return text
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError) as exc:
+        print(
+            f"Warning: GitHub Models summary failed ({exc}); falling back to rule-based changelog.",
             file=sys.stderr,
         )
         return ""
@@ -173,11 +215,12 @@ def build_notes(tag: str, changelog_path: pathlib.Path) -> str:
     prev_tag, commit_range = resolve_commit_range(tag)
     commits = fetch_raw_commits(commit_range)
 
-    diff_stat = ""
+    ai_summary = ""
     if commits:
         _, diff_stat = run_git(["diff", "--shortstat", commit_range])
+        prompt = build_ai_prompt(tag, prev_tag, commits, diff_stat)
+        ai_summary = summarize_with_gemini(prompt) or summarize_with_github_models(prompt)
 
-    ai_summary = summarize_with_gemini(tag, prev_tag, commits, diff_stat)
     if ai_summary:
         sections.append(ai_summary)
     else:
