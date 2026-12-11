@@ -1117,23 +1117,35 @@ export const SettingsModal: React.FC<{
               {!updateCheck.latest_tag ? (
                 <div className="text-[11px] text-slate-300">{t.updateNoReleases}</div>
               ) : !updateCheck.has_update ? (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-emerald-300 flex items-center gap-1.5">
-                    <Check className="w-3.5 h-3.5" />
-                    {t.updateUpToDate(updateCheck.current_version)}
-                  </span>
-                  {updateCheck.release_url && (
-                    <a
-                      href={updateCheck.release_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] text-blue-300 hover:underline"
-                    >
-                      <span>{t.updateOpenReleaseBtn}</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-emerald-300 flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5" />
+                      {t.updateUpToDate(updateCheck.current_version)}
+                    </span>
+                    {updateCheck.release_url && (
+                      <a
+                        href={updateCheck.release_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-blue-300 hover:underline"
+                      >
+                        <span>{t.updateOpenReleaseBtn}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  {updateCheck.release_notes && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                        {t.updateReleaseNotesTitle} ({updateCheck.latest_tag})
+                      </div>
+                      <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap text-[11px] leading-relaxed text-slate-300 bg-slate-950/80 border border-slate-800 rounded p-2.5 font-sans">
+                        {updateCheck.release_notes}
+                      </pre>
+                    </div>
                   )}
-                </div>
+                </>
               ) : (
                 <>
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1150,9 +1162,14 @@ export const SettingsModal: React.FC<{
                     )}
                   </div>
                   {updateCheck.release_notes && (
-                    <pre className="max-h-24 overflow-y-auto whitespace-pre-wrap text-[11px] text-slate-300 bg-slate-950/80 border border-slate-800 rounded p-2 font-sans">
-                      {updateCheck.release_notes}
-                    </pre>
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                        {t.updateReleaseNotesTitle}
+                      </div>
+                      <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap text-[11px] leading-relaxed text-slate-200 bg-slate-950/80 border border-slate-800 rounded p-2.5 font-sans">
+                        {updateCheck.release_notes}
+                      </pre>
+                    </div>
                   )}
                   {!updateCheck.can_self_replace && (
                     <div className="text-[11px] text-amber-300">{t.updateReadOnlyHint}</div>

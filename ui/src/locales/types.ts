@@ -262,6 +262,7 @@ export interface TranslationMessages {
   updateRestartingNote: string;
   updateReadOnlyHint: string;
   updateVerifiedSha256: string;
+  updateReleaseNotesTitle: string;
 }
 
 export interface LocaleDefinition {
