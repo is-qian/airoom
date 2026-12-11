@@ -8,10 +8,11 @@ use crate::media::{
 use crate::models::{
     Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
     ProjectFilePreview, ProviderKind, Room, RoomAgentStats, RuntimeEvent, SearchHit,
-    SendImageInput, SerialPortInfo, SerialSessionStatus, UploadProjectFileInput,
+    SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus, UploadProjectFileInput,
     UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use crate::orchestrator::RoomOrchestrator;
+use crate::terminal::TerminalManager;
 use crate::tools::serial::SerialManager;
 use dashmap::DashMap;
 use std::io::Read;
@@ -28,6 +29,7 @@ pub struct WorkspaceRuntime {
 pub struct AppRuntime {
     config_store: ConfigStore,
     serial_manager: SerialManager,
+    terminal_manager: TerminalManager,
     workspaces: DashMap<String, Arc<WorkspaceRuntime>>,
     unread_counts: DashMap<String, usize>,
     event_tx: broadcast::Sender<RuntimeEvent>,
@@ -42,9 +44,11 @@ impl AppRuntime {
     pub fn with_config_store(config_store: ConfigStore) -> Result<Self> {
         let (event_tx, _) = broadcast::channel(512);
         let serial_manager = SerialManager::new(event_tx.clone());
+        let terminal_manager = TerminalManager::new(event_tx.clone());
         let runtime = Self {
             config_store,
             serial_manager,
+            terminal_manager,
             workspaces: DashMap::new(),
             unread_counts: DashMap::new(),
             event_tx,
@@ -243,6 +247,7 @@ impl AppRuntime {
         let text = match std::str::from_utf8(&buf) {
             Ok(s) => s.to_string(),
             Err(err) if truncated && err.error_len().is_none() => {
+                // Truncation cut through a multi-byte UTF-8 character at the boundary
                 String::from_utf8_lossy(&buf[..err.valid_up_to()]).to_string()
             }
             Err(_) => {
@@ -785,6 +790,40 @@ impl AppRuntime {
 
     pub fn serial_manager(&self) -> &SerialManager {
         &self.serial_manager
+    }
+
+    pub fn get_terminal_status(&self, workspace_id: &str) -> Result<TerminalStatus> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        Ok(self
+            .terminal_manager
+            .status_for_workspace(workspace_id, Path::new(&ws_rt.info.path)))
+    }
+
+    pub fn start_terminal(
+        &self,
+        workspace_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalStatus> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        self.terminal_manager
+            .start_session(workspace_id, Path::new(&ws_rt.info.path), cols, rows)
+    }
+
+    pub fn write_terminal(&self, workspace_id: &str, data: &str) -> Result<()> {
+        let _ = self.get_or_load_workspace(workspace_id)?;
+        self.terminal_manager.write_input(workspace_id, data)
+    }
+
+    pub fn resize_terminal(&self, workspace_id: &str, cols: u16, rows: u16) -> Result<()> {
+        self.terminal_manager.resize_session(workspace_id, cols, rows)
+    }
+
+    pub fn close_terminal(&self, workspace_id: &str) -> Result<TerminalStatus> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        Ok(self
+            .terminal_manager
+            .close_session(workspace_id, Path::new(&ws_rt.info.path)))
     }
 }
 

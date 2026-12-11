@@ -47,6 +47,7 @@ import type {
   SendImageInput,
   SerialPortInfo,
   SerialSessionStatus,
+  TerminalStatus,
   UpsertAgentInput,
   WorkspaceInfo,
   WorkspaceSnapshot,
@@ -84,6 +85,10 @@ export const App: React.FC = () => {
   const [globalConfig, setGlobalConfig] = useState<GlobalConfig | null>(null);
   const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
   const [serialStatus, setSerialStatus] = useState<SerialSessionStatus | null>(null);
+  const [terminalStatusByWs, setTerminalStatusByWs] = useState<
+    Record<string, TerminalStatus>
+  >({});
+  const [terminalOutputByWs, setTerminalOutputByWs] = useState<Record<string, string>>({});
 
   const [agentStatuses, setAgentStatuses] = useState<Record<string, string>>({});
   const [unreadByWsAndRoom, setUnreadByWsAndRoom] = useState<
@@ -355,6 +360,24 @@ export const App: React.FC = () => {
           if (ev.status.workspace_id === activeWsRef.current) {
             setSerialStatus(ev.status.connected ? ev.status : null);
           }
+          return;
+        }
+
+        if (ev.type === 'terminal_status_changed') {
+          const st = ev.status;
+          setTerminalStatusByWs((prev) => ({ ...prev, [st.workspace_id]: st }));
+          return;
+        }
+
+        if (ev.type === 'terminal_output') {
+          setTerminalOutputByWs((prev) => {
+            const combined = (prev[ev.workspace_id] ?? '') + ev.data;
+            return {
+              ...prev,
+              [ev.workspace_id]:
+                combined.length > 65536 ? combined.slice(-65536) : combined,
+            };
+          });
           return;
         }
 
@@ -1025,10 +1048,29 @@ export const App: React.FC = () => {
         }
         workspaceId={activeWorkspaceId}
         workspaceName={snapshot?.workspace.name ?? ''}
+        workspacePath={snapshot?.workspace.path ?? ''}
         defaultPort={snapshot?.workspace.default_serial_port ?? null}
         defaultBaudRate={snapshot?.workspace.default_baud_rate ?? 115200}
         serialPorts={serialPorts}
         serialStatus={serialStatus}
+        terminalStatus={
+          activeWorkspaceId ? (terminalStatusByWs[activeWorkspaceId] ?? null) : null
+        }
+        terminalOutput={
+          activeWorkspaceId ? (terminalOutputByWs[activeWorkspaceId] ?? '') : ''
+        }
+        onTerminalStatusUpdate={(st) => {
+          setTerminalStatusByWs((prev) => ({ ...prev, [st.workspace_id]: st }));
+          if (st.recent_output) {
+            setTerminalOutputByWs((prev) =>
+              prev[st.workspace_id] ? prev : { ...prev, [st.workspace_id]: st.recent_output },
+            );
+          }
+        }}
+        onClearTerminalOutput={() => {
+          if (!activeWorkspaceId) return;
+          setTerminalOutputByWs((prev) => ({ ...prev, [activeWorkspaceId]: '' }));
+        }}
         room={activeRoom}
         agents={snapshot?.agents ?? []}
         onRefreshPorts={() => void refreshPorts()}

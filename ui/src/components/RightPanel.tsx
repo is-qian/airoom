@@ -11,9 +11,17 @@ import {
   Send,
   ShieldCheck,
   Terminal,
+  TerminalSquare,
 } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
-import type { Agent, Room, SerialPortInfo, SerialSessionStatus } from '../types';
+import type {
+  Agent,
+  Room,
+  SerialPortInfo,
+  SerialSessionStatus,
+  TerminalStatus,
+} from '../types';
+import { ProjectTerminal } from './ProjectTerminal';
 import { ProjectTree } from './ProjectTree';
 
 interface RightPanelProps {
@@ -23,10 +31,15 @@ interface RightPanelProps {
   onToggleCollapse: () => void;
   workspaceId: string | null;
   workspaceName: string;
+  workspacePath: string;
   defaultPort: string | null;
   defaultBaudRate: number;
   serialPorts: SerialPortInfo[];
   serialStatus: SerialSessionStatus | null;
+  terminalStatus: TerminalStatus | null;
+  terminalOutput: string;
+  onTerminalStatusUpdate: (st: TerminalStatus) => void;
+  onClearTerminalOutput: () => void;
   room: Room | null;
   agents: Agent[];
   onRefreshPorts: () => void;
@@ -44,10 +57,15 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onToggleCollapse,
   workspaceId,
   workspaceName,
+  workspacePath,
   defaultPort,
   defaultBaudRate,
   serialPorts,
   serialStatus,
+  terminalStatus,
+  terminalOutput,
+  onTerminalStatusUpdate,
+  onClearTerminalOutput,
   room,
   agents,
   onRefreshPorts,
@@ -59,7 +77,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 }) => {
   const t = getT(lang);
   const [selectedPort, setSelectedPort] = useState(defaultPort ?? '');
-  const [panelMode, setPanelMode] = useState<'serial' | 'project'>('project');
+  const [panelMode, setPanelMode] = useState<'project' | 'terminal' | 'serial'>('project');
   const [baudRate, setBaudRate] = useState(defaultBaudRate || 115200);
   const [txInput, setTxInput] = useState('');
   const [hexMode, setHexMode] = useState(false);
@@ -148,6 +166,34 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         <button
           type="button"
           onClick={() => {
+            setPanelMode('terminal');
+            onToggleCollapse();
+          }}
+          title={t.terminalTitle}
+          className={`w-8 flex flex-col items-center gap-1.5 py-2 px-1 rounded-lg cursor-pointer transition-colors ${
+            panelMode === 'terminal'
+              ? 'bg-slate-800/80 text-sky-300 border border-sky-500/30'
+              : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
+          }`}
+        >
+          <TerminalSquare
+            className={`w-4 h-4 shrink-0 ${
+              terminalStatus?.running ? 'text-sky-400' : 'text-slate-400'
+            }`}
+          />
+          {terminalStatus?.running && (
+            <span className="w-2 h-2 rounded-full bg-sky-400" />
+          )}
+          <span
+            className="text-[11px] tracking-wider select-none"
+            style={{ writingMode: 'vertical-rl' }}
+          >
+            {t.terminalTab}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
             setPanelMode('serial');
             onToggleCollapse();
           }}
@@ -183,29 +229,41 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       className="shrink-0 min-w-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col overflow-hidden"
     >
       <div className="p-2 border-b border-slate-800/80 flex items-center gap-1.5">
-        <div className="flex-1 min-w-0 grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-900/80">
+        <div className="flex-1 min-w-0 grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-900/80">
           <button
             type="button"
             onClick={() => setPanelMode('project')}
-            className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] cursor-pointer ${
+            className={`flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-md text-[11px] cursor-pointer ${
               panelMode === 'project'
                 ? 'bg-slate-800 text-blue-300'
                 : 'text-slate-500 hover:text-slate-300'
             }`}
           >
-            <FolderTree className="w-3.5 h-3.5" />
+            <FolderTree className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{t.projectDirectory}</span>
           </button>
           <button
             type="button"
+            onClick={() => setPanelMode('terminal')}
+            className={`flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-md text-[11px] cursor-pointer ${
+              panelMode === 'terminal'
+                ? 'bg-slate-800 text-sky-300'
+                : 'text-slate-500 hover:text-slate-300'
+            }`}
+          >
+            <TerminalSquare className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{t.terminalTab}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setPanelMode('serial')}
-            className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] cursor-pointer ${
+            className={`flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-md text-[11px] cursor-pointer ${
               panelMode === 'serial'
                 ? 'bg-slate-800 text-emerald-300'
                 : 'text-slate-500 hover:text-slate-300'
             }`}
           >
-            <Cable className="w-3.5 h-3.5" />
+            <Cable className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{t.serialTool}</span>
           </button>
         </div>
@@ -384,6 +442,17 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         </div>
           </div>
         </>
+      ) : panelMode === 'terminal' && workspaceId ? (
+        <ProjectTerminal
+          lang={lang}
+          workspaceId={workspaceId}
+          workspacePath={workspacePath}
+          active={panelMode === 'terminal'}
+          status={terminalStatus}
+          output={terminalOutput}
+          onStatusUpdate={onTerminalStatusUpdate}
+          onClearOutput={onClearTerminalOutput}
+        />
       ) : workspaceId ? (
         <ProjectTree
           lang={lang}

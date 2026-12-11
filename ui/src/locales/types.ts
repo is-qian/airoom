@@ -142,6 +142,14 @@ export interface TranslationMessages {
   createBtn: string;
   renameBtn: string;
   deleteBtn: string;
+  terminalTab: string;
+  terminalTitle: string;
+  terminalRunning: string;
+  terminalStopped: string;
+  terminalStart: string;
+  terminalRestart: string;
+  terminalClear: string;
+  terminalInputPlaceholder: string;
   rescanPorts: string;
   collapseRightPanel: string;
   expandRightPanel: string;

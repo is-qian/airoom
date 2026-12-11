@@ -110,6 +110,15 @@ pub struct UploadProjectFileInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalStatus {
+    pub workspace_id: String,
+    pub running: bool,
+    pub shell: String,
+    pub cwd: String,
+    pub recent_output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalConfig {
     #[serde(default = "default_language")]
     pub language: String,
@@ -618,6 +627,13 @@ pub enum RuntimeEvent {
     },
     SerialStatusChanged {
         status: SerialSessionStatus,
+    },
+    TerminalOutput {
+        workspace_id: String,
+        data: String,
+    },
+    TerminalStatusChanged {
+        status: TerminalStatus,
     },
     WorkspaceUnread {
         workspace_id: String,

@@ -302,6 +302,14 @@ export interface RoomAgentStats {
   updated_at: string;
 }
 
+export interface TerminalStatus {
+  workspace_id: string;
+  running: boolean;
+  shell: string;
+  cwd: string;
+  recent_output: string;
+}
+
 export interface WorkspaceSnapshot {
   workspace: WorkspaceInfo;
   agents: Agent[];
@@ -324,5 +332,7 @@ export type RuntimeEvent =
   | { type: 'room_updated'; workspace_id: string; room: Room }
   | { type: 'serial_log'; workspace_id: string; port_name: string; entry: SerialLogEntry }
   | { type: 'serial_status_changed'; status: SerialSessionStatus }
+  | { type: 'terminal_output'; workspace_id: string; data: string }
+  | { type: 'terminal_status_changed'; status: TerminalStatus }
   | { type: 'workspace_unread'; workspace_id: string; unread_count: number }
   | { type: 'error'; workspace_id: string | null; room_id: string | null; message: string };

@@ -645,6 +645,54 @@ async fn dispatch_api(
                 .await?;
             Ok((200, serde_json::to_value(n)?))
         }
+        ("GET", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "terminal" && e == "status" =>
+        {
+            let st = runtime.get_terminal_status(ws_id)?;
+            Ok((200, serde_json::to_value(st)?))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "terminal" && e == "start" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                cols: Option<u16>,
+                rows: Option<u16>,
+            }
+            let req: Body = parse_json_body(body)?;
+            let st =
+                runtime.start_terminal(ws_id, req.cols.unwrap_or(80), req.rows.unwrap_or(24))?;
+            Ok((200, serde_json::to_value(st)?))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "terminal" && e == "write" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                data: String,
+            }
+            let req: Body = parse_json_body(body)?;
+            runtime.write_terminal(ws_id, &req.data)?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "terminal" && e == "resize" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                cols: u16,
+                rows: u16,
+            }
+            let req: Body = parse_json_body(body)?;
+            runtime.resize_terminal(ws_id, req.cols, req.rows)?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "terminal" && e == "close" =>
+        {
+            let st = runtime.close_terminal(ws_id)?;
+            Ok((200, serde_json::to_value(st)?))
+        }
         ("POST", [a, b, ws_id, d, e])
             if a == "api" && b == "workspaces" && d == "serial" && e == "control_lines" =>
         {

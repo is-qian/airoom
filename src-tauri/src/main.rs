@@ -3,7 +3,7 @@
 use airoom_core::models::{
     Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
     ProjectFilePreview, RemoteServerStatus, Room, SearchHit, SendImageInput, SerialPortInfo,
-    SerialSessionStatus, UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo,
+    SerialSessionStatus, TerminalStatus, UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo,
     WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
@@ -452,6 +452,66 @@ fn list_serial_ports(state: State<'_, DesktopState>) -> Result<Vec<SerialPortInf
 }
 
 #[tauri::command]
+fn get_terminal_status(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+) -> Result<TerminalStatus, String> {
+    state
+        .runtime
+        .get_terminal_status(&workspace_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn start_terminal(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<TerminalStatus, String> {
+    state
+        .runtime
+        .start_terminal(&workspace_id, cols, rows)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn write_terminal(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    data: String,
+) -> Result<(), String> {
+    state
+        .runtime
+        .write_terminal(&workspace_id, &data)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn resize_terminal(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    state
+        .runtime
+        .resize_terminal(&workspace_id, cols, rows)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn close_terminal(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+) -> Result<TerminalStatus, String> {
+    state
+        .runtime
+        .close_terminal(&workspace_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn open_serial_port(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -821,6 +881,11 @@ fn main() {
             close_serial_port,
             write_serial_port,
             set_serial_control_lines,
+            get_terminal_status,
+            start_terminal,
+            write_terminal,
+            resize_terminal,
+            close_terminal,
             get_remote_status,
             configure_remote_access,
             set_unread_badge,

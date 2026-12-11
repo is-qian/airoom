@@ -1065,6 +1065,7 @@ fn project_file_preview_reads_text_binary_image_and_rejects_traversal() {
     let err = rt.read_project_file(&snap.workspace.id, "../outside.txt");
     assert!(err.is_err());
 
+    // Import local file & uploaded file into workspace directory
     let external = tempfile::tempdir().unwrap();
     let ext_file = external.path().join("dropped.txt");
     std::fs::write(&ext_file, "hello drop").unwrap();
@@ -1097,6 +1098,7 @@ fn project_file_preview_reads_text_binary_image_and_rejects_traversal() {
         "hello upload"
     );
 
+    // Create, rename, and delete files & directories inside workspace
     let created_dir = rt
         .create_project_entry(&snap.workspace.id, "src", "drivers", true)
         .unwrap();
@@ -1116,6 +1118,7 @@ fn project_file_preview_reads_text_binary_image_and_rejects_traversal() {
     assert!(!ws1.path().join("src/drivers/uart.rs").exists());
     assert!(ws1.path().join("src/drivers/spi.rs").is_file());
 
+    // Reject invalid names & root deletion
     assert!(rt
         .create_project_entry(&snap.workspace.id, "", "../escape.txt", false)
         .is_err());
@@ -1124,4 +1127,39 @@ fn project_file_preview_reads_text_binary_image_and_rejects_traversal() {
     rt.delete_project_entry(&snap.workspace.id, "src/drivers")
         .unwrap();
     assert!(!ws1.path().join("src/drivers").exists());
+}
+
+#[tokio::test]
+async fn workspace_terminal_runs_in_project_dir_and_streams_output() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    let mut rx = rt.subscribe();
+
+    let st = rt.start_terminal(&snap.workspace.id, 80, 24).unwrap();
+    assert!(st.running);
+    assert_eq!(st.cwd, ws1.path().to_string_lossy());
+
+    rt.write_terminal(&snap.workspace.id, "pwd && echo AIROOM_PTY_OK\n")
+        .unwrap();
+
+    let mut collected = String::new();
+    let expected = ws1.path().file_name().unwrap().to_string_lossy().to_string();
+    let found = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(RuntimeEvent::TerminalOutput { workspace_id, data }) = rx.recv().await {
+                if workspace_id == snap.workspace.id {
+                    collected.push_str(&data);
+                    if collected.contains(&expected) && collected.contains("AIROOM_PTY_OK") {
+                        return true;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(found, "expected terminal output, got: {collected}");
+
+    let closed = rt.close_terminal(&snap.workspace.id).unwrap();
+    assert!(!closed.running);
 }

@@ -18,6 +18,7 @@ import type {
   SendImageInput,
   SerialPortInfo,
   SerialSessionStatus,
+  TerminalStatus,
   UploadProjectFileInput,
   UpsertAgentInput,
   WorkspaceInfo,
@@ -422,6 +423,57 @@ export const api = {
           {
             method: 'POST',
             body: JSON.stringify({ dtr, rts }),
+          },
+        ),
+
+  getTerminalStatus: (workspaceId: string) =>
+    isTauriEnv()
+      ? invoke<TerminalStatus>('get_terminal_status', { workspaceId })
+      : apiFetch<TerminalStatus>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/status`,
+        ),
+
+  startTerminal: (workspaceId: string, cols = 80, rows = 24) =>
+    isTauriEnv()
+      ? invoke<TerminalStatus>('start_terminal', { workspaceId, cols, rows })
+      : apiFetch<TerminalStatus>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/start`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ cols, rows }),
+          },
+        ),
+
+  writeTerminal: (workspaceId: string, data: string) =>
+    isTauriEnv()
+      ? invoke<void>('write_terminal', { workspaceId, data })
+      : apiFetch<void>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/write`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ data }),
+          },
+        ),
+
+  resizeTerminal: (workspaceId: string, cols: number, rows: number) =>
+    isTauriEnv()
+      ? invoke<void>('resize_terminal', { workspaceId, cols, rows })
+      : apiFetch<void>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/resize`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ cols, rows }),
+          },
+        ),
+
+  closeTerminal: (workspaceId: string) =>
+    isTauriEnv()
+      ? invoke<TerminalStatus>('close_terminal', { workspaceId })
+      : apiFetch<TerminalStatus>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/close`,
+          {
+            method: 'POST',
+            body: '{}',
           },
         ),
 
