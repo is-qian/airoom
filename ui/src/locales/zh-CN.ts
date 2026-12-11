@@ -73,6 +73,12 @@ export const zhCnMessages: TranslationMessages = {
   closePreview: '关闭预览',
   dropImagesHint: '松开鼠标添加图片',
   imageTooLarge: (name: string) => `图片 "${name}" 超过 15 MB 限制`,
+  copySelection: '复制选中内容',
+  copyFullMessage: '复制整条消息',
+  quoteSelection: '引用选中内容',
+  quoteMessage: '引用此消息',
+  mentionSender: (name: string) => `@${name} 回复`,
+  copiedNotice: '已复制到剪贴板',
 
   // Usage & Inspector
   clickToInspectDm: (name: string) => `查看 ${name} 的执行过程与上下文`,

@@ -73,6 +73,12 @@ export const enMessages: TranslationMessages = {
   closePreview: 'Close preview',
   dropImagesHint: 'Drop image(s) to attach',
   imageTooLarge: (name: string) => `Image "${name}" exceeds the 15 MB limit`,
+  copySelection: 'Copy selected text',
+  copyFullMessage: 'Copy full message',
+  quoteSelection: 'Quote selection',
+  quoteMessage: 'Quote message',
+  mentionSender: (name: string) => `Reply to @${name}`,
+  copiedNotice: 'Copied to clipboard',
 
   // Usage & Inspector
   clickToInspectDm: (name: string) => `Inspect ${name}'s execution trace & context`,

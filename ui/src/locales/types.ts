@@ -71,6 +71,12 @@ export interface TranslationMessages {
   closePreview: string;
   dropImagesHint: string;
   imageTooLarge: (name: string) => string;
+  copySelection: string;
+  copyFullMessage: string;
+  quoteSelection: string;
+  quoteMessage: string;
+  mentionSender: (name: string) => string;
+  copiedNotice: string;
 
   // Usage & Inspector
   clickToInspectDm: (name: string) => string;

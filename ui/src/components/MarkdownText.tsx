@@ -26,14 +26,51 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({ content, uiLang = 'e
         if (!part.trim()) return null;
 
         return (
-          <div key={idx} className="whitespace-pre-wrap">
-            {renderInlineSegments(part)}
+          <div key={idx} className="space-y-1.5">
+            {renderTextWithBlockquotes(part)}
           </div>
         );
       })}
     </div>
   );
 };
+
+function renderTextWithBlockquotes(text: string): React.ReactNode[] {
+  const lines = text.split('\n');
+  const blocks: Array<{ kind: 'quote' | 'text'; lines: string[] }> = [];
+
+  for (const line of lines) {
+    const isQuote = /^\s*>\s?/.test(line);
+    const kind = isQuote ? 'quote' : 'text';
+    const cleaned = isQuote ? line.replace(/^\s*>\s?/, '') : line;
+    const prev = blocks[blocks.length - 1];
+    if (prev && prev.kind === kind) {
+      prev.lines.push(cleaned);
+    } else {
+      blocks.push({ kind, lines: [cleaned] });
+    }
+  }
+
+  return blocks.map((block, idx) => {
+    const joined = block.lines.join('\n');
+    if (block.kind === 'quote') {
+      return (
+        <blockquote
+          key={idx}
+          className="border-l-2 border-sky-400/70 bg-slate-900/55 rounded-r-lg pl-2.5 pr-2 py-1 text-xs text-slate-300 whitespace-pre-wrap"
+        >
+          {renderInlineSegments(joined)}
+        </blockquote>
+      );
+    }
+    if (!joined.trim() && blocks.length > 1) return null;
+    return (
+      <div key={idx} className="whitespace-pre-wrap">
+        {renderInlineSegments(joined)}
+      </div>
+    );
+  });
+}
 
 const CodeBlock: React.FC<{ lang: string; code: string; uiLang: Lang }> = ({
   lang,

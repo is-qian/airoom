@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  AtSign,
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Hash,
   ImagePlus,
   Pause,
   Play,
+  Quote,
   Send,
   ShieldAlert,
   Trash2,
@@ -43,7 +46,58 @@ interface PendingImage {
   dataUrl: string;
 }
 
+interface MessageContextMenuState {
+  x: number;
+  y: number;
+  message: Message;
+  selectedText: string;
+  agent?: Agent;
+}
+
 const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_FULL_QUOTE_CHARS = 800;
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below handles insecure HTTP origins (e.g. LAN web mode)
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.left = '-9999px';
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } finally {
+    document.body.removeChild(textarea);
+  }
+  return ok;
+}
+
+function formatQuotedSnippet(
+  senderName: string,
+  rawText: string,
+  mentionAgentName?: string,
+): string {
+  const trimmed = rawText.trim();
+  const body =
+    trimmed.length > MAX_FULL_QUOTE_CHARS
+      ? `${trimmed.slice(0, MAX_FULL_QUOTE_CHARS)}...`
+      : trimmed;
+  const label = mentionAgentName ? `@${mentionAgentName}` : senderName;
+  const lines = body.split(/\r?\n/);
+  const quoted = lines.map((line, idx) => (idx === 0 ? `> ${label}: ${line}` : `> ${line}`));
+  return `${quoted.join('\n')}\n\n`;
+}
 
 interface ChatAreaProps {
   lang: Lang;
@@ -95,6 +149,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [sending, setSending] = useState(false);
   const [mentionFilter, setMentionFilter] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [messageContextMenu, setMessageContextMenu] =
+    useState<MessageContextMenuState | null>(null);
+  const [copyToastVisible, setCopyToastVisible] = useState(false);
   const [composerHeight, setComposerHeight] = useState(() =>
     loadStoredNumber('airoom_composer_height', 132, 84, 440),
   );
@@ -103,6 +160,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mentionButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const lastInsertSeqRef = useRef(0);
+  const copyToastTimerRef = useRef<number | null>(null);
 
   const currentRoomId = room?.id ?? '';
   const draft = currentRoomId ? (draftsByRoom[currentRoomId] ?? '') : '';
@@ -270,7 +328,109 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setMentionIndex(0);
     setImageError(null);
     setIsDraggingFile(false);
+    setMessageContextMenu(null);
   }, [room?.id]);
+
+  useEffect(() => {
+    if (!messageContextMenu) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMessageContextMenu(null);
+      }
+    };
+    const dismiss = () => setMessageContextMenu(null);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('click', dismiss);
+    window.addEventListener('scroll', dismiss, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('click', dismiss);
+      window.removeEventListener('scroll', dismiss, true);
+    };
+  }, [messageContextMenu]);
+
+  useEffect(() => {
+    return () => {
+      if (copyToastTimerRef.current !== null) {
+        window.clearTimeout(copyToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerCopyFeedback = (text: string) => {
+    void copyTextToClipboard(text).then((ok) => {
+      if (!ok) return;
+      setCopyToastVisible(true);
+      if (copyToastTimerRef.current !== null) {
+        window.clearTimeout(copyToastTimerRef.current);
+      }
+      copyToastTimerRef.current = window.setTimeout(() => {
+        setCopyToastVisible(false);
+      }, 1400);
+    });
+  };
+
+  const insertSnippetIntoComposer = (snippet: string, placeAtTop = false) => {
+    if (!currentRoomId) return;
+    const rawDraft = draftRef.current;
+    let nextDraft: string;
+    let nextCursor: number;
+
+    if (placeAtTop) {
+      const normalized = rawDraft.trimStart();
+      nextDraft = normalized ? `${snippet}${normalized}` : snippet;
+      nextCursor = nextDraft.length;
+    } else {
+      const input = inputRef.current;
+      const start = input?.selectionStart ?? rawDraft.length;
+      const end = input?.selectionEnd ?? rawDraft.length;
+      const before = rawDraft.slice(0, start);
+      const after = rawDraft.slice(end);
+      nextDraft = `${before}${snippet}${after}`;
+      nextCursor = before.length + snippet.length;
+    }
+
+    setRoomDraft(currentRoomId, nextDraft);
+    requestAnimationFrame(() => {
+      if (!inputRef.current) return;
+      inputRef.current.focus();
+      inputRef.current.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
+  const handleBubbleContextMenu = (
+    e: React.MouseEvent<HTMLDivElement>,
+    msg: Message,
+    agent?: Agent,
+  ) => {
+    const selection = window.getSelection();
+    const rawSelected =
+      selection &&
+      !selection.isCollapsed &&
+      selection.anchorNode &&
+      e.currentTarget.contains(selection.anchorNode)
+        ? selection.toString().trim()
+        : '';
+
+    const hasContent = Boolean(msg.content?.trim()) || rawSelected.length > 0;
+    const canMention = Boolean(room?.kind === 'group' && msg.sender_kind === 'agent' && agent);
+    if (!hasContent && !canMention) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const menuWidth = 216;
+    const menuHeight = 200;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
+    setMessageContextMenu({
+      x,
+      y,
+      message: msg,
+      selectedText: rawSelected,
+      agent,
+    });
+  };
 
   useEffect(() => {
     if (!insertTextRequest || insertTextRequest.seq === lastInsertSeqRef.current) {
@@ -588,6 +748,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   </div>
 
                   <div
+                    onContextMenu={(e) => handleBubbleContextMenu(e, msg, agent)}
                     className={`rounded-2xl px-3.5 py-2.5 shadow-sm ${
                       isUser
                         ? 'bg-blue-600/90 text-white rounded-tr-sm'
@@ -849,6 +1010,122 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </button>
         </div>
       </div>
+
+      {messageContextMenu && (
+        <div
+          style={{ left: messageContextMenu.x, top: messageContextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed z-50 w-52 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1 text-xs text-slate-200"
+        >
+          {messageContextMenu.selectedText && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const selected = messageContextMenu.selectedText;
+                  setMessageContextMenu(null);
+                  triggerCopyFeedback(selected);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-blue-600/30 text-left cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="truncate">{t.copySelection}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { message, selectedText, agent } = messageContextMenu;
+                  setMessageContextMenu(null);
+                  const mentionName =
+                    room?.kind === 'group' && message.sender_kind === 'agent'
+                      ? (agent?.name ?? message.sender_name)
+                      : undefined;
+                  insertSnippetIntoComposer(
+                    formatQuotedSnippet(message.sender_name, selectedText, mentionName),
+                    true,
+                  );
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-blue-600/30 text-left cursor-pointer"
+              >
+                <Quote className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">{t.quoteSelection}</span>
+              </button>
+              <div className="my-1 border-t border-slate-800" />
+            </>
+          )}
+
+          {messageContextMenu.message.content.trim() && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const content = messageContextMenu.message.content;
+                  setMessageContextMenu(null);
+                  triggerCopyFeedback(content);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-800 text-left cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                <span className="truncate">{t.copyFullMessage}</span>
+              </button>
+              {!messageContextMenu.selectedText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { message, agent } = messageContextMenu;
+                    setMessageContextMenu(null);
+                    const mentionName =
+                      room?.kind === 'group' && message.sender_kind === 'agent'
+                        ? (agent?.name ?? message.sender_name)
+                        : undefined;
+                    insertSnippetIntoComposer(
+                      formatQuotedSnippet(message.sender_name, message.content, mentionName),
+                      true,
+                    );
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-blue-600/30 text-left cursor-pointer"
+                >
+                  <Quote className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="truncate">{t.quoteMessage}</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {room?.kind === 'group' &&
+            messageContextMenu.message.sender_kind === 'agent' &&
+            messageContextMenu.agent && (
+              <>
+                {messageContextMenu.message.content.trim() && (
+                  <div className="my-1 border-t border-slate-800" />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetName = messageContextMenu.agent?.name;
+                    setMessageContextMenu(null);
+                    if (!targetName) return;
+                    insertSnippetIntoComposer(`@${targetName} `, false);
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-blue-600/30 text-left cursor-pointer"
+                >
+                  <AtSign className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  <span className="truncate">
+                    {t.mentionSender(messageContextMenu.agent.name)}
+                  </span>
+                </button>
+              </>
+            )}
+        </div>
+      )}
+
+      {copyToastVisible && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-3 py-1.5 rounded-lg bg-slate-800 border border-emerald-500/50 text-xs text-emerald-300 shadow-xl flex items-center gap-1.5 pointer-events-none">
+          <Check className="w-3.5 h-3.5" />
+          <span>{t.copiedNotice}</span>
+        </div>
+      )}
 
       {lightboxImage && (
         <div
