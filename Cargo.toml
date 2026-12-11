@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/airoom-core",
+    "crates/airoom-server",
     "src-tauri",
 ]
 default-members = ["crates/airoom-core"]

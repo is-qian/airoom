@@ -7,7 +7,9 @@ use airoom_core::models::{
     WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
-use airoom_core::web::{generate_remote_token, start_web_server, AssetLookup, WebServerHandle};
+use airoom_core::web::{
+    generate_remote_token, run_headless_serve, start_web_server, AssetLookup, WebServerHandle,
+};
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -673,62 +675,6 @@ fn send_system_notification(title: String, body: String) {
     desktop_notify::spawn_system_notification(title, body);
 }
 
-fn run_headless_serve(path: Option<PathBuf>, listen: String, token: Option<String>) {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let initial_dir = match path {
-        Some(p) if p.is_absolute() => p,
-        Some(p) => cwd.join(p),
-        None => cwd,
-    };
-
-    let runtime = Arc::new(AppRuntime::new().expect("Failed to initialize airoom runtime"));
-    let startup_workspace_id = runtime
-        .open_workspace(&initial_dir)
-        .ok()
-        .map(|snap| snap.workspace.id);
-
-    let mut cfg = runtime
-        .get_global_config()
-        .expect("Failed to load global config");
-    let resolved_token = token
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            if cfg.remote_access.token.trim().is_empty() {
-                None
-            } else {
-                Some(cfg.remote_access.token.clone())
-            }
-        })
-        .unwrap_or_else(generate_remote_token);
-    if cfg.remote_access.token != resolved_token {
-        cfg.remote_access.token = resolved_token.clone();
-        let _ = runtime.save_global_config(cfg);
-    }
-
-    let rt = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
-    rt.block_on(async move {
-        let handle = start_web_server(
-            runtime,
-            &listen,
-            resolved_token,
-            startup_workspace_id,
-            embedded_asset_lookup(),
-        )
-        .await
-        .expect("Failed to start airoom web server");
-
-        println!("airoom remote web server listening on {}", handle.status.bind_addr);
-        for url in &handle.status.urls {
-            println!("  URL:   {url}");
-        }
-        println!("  Token: {}", handle.status.token);
-        println!("Press Ctrl+C to stop.");
-
-        let _ = tokio::signal::ctrl_c().await;
-        handle.stop();
-    });
-}
-
 fn main() {
     let args = CliArgs::parse();
     if let Some(CliSubcommand::Serve {
@@ -737,7 +683,10 @@ fn main() {
         token,
     }) = args.command
     {
-        run_headless_serve(path, listen, token);
+        if let Err(err) = run_headless_serve(path, &listen, token, embedded_asset_lookup()) {
+            eprintln!("Failed to start airoom web server: {err}");
+            std::process::exit(1);
+        }
         return;
     }
 

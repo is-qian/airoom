@@ -59,6 +59,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "airoom-server"
+version = "0.1.0"
+dependencies = [
+ "airoom-core",
+ "clap",
+]
+
+[[package]]
 name = "alloc-no-stdlib"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

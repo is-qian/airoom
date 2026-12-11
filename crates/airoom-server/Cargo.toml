@@ -1,0 +1,8 @@
+[package]
+name = "airoom-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+airoom-core = { path = "../airoom-core" }
+clap = { version = "4.5", features = ["derive"] }

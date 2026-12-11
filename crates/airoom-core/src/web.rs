@@ -101,6 +101,88 @@ pub async fn start_web_server(
     })
 }
 
+pub fn run_headless_serve(
+    path: Option<PathBuf>,
+    listen: &str,
+    token: Option<String>,
+    assets: AssetLookup,
+) -> Result<()> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let initial_dir = match path {
+        Some(p) if p.is_absolute() => p,
+        Some(p) => cwd.join(p),
+        None => cwd,
+    };
+
+    let runtime = Arc::new(AppRuntime::new()?);
+    let startup_workspace_id = runtime
+        .open_workspace(&initial_dir)
+        .ok()
+        .map(|snap| snap.workspace.id);
+
+    let mut cfg = runtime.get_global_config()?;
+    let resolved_token = token
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            if cfg.remote_access.token.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.remote_access.token.clone())
+            }
+        })
+        .unwrap_or_else(generate_remote_token);
+    if cfg.remote_access.token != resolved_token {
+        cfg.remote_access.token = resolved_token.clone();
+        let _ = runtime.save_global_config(cfg);
+    }
+
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async move {
+        let handle = start_web_server(
+            runtime,
+            listen,
+            resolved_token,
+            startup_workspace_id,
+            assets,
+        )
+        .await?;
+
+        println!("airoom remote web server listening on {}", handle.status.bind_addr);
+        for url in &handle.status.urls {
+            println!("  URL:   {url}");
+        }
+        println!("  Token: {}", handle.status.token);
+        println!("Press Ctrl+C to stop.");
+
+        wait_for_shutdown_signal().await;
+        handle.stop_and_wait().await;
+        Ok(())
+    })
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        match sigterm {
+            Some(ref mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            None => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 fn build_access_urls(addr: SocketAddr) -> Vec<String> {
     let port = addr.port();
     let mut urls = Vec::new();
