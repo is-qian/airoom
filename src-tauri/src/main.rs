@@ -86,24 +86,35 @@ fn ensure_linux_desktop_icon() {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return;
     };
-    let icon_dir = home.join(".local/share/icons/hicolor/256x256/apps");
-    let apps_dir = home.join(".local/share/applications");
-    let _ = std::fs::create_dir_all(&icon_dir);
-    let _ = std::fs::create_dir_all(&apps_dir);
+    let hicolor = home.join(".local/share/icons/hicolor");
+    let icon_sizes: [(&str, &str, &[u8]); 4] = [
+        ("32x32/apps", "dev.airoom.desktop.png", include_bytes!("../icons/32x32.png")),
+        ("128x128/apps", "dev.airoom.desktop.png", include_bytes!("../icons/128x128.png")),
+        ("256x256/apps", "dev.airoom.desktop.png", include_bytes!("../icons/128x128@2x.png")),
+        ("scalable/apps", "dev.airoom.desktop.svg", include_bytes!("../icons/icon.svg")),
+    ];
+    for (sub_dir, fname, bytes) in icon_sizes {
+        let dir = hicolor.join(sub_dir);
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::write(dir.join(fname), bytes);
+        }
+    }
 
-    let icon_path = icon_dir.join("dev.airoom.desktop.png");
-    let _ = std::fs::write(&icon_path, include_bytes!("../icons/128x128@2x.png"));
+    let icon_path = hicolor.join("256x256/apps/dev.airoom.desktop.png");
+    let apps_dir = home.join(".local/share/applications");
+    let _ = std::fs::create_dir_all(&apps_dir);
 
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| "airoom".to_string());
+    let quoted_exe = exe.replace('"', "\\\"");
 
     let desktop_entry = format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=airoom\n\
-         Comment=本地多 AI 协作与串口监督聊天室\n\
-         Exec={exe} %f\n\
+         Comment=Local Multi-AI Collaboration & Serial Workbench\n\
+         Exec=\"{quoted_exe}\" %f\n\
          Icon={}\n\
          Terminal=false\n\
          Categories=Development;\n\
@@ -111,6 +122,15 @@ fn ensure_linux_desktop_icon() {
         icon_path.display()
     );
     let _ = std::fs::write(apps_dir.join("dev.airoom.desktop.desktop"), desktop_entry);
+
+    let _ = std::process::Command::new("gtk-update-icon-cache")
+        .args(["-q", "-f", "-t"])
+        .arg(&hicolor)
+        .status();
+    let _ = std::process::Command::new("update-desktop-database")
+        .arg("-q")
+        .arg(&apps_dir)
+        .status();
 }
 
 #[tauri::command]

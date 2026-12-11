@@ -64,7 +64,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Install Linux desktop & udev dependencies
+      - name: Install Linux desktop, bundle & udev dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -73,7 +73,15 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
-            libudev-dev
+            libudev-dev \
+            libfuse2 \
+            file \
+            xdg-utils
+
+      - name: Install tauri-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
 
       - name: Build UI bundle
         run: |
@@ -83,19 +91,28 @@ jobs:
       - name: Run Rust core tests
         run: cargo test -p airoom-core
 
-      - name: Build headless server & desktop binaries
+      - name: Build headless server & desktop packages (.deb / .AppImage)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
         run: |
           cargo build -p airoom-server --release
-          cargo build -p airoom --release
+          (cd src-tauri && cargo tauri build --bundles deb,appimage --config '{"build":{"beforeBuildCommand":""}}')
 
       - name: Package release archives & SHA256SUMS
         shell: bash
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          mkdir -p dist-release
-          tar -czf "dist-release/airoom-${TAG}-linux-x86_64.tar.gz" -C target/release airoom
+          mkdir -p dist-release stage-desktop
+          cp target/release/airoom stage-desktop/airoom
+          cp src-tauri/icons/128x128@2x.png stage-desktop/airoom.png
+          cp src-tauri/icons/icon.svg stage-desktop/airoom.svg
+          cp scripts/install-desktop.sh stage-desktop/install.sh
+          chmod +x stage-desktop/airoom stage-desktop/install.sh
+          tar -czf "dist-release/airoom-${TAG}-linux-x86_64.tar.gz" -C stage-desktop airoom airoom.png airoom.svg install.sh
           tar -czf "dist-release/airoom-server-${TAG}-linux-x86_64.tar.gz" -C target/release airoom-server
-          (cd dist-release && sha256sum "airoom-${TAG}-linux-x86_64.tar.gz" "airoom-server-${TAG}-linux-x86_64.tar.gz" > SHA256SUMS.txt)
+          find target/release/bundle -maxdepth 2 -type f \( -name "*.deb" -o -name "*.AppImage" \) -exec cp -v {} dist-release/ \;
+          (cd dist-release && sha256sum * > SHA256SUMS.txt)
           ls -lh dist-release
           cat dist-release/SHA256SUMS.txt
 
