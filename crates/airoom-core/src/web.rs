@@ -287,6 +287,24 @@ fn detect_all_lan_ips() -> Vec<IpAddr> {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(out) = std::process::Command::new("ifconfig").output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("inet ") {
+                    if let Some(ip_str) = rest.split_whitespace().next() {
+                        if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                            if !ip.is_loopback() && !ips.contains(&ip) {
+                                ips.push(ip);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if let Some(primary) = detect_primary_lan_ip() {
         if !ips.contains(&primary) {
             ips.push(primary);

@@ -1026,14 +1026,27 @@ pub(crate) fn split_cli_tokens(input: &str) -> Vec<String> {
 }
 
 pub(crate) fn build_augmented_path() -> String {
-    let cur_path = std::env::var("PATH").unwrap_or_default();
+    let cur_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs_list: Vec<PathBuf> = Vec::new();
     if let Some(home) = dirs::home_dir() {
-        let local_bin = home.join(".local/bin");
-        let npm_bin = home.join(".npm-global/bin");
-        format!("{}:{}:{}", local_bin.display(), npm_bin.display(), cur_path)
-    } else {
-        cur_path
+        dirs_list.push(home.join(".local/bin"));
+        dirs_list.push(home.join(".npm-global/bin"));
+        dirs_list.push(home.join(".bun/bin"));
     }
+    #[cfg(target_os = "macos")]
+    {
+        dirs_list.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs_list.push(PathBuf::from("/opt/homebrew/sbin"));
+        dirs_list.push(PathBuf::from("/usr/local/bin"));
+    }
+    for existing in std::env::split_paths(&cur_path) {
+        if !dirs_list.contains(&existing) {
+            dirs_list.push(existing);
+        }
+    }
+    std::env::join_paths(&dirs_list)
+        .map(|joined| joined.to_string_lossy().to_string())
+        .unwrap_or_else(|_| cur_path.to_string_lossy().to_string())
 }
 
 /// Resolves `codex` (or an npm `codex.js` shim) directly to the native platform binary

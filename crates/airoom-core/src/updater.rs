@@ -149,35 +149,53 @@ pub fn sha256_hex(data: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn is_path_self_replaceable(exe_path: &Path) -> bool {
-    let Some(parent) = exe_path.parent() else {
-        return false;
-    };
-    if !parent.is_dir() {
+pub fn detect_macos_app_bundle(exe_path: &Path) -> Option<PathBuf> {
+    let macos_dir = exe_path.parent()?;
+    if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name().and_then(|s| s.to_str()) != Some("Contents") {
+        return None;
+    }
+    let bundle_dir = contents_dir.parent()?;
+    let ext = bundle_dir.extension().and_then(|s| s.to_str())?;
+    if ext.eq_ignore_ascii_case("app") {
+        Some(bundle_dir.to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn check_unix_dir_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
         return false;
     }
     #[cfg(unix)]
     {
         use std::ffi::CString;
-        let Ok(c_parent) = CString::new(parent.to_string_lossy().as_bytes()) else {
+        let Ok(c_dir) = CString::new(dir.to_string_lossy().as_bytes()) else {
             return false;
         };
-        let parent_writable = unsafe { libc::access(c_parent.as_ptr(), libc::W_OK | libc::X_OK) } == 0;
-        if !parent_writable {
-            return false;
-        }
-        if exe_path.exists() {
-            let Ok(c_exe) = CString::new(exe_path.to_string_lossy().as_bytes()) else {
-                return false;
-            };
-            let _ = c_exe;
-        }
-        true
+        unsafe { libc::access(c_dir.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
     }
     #[cfg(not(unix))]
     {
         true
     }
+}
+
+pub fn is_path_self_replaceable(exe_path: &Path) -> bool {
+    if let Some(bundle_dir) = detect_macos_app_bundle(exe_path) {
+        if let Some(bundle_parent) = bundle_dir.parent() {
+            return check_unix_dir_writable(bundle_parent);
+        }
+        return false;
+    }
+    let Some(parent) = exe_path.parent() else {
+        return false;
+    };
+    check_unix_dir_writable(parent)
 }
 
 pub fn build_app_update_info(binary_kind: &str, cfg: &UpdateConfig) -> AppUpdateInfo {
@@ -202,13 +220,15 @@ fn select_matching_asset<'a>(
     platform: &str,
 ) -> Option<&'a GithubAsset> {
     let prefix = format!("{binary_kind}-");
-    let platform_marker = format!("-{platform}.tar.gz");
+    let tar_suffix = format!("-{platform}.tar.gz");
+    let app_tar_suffix = format!("-{platform}.app.tar.gz");
     assets.iter().find(|a| {
         let lower = a.name.to_ascii_lowercase();
         if binary_kind == "airoom" && lower.starts_with("airoom-server-") {
             return false;
         }
-        lower.starts_with(&prefix) && lower.ends_with(&platform_marker)
+        lower.starts_with(&prefix)
+            && (lower.ends_with(&tar_suffix) || lower.ends_with(&app_tar_suffix))
     })
 }
 
@@ -447,6 +467,155 @@ pub fn replace_executable_safely(
     Ok(if moved_old { Some(backup_path) } else { None })
 }
 
+pub fn tar_has_app_bundle(tar_gz_bytes: &[u8]) -> bool {
+    let gz = GzDecoder::new(Cursor::new(tar_gz_bytes));
+    let mut archive = Archive::new(gz);
+    let Ok(entries) = archive.entries() else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(path) = entry.path() else {
+            continue;
+        };
+        let normalized = path.to_string_lossy().replace('\\', "/");
+        if normalized.contains(".app/Contents/") || normalized.ends_with(".app") {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn replace_macos_app_bundle_safely(
+    app_bundle: &Path,
+    tar_gz_bytes: &[u8],
+) -> Result<Option<PathBuf>> {
+    use std::path::Component;
+
+    let parent = app_bundle.parent().ok_or_else(|| {
+        AiRoomError::Other("Cannot determine parent directory of .app bundle".to_string())
+    })?;
+    let bundle_name = app_bundle
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("airoom.app");
+
+    let staging_dir = parent.join(format!(".{bundle_name}.new.{}", std::process::id()));
+    let backup_dir = parent.join(format!("{bundle_name}.old"));
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(&staging_dir)?;
+
+    let gz = GzDecoder::new(Cursor::new(tar_gz_bytes));
+    let mut archive = Archive::new(gz);
+    let entries = archive
+        .entries()
+        .map_err(|e| AiRoomError::Other(format!("Failed to read .app archive: {e}")))?;
+
+    let mut extracted_files = 0usize;
+    for entry in entries {
+        let mut entry =
+            entry.map_err(|e| AiRoomError::Other(format!("Corrupted .app archive entry: {e}")))?;
+        let raw_path = entry
+            .path()
+            .map_err(|e| AiRoomError::Other(format!("Invalid archive entry path: {e}")))?
+            .to_path_buf();
+
+        let comps: Vec<String> = raw_path
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+                _ => None,
+            })
+            .collect();
+        let Some(app_idx) = comps.iter().position(|c| c.to_ascii_lowercase().ends_with(".app")) else {
+            continue;
+        };
+        let rel_parts = &comps[app_idx + 1..];
+        if rel_parts.is_empty() {
+            continue;
+        }
+        let mut dest_path = staging_dir.clone();
+        for seg in rel_parts {
+            dest_path.push(seg);
+        }
+
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_dir() {
+            fs::create_dir_all(&dest_path)?;
+            continue;
+        }
+        if entry_type.is_symlink() {
+            #[cfg(unix)]
+            if let Ok(Some(target)) = entry.link_name() {
+                if let Some(p) = dest_path.parent() {
+                    fs::create_dir_all(p)?;
+                }
+                let _ = std::os::unix::fs::symlink(target, &dest_path);
+            }
+            continue;
+        }
+        if !entry_type.is_file() {
+            continue;
+        }
+
+        if let Some(p) = dest_path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf)?;
+        fs::write(&dest_path, &buf)?;
+        extracted_files += 1;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut mode = entry.header().mode().unwrap_or(0o644);
+            if rel_parts.len() >= 2 && rel_parts[0] == "Contents" && rel_parts[1] == "MacOS" {
+                mode |= 0o755;
+            }
+            let _ = fs::set_permissions(&dest_path, fs::Permissions::from_mode(mode));
+        }
+    }
+
+    if extracted_files == 0 || !staging_dir.join("Contents/MacOS").is_dir() {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(AiRoomError::Other(
+            "Valid .app bundle contents were not found in downloaded archive".to_string(),
+        ));
+    }
+
+    if backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+
+    let moved_old = if app_bundle.exists() {
+        fs::rename(app_bundle, &backup_dir).map_err(|e| {
+            let _ = fs::remove_dir_all(&staging_dir);
+            AiRoomError::Other(format!(
+                "Failed to move existing .app bundle aside ('{}'): {e}",
+                app_bundle.display()
+            ))
+        })?;
+        true
+    } else {
+        false
+    };
+
+    if let Err(err) = fs::rename(&staging_dir, app_bundle) {
+        if moved_old {
+            let _ = fs::rename(&backup_dir, app_bundle);
+        }
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(AiRoomError::Other(format!(
+            "Failed to install updated .app bundle '{}': {err}",
+            app_bundle.display()
+        )));
+    }
+
+    Ok(if moved_old { Some(backup_dir) } else { None })
+}
+
 pub async fn download_and_apply_update(
     binary_kind: &str,
     cfg: &UpdateConfig,
@@ -518,8 +687,17 @@ pub async fn download_and_apply_update(
         false
     };
 
-    let new_bin = extract_binary_from_tar_gz(&bytes, binary_kind)?;
-    let backup = replace_executable_safely(&current_exe, &new_bin)?;
+    let backup = if let Some(app_bundle) = detect_macos_app_bundle(&current_exe) {
+        if tar_has_app_bundle(&bytes) {
+            replace_macos_app_bundle_safely(&app_bundle, &bytes)?
+        } else {
+            let new_bin = extract_binary_from_tar_gz(&bytes, binary_kind)?;
+            replace_executable_safely(&current_exe, &new_bin)?
+        }
+    } else {
+        let new_bin = extract_binary_from_tar_gz(&bytes, binary_kind)?;
+        replace_executable_safely(&current_exe, &new_bin)?
+    };
 
     Ok(ApplyUpdateResult {
         updated: true,
@@ -633,6 +811,44 @@ mod tests {
             select_matching_asset(&assets, "airoom-server", "linux-x86_64")
                 .map(|a| a.name.as_str()),
             Some("airoom-server-v1.0.0-linux-x86_64.tar.gz")
+        );
+    }
+
+    #[test]
+    fn macos_app_bundle_detection_and_atomic_swap_work() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = dir.path().join("airoom.app");
+        let exe_path = app_dir.join("Contents/MacOS/airoom");
+        fs::create_dir_all(exe_path.parent().unwrap()).unwrap();
+        fs::write(&exe_path, b"old-mac-exe").unwrap();
+
+        assert_eq!(detect_macos_app_bundle(&exe_path).as_deref(), Some(app_dir.as_path()));
+        assert_eq!(detect_macos_app_bundle(Path::new("/usr/local/bin/airoom-server")), None);
+
+        let mut tar_gz = Vec::new();
+        {
+            let encoder = GzEncoder::new(&mut tar_gz, Compression::default());
+            let mut builder = Builder::new(encoder);
+            for (rel, content) in [
+                ("airoom.app/Contents/Info.plist", b"<plist>v1.0.2</plist>".as_slice()),
+                ("airoom.app/Contents/MacOS/airoom", b"new-mac-exe-v1.0.2".as_slice()),
+            ] {
+                let mut header = Header::new_gnu();
+                header.set_size(content.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                builder.append_data(&mut header, rel, content).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+
+        assert!(tar_has_app_bundle(&tar_gz));
+        let backup = replace_macos_app_bundle_safely(&app_dir, &tar_gz).unwrap();
+        assert!(backup.is_some());
+        assert_eq!(fs::read(&exe_path).unwrap(), b"new-mac-exe-v1.0.2");
+        assert_eq!(
+            fs::read(app_dir.join("Contents/Info.plist")).unwrap(),
+            b"<plist>v1.0.2</plist>"
         );
     }
 }

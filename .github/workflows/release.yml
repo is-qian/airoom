@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v1.0.0)'
+        description: 'Release tag to publish (e.g. v1.0.2)'
         required: false
         default: ''
 
@@ -16,16 +16,19 @@ permissions:
   models: read
 
 jobs:
-  build-and-release:
-    name: Linux x86_64 (${{ github.ref_name }})
+  prepare:
+    name: Resolve Tag & Generate Notes
     runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Resolve release tag & auto-generate changelog
+      - name: Resolve release tag & generate changelog
         id: meta
         shell: bash
         env:
@@ -50,6 +53,20 @@ jobs:
           fi
           python3 scripts/generate_release_notes.py --tag "$TAG" --changelog CHANGELOG.md --out release-notes.md
           cat release-notes.md
+
+      - name: Upload release notes artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  build-linux:
+    name: Build Linux (x86_64)
+    needs: prepare
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -99,10 +116,10 @@ jobs:
           cargo build -p airoom-server --release
           (cd src-tauri && cargo tauri build --bundles deb,appimage --config '{"build":{"beforeBuildCommand":""}}')
 
-      - name: Package release archives & SHA256SUMS
+      - name: Package Linux release archives
         shell: bash
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
           mkdir -p dist-release stage-desktop
           cp target/release/airoom stage-desktop/airoom
           cp src-tauri/icons/128x128@2x.png stage-desktop/airoom.png
@@ -112,16 +129,119 @@ jobs:
           tar -czf "dist-release/airoom-${TAG}-linux-x86_64.tar.gz" -C stage-desktop airoom airoom.png airoom.svg install.sh
           tar -czf "dist-release/airoom-server-${TAG}-linux-x86_64.tar.gz" -C target/release airoom-server
           find target/release/bundle -maxdepth 2 -type f \( -name "*.deb" -o -name "*.AppImage" \) -exec cp -v {} dist-release/ \;
-          (cd dist-release && sha256sum * > SHA256SUMS.txt)
           ls -lh dist-release
-          cat dist-release/SHA256SUMS.txt
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-x86_64
+          path: dist-release/*
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch_label }})
+    needs: prepare
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rust_target: aarch64-apple-darwin
+            arch_label: aarch64
+            run_tests: true
+          - rust_target: x86_64-apple-darwin
+            arch_label: x86_64
+            run_tests: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'ui/package-lock.json'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch_label }}
+
+      - name: Install tauri-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+
+      - name: Build UI bundle
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+
+      - name: Run Rust core tests
+        if: ${{ matrix.run_tests }}
+        run: cargo test -p airoom-core --target ${{ matrix.rust_target }}
+
+      - name: Build headless server & macOS .app bundle
+        run: |
+          cargo build -p airoom-server --release --target ${{ matrix.rust_target }}
+          (cd src-tauri && cargo tauri build --target ${{ matrix.rust_target }} --bundles app --config '{"build":{"beforeBuildCommand":""}}')
+
+      - name: Package macOS .tar.gz & .dmg
+        shell: bash
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          TARGET="${{ matrix.rust_target }}"
+          ARCH="${{ matrix.arch_label }}"
+          mkdir -p dist-release
+          APP_DIR="target/${TARGET}/release/bundle/macos/airoom.app"
+          tar -czf "dist-release/airoom-${TAG}-macos-${ARCH}.tar.gz" -C "target/${TARGET}/release/bundle/macos" airoom.app
+          tar -czf "dist-release/airoom-server-${TAG}-macos-${ARCH}.tar.gz" -C "target/${TARGET}/release" airoom-server
+          hdiutil create -volname "airoom ${TAG}" -srcfolder "${APP_DIR}" -ov -format UDZO "dist-release/airoom-${TAG}-macos-${ARCH}.dmg"
+          ls -lh dist-release
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.arch_label }}
+          path: dist-release/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build-linux, build-macos]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: .
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist-release
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: airoom ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ steps.meta.outputs.prerelease }}
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: airoom ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
           body_path: release-notes.md
           generate_release_notes: false
           files: dist-release/*
