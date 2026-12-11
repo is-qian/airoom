@@ -273,6 +273,7 @@ export const zhCnMessages: TranslationMessages = {
     '当前程序所在目录无写入权限，请点击右侧前往 Release 页面手动下载更新。',
   updateVerifiedSha256: 'SHA256 校验通过',
   updateReleaseNotesTitle: '更新内容 / 改动摘要',
+  wrapLinesBtn: '换行',
 };
 
 export const zhCnLocale: LocaleDefinition = {

@@ -263,6 +263,7 @@ export interface TranslationMessages {
   updateReadOnlyHint: string;
   updateVerifiedSha256: string;
   updateReleaseNotesTitle: string;
+  wrapLinesBtn: string;
 }
 
 export interface LocaleDefinition {

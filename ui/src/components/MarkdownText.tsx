@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, WrapText } from 'lucide-react';
 
 import { getT, type Lang } from '../i18n';
 
@@ -8,12 +8,24 @@ interface MarkdownTextProps {
   uiLang?: Lang;
 }
 
+const TEXT_LIKE_LANGUAGES = new Set([
+  'text',
+  'txt',
+  'plain',
+  'plaintext',
+  'md',
+  'markdown',
+  'log',
+  'output',
+  'console',
+]);
+
 export const MarkdownText: React.FC<MarkdownTextProps> = ({ content, uiLang = 'en' }) => {
   // Split fenced code blocks ```lang ... ```
   const parts = content.split(/(```[\s\S]*?```)/g);
 
   return (
-    <div className="space-y-2 text-sm leading-relaxed break-words">
+    <div className="min-w-0 max-w-full space-y-2 text-sm leading-relaxed break-words [overflow-wrap:anywhere]">
       {parts.map((part, idx) => {
         if (part.startsWith('```') && part.endsWith('```')) {
           const inner = part.slice(3, -3);
@@ -26,7 +38,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({ content, uiLang = 'e
         if (!part.trim()) return null;
 
         return (
-          <div key={idx} className="space-y-1.5">
+          <div key={idx} className="min-w-0 space-y-1.5">
             {renderTextWithBlockquotes(part)}
           </div>
         );
@@ -57,7 +69,7 @@ function renderTextWithBlockquotes(text: string): React.ReactNode[] {
       return (
         <blockquote
           key={idx}
-          className="border-l-2 border-sky-400/70 bg-slate-900/55 rounded-r-lg pl-2.5 pr-2 py-1 text-xs text-slate-300 whitespace-pre-wrap"
+          className="min-w-0 border-l-2 border-sky-400/70 bg-slate-900/55 rounded-r-lg pl-2.5 pr-2 py-1 text-xs text-slate-300 whitespace-pre-wrap [overflow-wrap:anywhere]"
         >
           {renderInlineSegments(joined)}
         </blockquote>
@@ -65,7 +77,7 @@ function renderTextWithBlockquotes(text: string): React.ReactNode[] {
     }
     if (!joined.trim() && blocks.length > 1) return null;
     return (
-      <div key={idx} className="whitespace-pre-wrap">
+      <div key={idx} className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
         {renderInlineSegments(joined)}
       </div>
     );
@@ -79,27 +91,50 @@ const CodeBlock: React.FC<{ lang: string; code: string; uiLang: Lang }> = ({
 }) => {
   const t = getT(uiLang);
   const [copied, setCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(() =>
+    TEXT_LIKE_LANGUAGES.has(lang.trim().toLowerCase()),
+  );
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(code);
+    void navigator.clipboard?.writeText(code).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
 
   return (
-    <div className="rounded-lg border border-slate-700/80 bg-slate-950/90 overflow-hidden my-1">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-slate-900/90 border-b border-slate-800 text-xs text-slate-400">
-        <span className="font-mono">{lang}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1 hover:text-slate-200 transition-colors cursor-pointer"
-        >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? t.copied : t.copy}</span>
-        </button>
+    <div className="min-w-0 max-w-full rounded-lg border border-slate-700/80 bg-slate-950/90 overflow-hidden my-1">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-900/90 border-b border-slate-800 text-xs text-slate-400">
+        <span className="font-mono truncate">{lang}</span>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setWrapped((prev) => !prev)}
+            className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+              wrapped ? 'text-sky-300' : 'hover:text-slate-200'
+            }`}
+          >
+            <WrapText className="w-3.5 h-3.5" />
+            <span>{t.wrapLinesBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 hover:text-slate-200 transition-colors cursor-pointer"
+          >
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copied ? t.copied : t.copy}</span>
+          </button>
+        </div>
       </div>
-      <pre className="p-3 overflow-x-auto text-xs font-mono text-slate-200 leading-relaxed">
+      <pre
+        className={`p-3 text-xs font-mono text-slate-200 leading-relaxed ${
+          wrapped ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'overflow-x-auto'
+        }`}
+      >
         <code>{code}</code>
       </pre>
     </div>
@@ -114,7 +149,7 @@ function renderInlineSegments(text: string): React.ReactNode[] {
       return (
         <code
           key={i}
-          className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-xs"
+          className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-xs [overflow-wrap:anywhere]"
         >
           {tok.slice(1, -1)}
         </code>

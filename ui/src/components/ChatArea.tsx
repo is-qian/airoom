@@ -653,7 +653,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       )}
 
       {/* Message List */}
-      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-4">
         {messages.length === 0 ? (
           <div className="text-center py-12 text-slate-500 text-sm">
             {t.emptyMessagesPrefix}
@@ -686,7 +686,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               <div
                 key={msg.id}
                 id={`msg-${msg.id}`}
-                className={`flex gap-3 rounded-xl p-2 transition-colors ${
+                className={`flex gap-3 min-w-0 rounded-xl p-2 transition-colors ${
                   isUser ? 'flex-row-reverse' : ''
                 } ${isHighlighted ? 'bg-blue-500/15 ring-1 ring-blue-400/50' : ''}`}
               >
@@ -725,7 +725,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                 {/* Bubble */}
                 <div
-                  className={`max-w-[78%] min-w-[140px] flex flex-col ${
+                  className={`max-w-[78%] min-w-0 flex flex-col ${
                     isUser ? 'items-end' : 'items-start'
                   }`}
                 >
@@ -749,7 +749,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                   <div
                     onContextMenu={(e) => handleBubbleContextMenu(e, msg, agent)}
-                    className={`rounded-2xl px-3.5 py-2.5 shadow-sm ${
+                    className={`max-w-full min-w-0 rounded-2xl px-3.5 py-2.5 shadow-sm ${
                       isUser
                         ? 'bg-blue-600/90 text-white rounded-tr-sm'
                         : 'bg-slate-800/85 border border-slate-700/70 text-slate-100 rounded-tl-sm'

@@ -276,6 +276,7 @@ export const enMessages: TranslationMessages = {
     'Executable directory is not writable by current user; download manually from Release page.',
   updateVerifiedSha256: 'SHA256 verified',
   updateReleaseNotesTitle: 'Update Content / Changelog',
+  wrapLinesBtn: 'Wrap',
 };
 
 export const enLocale: LocaleDefinition = {
