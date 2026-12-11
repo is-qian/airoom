@@ -10,7 +10,11 @@ use airoom_core::web::{generate_remote_token, start_web_server, AssetLookup, Web
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+mod desktop_notify;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
 
@@ -521,6 +525,16 @@ async fn configure_remote_access(
     Ok(status)
 }
 
+#[tauri::command]
+fn set_unread_badge(app: AppHandle, count: u32) {
+    desktop_notify::apply_unread_badge(&app, count);
+}
+
+#[tauri::command]
+fn send_system_notification(title: String, body: String) {
+    desktop_notify::spawn_system_notification(title, body);
+}
+
 fn run_headless_serve(path: Option<PathBuf>, listen: String, token: Option<String>) {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let initial_dir = match path {
@@ -629,8 +643,38 @@ fn main() {
             ensure_linux_desktop_icon();
 
             if let Some(win) = app.get_webview_window("main") {
-                if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
+                if let Some(icon) = desktop_notify::render_window_icon(0) {
                     let _ = win.set_icon(icon);
+                }
+            }
+
+            if let (Ok(show_item), Ok(quit_item)) = (
+                MenuItem::with_id(app, "show", "打开 airoom / Show Window", true, None::<&str>),
+                MenuItem::with_id(app, "quit", "退出 / Quit", true, None::<&str>),
+            ) {
+                if let Ok(tray_menu) = Menu::with_items(app, &[&show_item, &quit_item]) {
+                    if let Some(tray_icon) = desktop_notify::render_tray_icon(0) {
+                        let _ = TrayIconBuilder::with_id("main-tray")
+                            .icon(tray_icon)
+                            .tooltip("airoom")
+                            .menu(&tray_menu)
+                            .on_menu_event(|app, event| match event.id.as_ref() {
+                                "show" => focus_main_window(app),
+                                "quit" => app.exit(0),
+                                _ => {}
+                            })
+                            .on_tray_icon_event(|tray, event| {
+                                if let TrayIconEvent::Click {
+                                    button: MouseButton::Left,
+                                    button_state: MouseButtonState::Up,
+                                    ..
+                                } = event
+                                {
+                                    focus_main_window(tray.app_handle());
+                                }
+                            })
+                            .build(app);
+                    }
                 }
             }
 
@@ -695,6 +739,8 @@ fn main() {
             set_serial_control_lines,
             get_remote_status,
             configure_remote_access,
+            set_unread_badge,
+            send_system_notification,
         ])
         .run(tauri::generate_context!())
         .expect("error while running airoom desktop application");

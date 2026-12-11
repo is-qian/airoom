@@ -460,4 +460,23 @@ export const api = {
       handler(event.payload);
     });
   },
+
+  syncUnreadBadge: async (count: number): Promise<void> => {
+    if (!isTauriEnv()) return;
+    await invoke<void>('set_unread_badge', { count });
+  },
+
+  sendDesktopNotification: async (title: string, body: string): Promise<void> => {
+    if (isTauriEnv()) {
+      await invoke<void>('send_system_notification', { title, body });
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      window.Notification.permission === 'granted'
+    ) {
+      new window.Notification(title, { body });
+    }
+  },
 };

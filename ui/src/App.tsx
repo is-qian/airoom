@@ -125,10 +125,17 @@ export const App: React.FC = () => {
 
   const activeWsRef = useRef(activeWorkspaceId);
   const activeRoomRef = useRef(activeRoomId);
+  const workspacesRef = useRef(workspaces);
+  const snapshotRef = useRef(snapshot);
+  const windowFocusedRef = useRef(
+    typeof document !== 'undefined' ? document.hasFocus() : true,
+  );
   const lastRoomByWsRef = useRef<Record<string, string>>(loadSavedRoomMap());
   const loadSeqRef = useRef(0);
   activeWsRef.current = activeWorkspaceId;
   activeRoomRef.current = activeRoomId;
+  workspacesRef.current = workspaces;
+  snapshotRef.current = snapshot;
 
   const rememberWorkspaceRoom = useCallback((wsId: string, roomId: string | null) => {
     if (roomId) {
@@ -214,6 +221,33 @@ export const App: React.FC = () => {
       // Ignore enumeration issues on systems without serial ports
     }
   }, []);
+
+  useEffect(() => {
+    const onFocus = () => {
+      windowFocusedRef.current = true;
+      if (activeWsRef.current && activeRoomRef.current) {
+        clearRoomUnread(activeWsRef.current, activeRoomRef.current);
+      }
+    };
+    const onBlur = () => {
+      windowFocusedRef.current = false;
+    };
+    const onVisibility = () => {
+      if (!document.hidden && document.hasFocus()) {
+        onFocus();
+      } else if (document.hidden) {
+        windowFocusedRef.current = false;
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [clearRoomUnread]);
 
   useEffect(() => {
     const demoScene = !isTauriEnv() ? getDemoScene() : null;
@@ -330,15 +364,59 @@ export const App: React.FC = () => {
           return;
         }
 
+        const isViewingRoom = (wsId: string, roomId: string) =>
+          !document.hidden &&
+          windowFocusedRef.current &&
+          wsId === activeWsRef.current &&
+          roomId === activeRoomRef.current;
+
+        const notifyIncoming = (wsId: string, roomId: string, sender: string, body: string) => {
+          const wsName = workspacesRef.current.find((w) => w.id === wsId)?.name;
+          const roomName =
+            wsId === activeWsRef.current
+              ? snapshotRef.current?.rooms.find((r) => r.id === roomId)?.name
+              : undefined;
+          const title = [
+            sender,
+            roomName,
+            wsId !== activeWsRef.current ? wsName : undefined,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          void api.sendDesktopNotification(title || 'airoom', body);
+        };
+
+        const formatMessagePreview = (msg: Message) => {
+          const attCount = msg.attachments?.length ?? 0;
+          return (
+            msg.content.trim() ||
+            (attCount > 0
+              ? `[Image x${attCount}]`
+              : `[Tool calls x${msg.tool_calls.length}]`)
+          );
+        };
+
         // Workspace-scoped unread handling for inactive workspaces
         if (ev.type === 'approval_requested' && ev.approval.workspace_id !== activeWsRef.current) {
           bumpRoomUnread(ev.approval.workspace_id, ev.approval.room_id);
+          notifyIncoming(
+            ev.approval.workspace_id,
+            ev.approval.room_id,
+            `${ev.approval.agent_name} · ${ev.approval.tool_name}`,
+            ev.approval.description,
+          );
           return;
         }
 
         if ('workspace_id' in ev && ev.workspace_id !== activeWsRef.current) {
           if (ev.type === 'message_completed' && ev.message.sender_kind !== 'user') {
             bumpRoomUnread(ev.workspace_id, ev.message.room_id);
+            notifyIncoming(
+              ev.workspace_id,
+              ev.message.room_id,
+              ev.message.sender_name,
+              formatMessagePreview(ev.message),
+            );
           }
           return;
         }
@@ -377,8 +455,18 @@ export const App: React.FC = () => {
                   ? prev.map((m) => (m.id === ev.message.id ? ev.message : m))
                   : [...prev, ev.message],
               );
-            } else if (ev.message.sender_kind !== 'user') {
+            }
+            if (
+              ev.message.sender_kind !== 'user' &&
+              !isViewingRoom(ev.workspace_id, ev.message.room_id)
+            ) {
               bumpRoomUnread(ev.workspace_id, ev.message.room_id);
+              notifyIncoming(
+                ev.workspace_id,
+                ev.message.room_id,
+                ev.message.sender_name,
+                formatMessagePreview(ev.message),
+              );
             }
             break;
           }
@@ -399,8 +487,14 @@ export const App: React.FC = () => {
                     }
                   : prev,
               );
-              if (ev.approval.room_id !== activeRoomRef.current) {
+              if (!isViewingRoom(ev.approval.workspace_id, ev.approval.room_id)) {
                 bumpRoomUnread(ev.approval.workspace_id, ev.approval.room_id);
+                notifyIncoming(
+                  ev.approval.workspace_id,
+                  ev.approval.room_id,
+                  `${ev.approval.agent_name} · ${ev.approval.tool_name}`,
+                  ev.approval.description,
+                );
               }
             }
             break;
@@ -580,6 +674,14 @@ export const App: React.FC = () => {
 
   const handleSendMessage = async (content: string, images: SendImageInput[] = []) => {
     if (!activeWorkspaceId || !activeRoomId) return;
+    if (
+      !isTauriEnv() &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      window.Notification.permission === 'default'
+    ) {
+      void window.Notification.requestPermission().catch(() => {});
+    }
     setHighlightedMessageId(null);
     await api.sendMessage(activeWorkspaceId, activeRoomId, content, null, images);
   };
@@ -789,6 +891,12 @@ export const App: React.FC = () => {
     document.title =
       totalUnread > 0 ? `(${totalUnread}) airoom - ${wsName}` : `airoom - ${wsName}`;
   }, [totalUnread, snapshot?.workspace.name, lang]);
+
+  useEffect(() => {
+    if (!getDemoScene()) {
+      void api.syncUnreadBadge(totalUnread);
+    }
+  }, [totalUnread]);
 
   return (
     <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden relative">
