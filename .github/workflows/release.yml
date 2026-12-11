@@ -123,5 +123,5 @@ jobs:
           name: airoom ${{ steps.meta.outputs.tag }}
           prerelease: ${{ steps.meta.outputs.prerelease }}
           body_path: release-notes.md
-          generate_release_notes: true
+          generate_release_notes: false
           files: dist-release/*

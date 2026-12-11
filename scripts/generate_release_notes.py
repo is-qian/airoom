@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate categorized GitHub Release notes from git history + Gemini / GitHub Models AI summary."""
+"""Generate concise, categorized GitHub Release notes via Gemini / GitHub Models AI."""
 
 from __future__ import annotations
 
@@ -16,18 +16,14 @@ import urllib.request
 
 
 COMMIT_RE = re.compile(r"^([a-zA-Z]+)(?:\(([^)]+)\))?!?:\s*(.+)$")
-MAX_PROMPT_COMMITS = 80
+MAX_PROMPT_COMMITS = 60
+MAX_FALLBACK_ITEMS = 8
 
 CATEGORIES = [
-    ("feat", "### ✨ Features / 新功能"),
-    ("fix", "### 🐛 Bug Fixes / 问题修复"),
-    ("perf", "### ⚡ Improvements / 优化与重构"),
-    ("refactor", "### ⚡ Improvements / 优化与重构"),
-    ("docs", "### 📚 Docs & CI / 文档与构建"),
-    ("ci", "### 📚 Docs & CI / 文档与构建"),
-    ("build", "### 📚 Docs & CI / 文档与构建"),
-    ("chore", "### 📚 Docs & CI / 文档与构建"),
-    ("other", "### 🧩 Other Changes / 其他变更"),
+    ("feat", "### ✨ 新功能 / Features"),
+    ("fix", "### 🐛 修复 / Fixes"),
+    ("perf", "### ⚡ 优化 / Improvements"),
+    ("refactor", "### ⚡ 优化 / Improvements"),
 ]
 
 
@@ -81,28 +77,6 @@ def fetch_raw_commits(commit_range: str) -> list[tuple[str, str]]:
     return commits
 
 
-def categorize_commits(commits: list[tuple[str, str]]) -> dict[str, list[str]]:
-    grouped: dict[str, list[str]] = {}
-    heading_for_type = dict(CATEGORIES)
-    for sha, subject in commits:
-        match = COMMIT_RE.match(subject)
-        if match:
-            kind = match.group(1).lower()
-            scope = match.group(2)
-            summary = match.group(3).strip()
-            heading = heading_for_type.get(kind, heading_for_type["other"])
-            bullet = (
-                f"- **{scope}**: {summary} (`{sha}`)"
-                if scope
-                else f"- {summary} (`{sha}`)"
-            )
-        else:
-            heading = heading_for_type["other"]
-            bullet = f"- {subject} (`{sha}`)"
-        grouped.setdefault(heading, []).append(bullet)
-    return grouped
-
-
 def build_ai_prompt(
     tag: str,
     prev_tag: str | None,
@@ -110,21 +84,21 @@ def build_ai_prompt(
     diff_stat: str,
 ) -> str:
     commit_lines = "\n".join(
-        f"- {sha}: {subject}" for sha, subject in commits[:MAX_PROMPT_COMMITS]
+        f"- {subject}" for _, subject in commits[:MAX_PROMPT_COMMITS]
     )
     if len(commits) > MAX_PROMPT_COMMITS:
-        commit_lines += f"\n... (+{len(commits) - MAX_PROMPT_COMMITS} more commits)"
+        commit_lines += f"\n... (+{len(commits) - MAX_PROMPT_COMMITS} more)"
 
-    range_desc = f"{prev_tag}..{tag}" if prev_tag else tag
+    range_desc = f"{prev_tag} → {tag}" if prev_tag else tag
     return (
-        f"You are writing concise, accurate release notes for **airoom {tag}** "
-        f"(commit range: {range_desc}).\n"
-        "Summarize ONLY what actually appears in the git commits below — do not invent features.\n"
-        "Output clean Markdown with two short subsections:\n"
-        "1. `### 更新亮点 / Highlights` (3-6 concise Chinese + English bullet points summarizing user-facing new features & improvements)\n"
-        "2. `### 修复与工程变更 / Fixes & Engineering` (bullet points for bug fixes, CI/docs/refactoring)\n"
-        "Keep every bullet crisp and readable inside a desktop/web update dialog.\n\n"
-        f"Git diff stat:\n{diff_stat or '(N/A)'}\n\n"
+        f"Summarize the changes for **airoom {tag}** ({range_desc}) cleanly and concisely.\n"
+        "Strict rules:\n"
+        "- Base your summary ONLY on the commits below; never invent changes.\n"
+        "- Merge related commits (e.g. feature + its polish/docs) into single clear items.\n"
+        "- Output clean Markdown with 4 to 7 short bullet points total (each bullet <= 1 line, bilingual Chinese + short English keyword where helpful, NO commit hashes).\n"
+        "- Group under `### 更新亮点 / Highlights` and (only if bug fixes exist) `### 问题修复 / Fixes`.\n"
+        "- Keep total length under 500 characters so it reads cleanly in a small in-app dialog.\n\n"
+        f"Diff stat: {diff_stat or 'N/A'}\n"
         f"Commits:\n{commit_lines}\n"
     )
 
@@ -153,7 +127,7 @@ def summarize_with_gemini(prompt: str) -> str:
     )
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200},
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600},
     }
     try:
         data = post_json(url, payload, {})
@@ -161,7 +135,7 @@ def summarize_with_gemini(prompt: str) -> str:
         parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
         text = "".join(p.get("text", "") for p in parts).strip()
         if text:
-            print(f"Generated AI release summary via Gemini ({model}).", file=sys.stderr)
+            print(f"Generated concise release summary via Gemini ({model}).", file=sys.stderr)
         return text
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError) as exc:
         print(
@@ -182,7 +156,7 @@ def summarize_with_github_models(prompt: str) -> str:
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.2,
-        "max_tokens": 1200,
+        "max_tokens": 600,
     }
     try:
         data = post_json(
@@ -198,20 +172,53 @@ def summarize_with_github_models(prompt: str) -> str:
         text = (message.get("content") or "").strip()
         if text:
             print(
-                f"Generated AI release summary via GitHub Models ({model}).",
+                f"Generated concise release summary via GitHub Models ({model}).",
                 file=sys.stderr,
             )
         return text
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError) as exc:
         print(
-            f"Warning: GitHub Models summary failed ({exc}); falling back to rule-based changelog.",
+            f"Warning: GitHub Models summary failed ({exc}); falling back to compact commit summary.",
             file=sys.stderr,
         )
         return ""
 
 
+def compact_fallback_summary(commits: list[tuple[str, str]]) -> str:
+    grouped: dict[str, list[str]] = {}
+    heading_for_type = dict(CATEGORIES)
+    shown = 0
+    for _, subject in commits:
+        match = COMMIT_RE.match(subject)
+        if not match:
+            continue
+        kind = match.group(1).lower()
+        if kind not in heading_for_type:
+            continue
+        heading = heading_for_type[kind]
+        scope = match.group(2)
+        summary = match.group(3).strip()
+        bullet = f"- **{scope}**: {summary}" if scope else f"- {summary}"
+        grouped.setdefault(heading, []).append(bullet)
+        shown += 1
+        if shown >= MAX_FALLBACK_ITEMS:
+            break
+
+    blocks: list[str] = []
+    seen: set[str] = set()
+    for _, heading in CATEGORIES:
+        if heading in seen or heading not in grouped:
+            continue
+        seen.add(heading)
+        blocks.append(heading + "\n" + "\n".join(grouped[heading]))
+
+    remaining = len(commits) - shown
+    if remaining > 0 and blocks:
+        blocks.append(f"_…and {remaining} more maintenance/docs commits._")
+    return "\n\n".join(blocks)
+
+
 def build_notes(tag: str, changelog_path: pathlib.Path) -> str:
-    sections: list[str] = []
     prev_tag, commit_range = resolve_commit_range(tag)
     commits = fetch_raw_commits(commit_range)
 
@@ -221,27 +228,14 @@ def build_notes(tag: str, changelog_path: pathlib.Path) -> str:
         prompt = build_ai_prompt(tag, prev_tag, commits, diff_stat)
         ai_summary = summarize_with_gemini(prompt) or summarize_with_github_models(prompt)
 
-    if ai_summary:
-        sections.append(ai_summary)
-    else:
-        curated = extract_changelog_section(changelog_path, tag)
-        if curated:
-            sections.append(curated)
-
-    grouped = categorize_commits(commits)
-    if grouped:
-        range_label = f"`{prev_tag}` → `{tag}`" if prev_tag else f"`{tag}`"
-        sections.append(f"## Commits ({range_label})")
-        seen_headings: set[str] = set()
-        for _, heading in CATEGORIES:
-            if heading in seen_headings or heading not in grouped:
-                continue
-            seen_headings.add(heading)
-            sections.append(heading + "\n" + "\n".join(grouped[heading]))
-
-    if not sections:
-        return f"## Release {tag}\n\nAutomated release build.\n"
-    return "\n\n".join(sections).strip() + "\n"
+    body = (
+        ai_summary
+        or extract_changelog_section(changelog_path, tag)
+        or compact_fallback_summary(commits)
+    )
+    if not body:
+        return f"## Release {tag}\n\nMaintenance release.\n"
+    return body.strip() + "\n"
 
 
 def main() -> int:
