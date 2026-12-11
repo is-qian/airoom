@@ -118,12 +118,80 @@ pub struct TerminalStatus {
     pub recent_output: String,
 }
 
+fn default_update_repository() -> String {
+    "is-qian/airoom".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateConfig {
+    #[serde(default = "default_update_repository")]
+    pub repository: String,
+    #[serde(default)]
+    pub mirror_prefix: String,
+    #[serde(default)]
+    pub include_prereleases: bool,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            repository: default_update_repository(),
+            mirror_prefix: String::new(),
+            include_prereleases: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub binary_kind: String,
+    pub target_platform: String,
+    pub repository: String,
+    pub mirror_prefix: String,
+    pub include_prereleases: bool,
+    pub executable_path: String,
+    pub can_self_replace: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub binary_kind: String,
+    pub target_platform: String,
+    pub repository: String,
+    pub latest_version: Option<String>,
+    pub latest_tag: Option<String>,
+    pub has_update: bool,
+    pub release_url: Option<String>,
+    pub published_at: Option<String>,
+    pub release_notes: Option<String>,
+    pub asset_name: Option<String>,
+    pub download_url: Option<String>,
+    pub asset_size: Option<u64>,
+    pub sha256: Option<String>,
+    pub executable_path: String,
+    pub can_self_replace: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyUpdateResult {
+    pub updated: bool,
+    pub installed_version: String,
+    pub executable_path: String,
+    pub backup_path: Option<String>,
+    pub needs_restart: bool,
+    pub sha256_verified: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalConfig {
     #[serde(default = "default_language")]
     pub language: String,
     #[serde(default)]
     pub remote_access: RemoteAccessConfig,
+    #[serde(default)]
+    pub update: UpdateConfig,
     pub providers: Vec<ProviderConfig>,
     pub agent_templates: Vec<AgentTemplate>,
     pub default_max_auto_turns: usize,
@@ -134,6 +202,7 @@ impl Default for GlobalConfig {
         Self {
             language: default_language(),
             remote_access: RemoteAccessConfig::default(),
+            update: UpdateConfig::default(),
             providers: vec![
                 ProviderConfig {
                     id: "mock".to_string(),

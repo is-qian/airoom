@@ -4,6 +4,8 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import type {
   Agent,
   AgentTurnTrace,
+  AppUpdateInfo,
+  ApplyUpdateResult,
   CreateRoomInput,
   GlobalConfig,
   Message,
@@ -19,6 +21,7 @@ import type {
   SerialPortInfo,
   SerialSessionStatus,
   TerminalStatus,
+  UpdateCheckResult,
   UploadProjectFileInput,
   UpsertAgentInput,
   WorkspaceInfo,
@@ -651,5 +654,59 @@ export const api = {
     ) {
       new window.Notification(title, { body });
     }
+  },
+
+  getUpdateInfo: async (): Promise<AppUpdateInfo> => {
+    if (isTauriEnv()) {
+      return invoke<AppUpdateInfo>('get_update_info');
+    }
+    return apiFetch<AppUpdateInfo>('/api/update/info');
+  },
+
+  checkForUpdates: async (params?: {
+    repository?: string;
+    mirror_prefix?: string;
+    include_prereleases?: boolean;
+  }): Promise<UpdateCheckResult> => {
+    if (isTauriEnv()) {
+      return invoke<UpdateCheckResult>('check_for_updates', {
+        repository: params?.repository ?? null,
+        mirrorPrefix: params?.mirror_prefix ?? null,
+        includePrereleases: params?.include_prereleases ?? null,
+      });
+    }
+    return apiFetch<UpdateCheckResult>('/api/update/check', {
+      method: 'POST',
+      body: JSON.stringify(params ?? {}),
+    });
+  },
+
+  applyUpdate: async (params?: {
+    repository?: string;
+    mirror_prefix?: string;
+    include_prereleases?: boolean;
+  }): Promise<ApplyUpdateResult> => {
+    if (isTauriEnv()) {
+      return invoke<ApplyUpdateResult>('apply_update', {
+        repository: params?.repository ?? null,
+        mirrorPrefix: params?.mirror_prefix ?? null,
+        includePrereleases: params?.include_prereleases ?? null,
+      });
+    }
+    return apiFetch<ApplyUpdateResult>('/api/update/apply', {
+      method: 'POST',
+      body: JSON.stringify(params ?? {}),
+    });
+  },
+
+  restartApp: async (): Promise<void> => {
+    if (isTauriEnv()) {
+      await invoke<void>('restart_app');
+      return;
+    }
+    await apiFetch<{ restarting: boolean }>('/api/update/restart', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   },
 };

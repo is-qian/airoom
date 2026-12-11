@@ -1,15 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Folder, Globe, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import {
+  ArrowUpCircle,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Folder,
+  Globe,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { api, isTauriEnv, setRemoteToken } from '../api';
+import { getDemoScene } from '../demoData';
 import { getT, normalizeLang, SUPPORTED_LOCALES, type Lang } from '../i18n';
 import type {
   Agent,
+  AppUpdateInfo,
+  ApplyUpdateResult,
   CreateRoomInput,
   GlobalConfig,
   ProviderConfig,
   RemoteServerStatus,
   Room,
   RoutingMode,
+  UpdateCheckResult,
   UpsertAgentInput,
 } from '../types';
 
@@ -632,7 +648,35 @@ export const SettingsModal: React.FC<{
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const [updateRepo, setUpdateRepo] = useState<string>(
+    config.update?.repository || 'is-qian/airoom',
+  );
+  const [updateMirror, setUpdateMirror] = useState<string>(
+    config.update?.mirror_prefix || '',
+  );
+  const [includePrereleases, setIncludePrereleases] = useState<boolean>(
+    config.update?.include_prereleases ?? false,
+  );
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [appliedUpdate, setAppliedUpdate] = useState<ApplyUpdateResult | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
   useEffect(() => {
+    if (!getDemoScene()) {
+      void api
+        .getUpdateInfo()
+        .then((info) => {
+          setUpdateInfo(info);
+          if (!config.update?.repository && info.repository) {
+            setUpdateRepo(info.repository);
+          }
+        })
+        .catch(() => {});
+    }
     if (!isTauriEnv()) return;
     void api
       .getRemoteStatus()
@@ -644,6 +688,68 @@ export const SettingsModal: React.FC<{
       })
       .catch(() => {});
   }, []);
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdates(true);
+    setUpdateError(null);
+    setAppliedUpdate(null);
+    try {
+      const res = await api.checkForUpdates({
+        repository: updateRepo.trim() || 'is-qian/airoom',
+        mirror_prefix: updateMirror.trim(),
+        include_prereleases: includePrereleases,
+      });
+      setUpdateCheck(res);
+      setUpdateRepo(res.repository);
+    } catch (err) {
+      setUpdateError(String(err));
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    setApplyingUpdate(true);
+    setUpdateError(null);
+    try {
+      const res = await api.applyUpdate({
+        repository: updateRepo.trim() || 'is-qian/airoom',
+        mirror_prefix: updateMirror.trim(),
+        include_prereleases: includePrereleases,
+      });
+      setAppliedUpdate(res);
+    } catch (err) {
+      setUpdateError(String(err));
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const handleRestartNow = async () => {
+    setRestarting(true);
+    setUpdateError(null);
+    try {
+      await api.restartApp();
+      if (!isTauriEnv()) {
+        for (let i = 0; i < 40; i++) {
+          await new Promise((r) => setTimeout(r, 600));
+          try {
+            const resp = await fetch('/api/health', { cache: 'no-store' });
+            if (resp.ok) {
+              window.location.reload();
+              return;
+            }
+          } catch {
+            // Wait until restarted server comes back up
+          }
+        }
+        window.location.reload();
+      }
+    } catch (err) {
+      setRestarting(false);
+      setUpdateError(String(err));
+    }
+  };
 
   const copyText = (key: string, val: string) => {
     void navigator.clipboard?.writeText(val);
@@ -723,6 +829,11 @@ export const SettingsModal: React.FC<{
         ...config,
         language,
         remote_access: nextRemote,
+        update: {
+          repository: updateRepo.trim() || 'is-qian/airoom',
+          mirror_prefix: updateMirror.trim(),
+          include_prereleases: includePrereleases,
+        },
         providers,
       });
       onClose();
@@ -934,6 +1045,177 @@ export const SettingsModal: React.FC<{
             </button>
           </div>
         )}
+
+        <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+              <ArrowUpCircle className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{t.updateSectionTitle}</span>
+            </div>
+            <div className="flex items-center gap-1.5 font-mono text-[11px]">
+              <span className="text-slate-400">{t.updateCurrentVersion}:</span>
+              <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-emerald-300 font-semibold">
+                v{updateInfo?.current_version ?? '1.0.0'}
+              </span>
+              {updateInfo && (
+                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400 text-[10px]">
+                  {updateInfo.binary_kind} · {updateInfo.target_platform}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <label className="block text-slate-300 mb-1">{t.updateRepoLabel}</label>
+              <input
+                value={updateRepo}
+                onChange={(e) => setUpdateRepo(e.target.value)}
+                placeholder={t.updateRepoPlaceholder}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-300 mb-1">{t.updateMirrorLabel}</label>
+              <input
+                value={updateMirror}
+                onChange={(e) => setUpdateMirror(e.target.value)}
+                placeholder={t.updateMirrorPlaceholder}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includePrereleases}
+                onChange={(e) => setIncludePrereleases(e.target.checked)}
+              />
+              <span>{t.updateIncludePrereleases}</span>
+            </label>
+            <button
+              type="button"
+              disabled={checkingUpdates || applyingUpdate || restarting}
+              onClick={() => void handleCheckUpdates()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${checkingUpdates ? 'animate-spin' : ''}`} />
+              <span>{checkingUpdates ? t.updateCheckingBtn : t.updateCheckBtn}</span>
+            </button>
+          </div>
+
+          {updateError && (
+            <div className="text-[11px] text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded px-2.5 py-1.5 break-words">
+              {updateError}
+            </div>
+          )}
+
+          {updateCheck && !appliedUpdate && (
+            <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 space-y-2">
+              {!updateCheck.latest_tag ? (
+                <div className="text-[11px] text-slate-300">{t.updateNoReleases}</div>
+              ) : !updateCheck.has_update ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-emerald-300 flex items-center gap-1.5">
+                    <Check className="w-3.5 h-3.5" />
+                    {t.updateUpToDate(updateCheck.current_version)}
+                  </span>
+                  {updateCheck.release_url && (
+                    <a
+                      href={updateCheck.release_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] text-blue-300 hover:underline"
+                    >
+                      <span>{t.updateOpenReleaseBtn}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="text-[11px] font-semibold text-amber-300">
+                      {t.updateAvailable(updateCheck.latest_tag)}
+                      {updateCheck.asset_size
+                        ? ` · ${(updateCheck.asset_size / (1024 * 1024)).toFixed(1)} MB`
+                        : ''}
+                    </div>
+                    {updateCheck.sha256 && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 text-emerald-300 font-mono">
+                        SHA256
+                      </span>
+                    )}
+                  </div>
+                  {updateCheck.release_notes && (
+                    <pre className="max-h-24 overflow-y-auto whitespace-pre-wrap text-[11px] text-slate-300 bg-slate-950/80 border border-slate-800 rounded p-2 font-sans">
+                      {updateCheck.release_notes}
+                    </pre>
+                  )}
+                  {!updateCheck.can_self_replace && (
+                    <div className="text-[11px] text-amber-300">{t.updateReadOnlyHint}</div>
+                  )}
+                  <div className="flex items-center justify-end gap-2">
+                    {updateCheck.release_url && (
+                      <a
+                        href={updateCheck.release_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px]"
+                      >
+                        <span>{t.updateOpenReleaseBtn}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    {updateCheck.download_url && updateCheck.can_self_replace && (
+                      <button
+                        type="button"
+                        disabled={applyingUpdate}
+                        onClick={() => void handleApplyUpdate()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium disabled:opacity-50 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{applyingUpdate ? t.updatingBtn : t.updateNowBtn}</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {appliedUpdate && appliedUpdate.updated && (
+            <div className="p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[11px] text-emerald-200 font-medium">
+                  {restarting
+                    ? t.updateRestartingNote
+                    : t.updateInstalledRestart(appliedUpdate.installed_version)}
+                </span>
+                {appliedUpdate.sha256_verified && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/70 text-emerald-200">
+                    {t.updateVerifiedSha256}
+                  </span>
+                )}
+              </div>
+              {appliedUpdate.needs_restart && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={restarting}
+                    onClick={() => void handleRestartNow()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${restarting ? 'animate-spin' : ''}`} />
+                    <span>{t.updateRestartNowBtn}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
           {providers.map((p, idx) => (

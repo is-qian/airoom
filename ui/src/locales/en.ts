@@ -253,6 +253,28 @@ export const enMessages: TranslationMessages = {
   addProviderBtn: 'Add API Provider',
   customProviderDefaultName: 'Custom Compatible API',
   saveSettingsBtn: 'Save Settings',
+  updateSectionTitle: 'Version & Updates',
+  updateCurrentVersion: 'Current Version',
+  updateRepoLabel: 'GitHub Repository (owner/repo)',
+  updateRepoPlaceholder: 'is-qian/airoom',
+  updateMirrorLabel: 'Download Mirror / Proxy Prefix (optional)',
+  updateMirrorPlaceholder: 'Leave blank for direct GitHub, e.g. https://ghfast.top/',
+  updateIncludePrereleases: 'Include pre-releases',
+  updateCheckBtn: 'Check for Updates',
+  updateCheckingBtn: 'Checking...',
+  updateUpToDate: (ver: string) => `Already on the latest version (v${ver})`,
+  updateNoReleases: 'No published releases found in this repository yet',
+  updateAvailable: (ver: string) => `New release available: ${ver}`,
+  updateNowBtn: 'Download & Update',
+  updatingBtn: 'Updating...',
+  updateOpenReleaseBtn: 'View Release',
+  updateInstalledRestart: (ver: string) =>
+    `Updated to v${ver} on disk. Restart to run the new version.`,
+  updateRestartNowBtn: 'Restart Now',
+  updateRestartingNote: 'Restarting service and reloading page...',
+  updateReadOnlyHint:
+    'Executable directory is not writable by current user; download manually from Release page.',
+  updateVerifiedSha256: 'SHA256 verified',
 };
 
 export const enLocale: LocaleDefinition = {

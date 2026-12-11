@@ -73,9 +73,55 @@ export interface UploadProjectFileInput {
   data_base64: string;
 }
 
+export interface UpdateConfig {
+  repository: string;
+  mirror_prefix: string;
+  include_prereleases: boolean;
+}
+
+export interface AppUpdateInfo {
+  current_version: string;
+  binary_kind: string;
+  target_platform: string;
+  repository: string;
+  mirror_prefix: string;
+  include_prereleases: boolean;
+  executable_path: string;
+  can_self_replace: boolean;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  binary_kind: string;
+  target_platform: string;
+  repository: string;
+  latest_version: string | null;
+  latest_tag: string | null;
+  has_update: boolean;
+  release_url: string | null;
+  published_at: string | null;
+  release_notes: string | null;
+  asset_name: string | null;
+  download_url: string | null;
+  asset_size: number | null;
+  sha256: string | null;
+  executable_path: string;
+  can_self_replace: boolean;
+}
+
+export interface ApplyUpdateResult {
+  updated: boolean;
+  installed_version: string;
+  executable_path: string;
+  backup_path: string | null;
+  needs_restart: boolean;
+  sha256_verified: boolean;
+}
+
 export interface GlobalConfig {
   language?: string;
   remote_access?: RemoteAccessConfig;
+  update?: UpdateConfig;
   providers: ProviderConfig[];
   agent_templates: AgentTemplate[];
   default_max_auto_turns: number;

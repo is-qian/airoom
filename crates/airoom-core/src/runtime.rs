@@ -6,18 +6,20 @@ use crate::media::{
     decode_base64, encode_base64, hydrate_message_attachments, strip_data_url_prefix,
 };
 use crate::models::{
-    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
-    ProjectFilePreview, ProviderKind, Room, RoomAgentStats, RuntimeEvent, SearchHit,
-    SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus, UploadProjectFileInput,
-    UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, GlobalConfig,
+    Message, ProjectDirectory, ProjectEntry, ProjectFilePreview, ProviderKind, Room,
+    RoomAgentStats, RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus,
+    TerminalStatus, UpdateCheckResult, UpdateConfig, UploadProjectFileInput, UpsertAgentInput,
+    WorkspaceInfo, WorkspaceSnapshot,
 };
 use crate::orchestrator::RoomOrchestrator;
 use crate::terminal::TerminalManager;
 use crate::tools::serial::SerialManager;
+use crate::updater;
 use dashmap::DashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::sync::broadcast;
 
 pub struct WorkspaceRuntime {
@@ -33,6 +35,8 @@ pub struct AppRuntime {
     workspaces: DashMap<String, Arc<WorkspaceRuntime>>,
     unread_counts: DashMap<String, usize>,
     event_tx: broadcast::Sender<RuntimeEvent>,
+    binary_kind: String,
+    restart_handler: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl AppRuntime {
@@ -45,6 +49,8 @@ impl AppRuntime {
         let (event_tx, _) = broadcast::channel(512);
         let serial_manager = SerialManager::new(event_tx.clone());
         let terminal_manager = TerminalManager::new(event_tx.clone());
+        let detected_kind =
+            updater::detect_binary_kind(std::env::current_exe().ok().as_deref()).to_string();
         let runtime = Self {
             config_store,
             serial_manager,
@@ -52,8 +58,83 @@ impl AppRuntime {
             workspaces: DashMap::new(),
             unread_counts: DashMap::new(),
             event_tx,
+            binary_kind: detected_kind,
+            restart_handler: RwLock::new(None),
         };
         Ok(runtime)
+    }
+
+    pub fn with_binary_kind(mut self, binary_kind: impl Into<String>) -> Self {
+        self.binary_kind = binary_kind.into();
+        self
+    }
+
+    pub fn binary_kind(&self) -> &str {
+        &self.binary_kind
+    }
+
+    pub fn set_restart_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut guard) = self.restart_handler.write() {
+            *guard = Some(handler);
+        }
+    }
+
+    pub fn request_restart(&self) -> bool {
+        let handler = self
+            .restart_handler
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone());
+        if let Some(cb) = handler {
+            cb();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn resolve_update_config(
+        &self,
+        repository: Option<String>,
+        mirror_prefix: Option<String>,
+        include_prereleases: Option<bool>,
+    ) -> Result<UpdateConfig> {
+        let mut cfg = self.config_store.load_global_config()?.update;
+        if let Some(repo) = repository {
+            cfg.repository = repo;
+        }
+        if let Some(mirror) = mirror_prefix {
+            cfg.mirror_prefix = mirror;
+        }
+        if let Some(pre) = include_prereleases {
+            cfg.include_prereleases = pre;
+        }
+        Ok(cfg)
+    }
+
+    pub fn get_update_info(&self) -> Result<AppUpdateInfo> {
+        let cfg = self.config_store.load_global_config()?.update;
+        Ok(updater::build_app_update_info(&self.binary_kind, &cfg))
+    }
+
+    pub async fn check_for_updates(
+        &self,
+        repository: Option<String>,
+        mirror_prefix: Option<String>,
+        include_prereleases: Option<bool>,
+    ) -> Result<UpdateCheckResult> {
+        let cfg = self.resolve_update_config(repository, mirror_prefix, include_prereleases)?;
+        updater::check_for_updates(&self.binary_kind, &cfg).await
+    }
+
+    pub async fn apply_update(
+        &self,
+        repository: Option<String>,
+        mirror_prefix: Option<String>,
+        include_prereleases: Option<bool>,
+    ) -> Result<ApplyUpdateResult> {
+        let cfg = self.resolve_update_config(repository, mirror_prefix, include_prereleases)?;
+        updater::download_and_apply_update(&self.binary_kind, &cfg).await
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<RuntimeEvent> {

@@ -9,4 +9,5 @@ pub mod orchestrator;
 pub mod runtime;
 pub mod terminal;
 pub mod tools;
+pub mod updater;
 pub mod web;

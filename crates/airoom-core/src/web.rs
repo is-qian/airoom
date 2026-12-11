@@ -106,7 +106,11 @@ pub fn run_headless_serve(
     listen: &str,
     token: Option<String>,
     assets: AssetLookup,
+    binary_kind: &str,
 ) -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let initial_dir = match path {
         Some(p) if p.is_absolute() => p,
@@ -114,7 +118,18 @@ pub fn run_headless_serve(
         None => cwd,
     };
 
-    let runtime = Arc::new(AppRuntime::new()?);
+    let runtime = Arc::new(AppRuntime::new()?.with_binary_kind(binary_kind));
+    let restart_flag = Arc::new(AtomicBool::new(false));
+    let restart_notify = Arc::new(Notify::new());
+    {
+        let flag = Arc::clone(&restart_flag);
+        let notify = Arc::clone(&restart_notify);
+        runtime.set_restart_handler(Arc::new(move || {
+            flag.store(true, Ordering::SeqCst);
+            notify.notify_waiters();
+        }));
+    }
+
     let startup_workspace_id = runtime
         .open_workspace(&initial_dir)
         .ok()
@@ -154,10 +169,37 @@ pub fn run_headless_serve(
         println!("  Token: {}", handle.status.token);
         println!("Press Ctrl+C to stop.");
 
-        wait_for_shutdown_signal().await;
+        tokio::select! {
+            _ = wait_for_shutdown_signal() => {}
+            _ = restart_notify.notified() => {}
+        }
         handle.stop_and_wait().await;
-        Ok(())
-    })
+        Ok::<(), AiRoomError>(())
+    })?;
+
+    if restart_flag.load(Ordering::SeqCst) {
+        reexec_current_binary()?;
+    }
+    Ok(())
+}
+
+fn reexec_current_binary() -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&exe).args(&args).exec();
+        Err(AiRoomError::Other(format!(
+            "Failed to restart '{}': {err}",
+            exe.display()
+        )))
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::Command::new(&exe).args(&args).spawn()?;
+        std::process::exit(0);
+    }
 }
 
 async fn wait_for_shutdown_signal() {
@@ -788,6 +830,52 @@ async fn dispatch_api(
                 .set_serial_control_lines(ws_id, req.dtr, req.rts)
                 .await?;
             Ok((200, json!({ "ok": true })))
+        }
+        ("GET", [a, b, c]) if a == "api" && b == "update" && c == "info" => {
+            let info = runtime.get_update_info()?;
+            Ok((200, serde_json::to_value(info)?))
+        }
+        ("POST", [a, b, c]) if a == "api" && b == "update" && c == "check" => {
+            #[derive(Deserialize, Default)]
+            struct Body {
+                repository: Option<String>,
+                mirror_prefix: Option<String>,
+                include_prereleases: Option<bool>,
+            }
+            let req: Body = if body.is_empty() {
+                Body::default()
+            } else {
+                parse_json_body(body)?
+            };
+            let res = runtime
+                .check_for_updates(req.repository, req.mirror_prefix, req.include_prereleases)
+                .await?;
+            Ok((200, serde_json::to_value(res)?))
+        }
+        ("POST", [a, b, c]) if a == "api" && b == "update" && c == "apply" => {
+            #[derive(Deserialize, Default)]
+            struct Body {
+                repository: Option<String>,
+                mirror_prefix: Option<String>,
+                include_prereleases: Option<bool>,
+            }
+            let req: Body = if body.is_empty() {
+                Body::default()
+            } else {
+                parse_json_body(body)?
+            };
+            let res = runtime
+                .apply_update(req.repository, req.mirror_prefix, req.include_prereleases)
+                .await?;
+            Ok((200, serde_json::to_value(res)?))
+        }
+        ("POST", [a, b, c]) if a == "api" && b == "update" && c == "restart" => {
+            let rt_clone = Arc::clone(runtime);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(180)).await;
+                let _ = rt_clone.request_restart();
+            });
+            Ok((200, json!({ "restarting": true })))
         }
         ("GET", [a, b, c]) if a == "api" && b == "fs" && c == "list" => {
             let target = query

@@ -1,10 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use airoom_core::models::{
-    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
-    ProjectFilePreview, RemoteServerStatus, Room, SearchHit, SendImageInput, SerialPortInfo,
-    SerialSessionStatus, TerminalStatus, UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo,
-    WorkspaceSnapshot,
+    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, GlobalConfig,
+    Message, ProjectDirectory, ProjectEntry, ProjectFilePreview, RemoteServerStatus, Room,
+    SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus,
+    UpdateCheckResult, UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
 use airoom_core::web::{
@@ -675,6 +675,47 @@ fn send_system_notification(title: String, body: String) {
     desktop_notify::spawn_system_notification(title, body);
 }
 
+#[tauri::command]
+fn get_update_info(state: State<'_, DesktopState>) -> Result<AppUpdateInfo, String> {
+    state.runtime.get_update_info().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    state: State<'_, DesktopState>,
+    repository: Option<String>,
+    mirror_prefix: Option<String>,
+    include_prereleases: Option<bool>,
+) -> Result<UpdateCheckResult, String> {
+    state
+        .runtime
+        .check_for_updates(repository, mirror_prefix, include_prereleases)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn apply_update(
+    state: State<'_, DesktopState>,
+    repository: Option<String>,
+    mirror_prefix: Option<String>,
+    include_prereleases: Option<bool>,
+) -> Result<ApplyUpdateResult, String> {
+    state
+        .runtime
+        .apply_update(repository, mirror_prefix, include_prereleases)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn restart_app(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
+    if let Some(srv) = state.remote_server.lock().await.take() {
+        srv.stop_and_wait().await;
+    }
+    app.restart();
+}
+
 fn main() {
     let args = CliArgs::parse();
     if let Some(CliSubcommand::Serve {
@@ -683,7 +724,7 @@ fn main() {
         token,
     }) = args.command
     {
-        if let Err(err) = run_headless_serve(path, &listen, token, embedded_asset_lookup()) {
+        if let Err(err) = run_headless_serve(path, &listen, token, embedded_asset_lookup(), "airoom") {
             eprintln!("Failed to start airoom web server: {err}");
             std::process::exit(1);
         }
@@ -697,7 +738,11 @@ fn main() {
         None => cwd,
     };
 
-    let runtime = Arc::new(AppRuntime::new().expect("Failed to initialize airoom runtime"));
+    let runtime = Arc::new(
+        AppRuntime::new()
+            .expect("Failed to initialize airoom runtime")
+            .with_binary_kind("airoom"),
+    );
     let startup_workspace_id = runtime
         .open_workspace(&initial_dir)
         .ok()
@@ -766,6 +811,20 @@ fn main() {
             }
 
             let handle = app.handle().clone();
+            {
+                let restart_app_handle = app.handle().clone();
+                let restart_remote_srv = Arc::clone(&remote_for_setup);
+                rt_for_events.set_restart_handler(Arc::new(move || {
+                    let h = restart_app_handle.clone();
+                    let srv_lock = Arc::clone(&restart_remote_srv);
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(srv) = srv_lock.lock().await.take() {
+                            srv.stop_and_wait().await;
+                        }
+                        h.restart();
+                    });
+                }));
+            }
             let mut rx = rt_for_events.subscribe();
             tauri::async_runtime::spawn(async move {
                 while let Ok(ev) = rx.recv().await {
@@ -839,6 +898,10 @@ fn main() {
             configure_remote_access,
             set_unread_badge,
             send_system_notification,
+            get_update_info,
+            check_for_updates,
+            apply_update,
+            restart_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running airoom desktop application");

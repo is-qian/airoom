@@ -250,6 +250,28 @@ export const zhCnMessages: TranslationMessages = {
   addProviderBtn: '新增 API 提供商',
   customProviderDefaultName: '自定义兼容接口',
   saveSettingsBtn: '保存设置',
+  updateSectionTitle: '版本与更新',
+  updateCurrentVersion: '当前版本',
+  updateRepoLabel: '更新仓库（owner/repo 或完整 GitHub 地址）',
+  updateRepoPlaceholder: 'is-qian/airoom',
+  updateMirrorLabel: '下载加速 / 镜像前缀（可选）',
+  updateMirrorPlaceholder: '留空直连 GitHub，例如 https://ghfast.top/',
+  updateIncludePrereleases: '包含预发布版（Pre-release）',
+  updateCheckBtn: '检查更新',
+  updateCheckingBtn: '正在检查...',
+  updateUpToDate: (ver: string) => `当前已是最新版本 (v${ver})`,
+  updateNoReleases: '该仓库暂未发布任何 Release 版本',
+  updateAvailable: (ver: string) => `发现新版本：${ver}`,
+  updateNowBtn: '立即下载并更新',
+  updatingBtn: '正在下载替换...',
+  updateOpenReleaseBtn: '前往 Release 页面',
+  updateInstalledRestart: (ver: string) =>
+    `已将 v${ver} 替换写入磁盘，重启后即可生效。`,
+  updateRestartNowBtn: '立即重启生效',
+  updateRestartingNote: '正在重启服务并自动刷新页面...',
+  updateReadOnlyHint:
+    '当前程序所在目录无写入权限，请点击右侧前往 Release 页面手动下载更新。',
+  updateVerifiedSha256: 'SHA256 校验通过',
 };
 
 export const zhCnLocale: LocaleDefinition = {

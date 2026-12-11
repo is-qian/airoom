@@ -54,7 +54,13 @@ fn main() {
         None => (args.path, args.listen, args.token),
     };
 
-    if let Err(err) = run_headless_serve(path, &listen, token, embedded_asset_lookup()) {
+    if let Err(err) = run_headless_serve(
+        path,
+        &listen,
+        token,
+        embedded_asset_lookup(),
+        "airoom-server",
+    ) {
         eprintln!("Failed to start airoom-server: {err}");
         std::process::exit(1);
     }

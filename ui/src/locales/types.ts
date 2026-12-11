@@ -242,6 +242,26 @@ export interface TranslationMessages {
   addProviderBtn: string;
   customProviderDefaultName: string;
   saveSettingsBtn: string;
+  updateSectionTitle: string;
+  updateCurrentVersion: string;
+  updateRepoLabel: string;
+  updateRepoPlaceholder: string;
+  updateMirrorLabel: string;
+  updateMirrorPlaceholder: string;
+  updateIncludePrereleases: string;
+  updateCheckBtn: string;
+  updateCheckingBtn: string;
+  updateUpToDate: (ver: string) => string;
+  updateNoReleases: string;
+  updateAvailable: (ver: string) => string;
+  updateNowBtn: string;
+  updatingBtn: string;
+  updateOpenReleaseBtn: string;
+  updateInstalledRestart: (ver: string) => string;
+  updateRestartNowBtn: string;
+  updateRestartingNote: string;
+  updateReadOnlyHint: string;
+  updateVerifiedSha256: string;
 }
 
 export interface LocaleDefinition {

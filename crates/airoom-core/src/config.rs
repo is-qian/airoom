@@ -81,6 +81,10 @@ impl ConfigStore {
                 changed = true;
             }
         }
+        if cfg.update.repository.trim().is_empty() {
+            cfg.update.repository = "is-qian/airoom".to_string();
+            changed = true;
+        }
         if changed {
             let _ = self.save_global_config(&cfg);
         }
