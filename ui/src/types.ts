@@ -58,6 +58,21 @@ export interface ProjectDirectory {
   entries: ProjectEntry[];
 }
 
+export interface ProjectFilePreview {
+  path: string;
+  name: string;
+  size: number;
+  is_binary: boolean;
+  mime_type: string;
+  content: string;
+  truncated: boolean;
+}
+
+export interface UploadProjectFileInput {
+  name: string;
+  data_base64: string;
+}
+
 export interface GlobalConfig {
   language?: string;
   remote_access?: RemoteAccessConfig;

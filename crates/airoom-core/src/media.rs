@@ -74,7 +74,7 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn strip_data_url_prefix(raw: &str) -> (Option<String>, &str) {
+pub fn strip_data_url_prefix(raw: &str) -> (Option<String>, &str) {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("data:") {
         if let Some((meta, b64)) = rest.split_once(',') {

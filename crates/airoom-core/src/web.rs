@@ -1,6 +1,7 @@
 use crate::error::{AiRoomError, Result};
 use crate::models::{
-    CreateRoomInput, GlobalConfig, RemoteServerStatus, Room, SendImageInput, UpsertAgentInput,
+    CreateRoomInput, GlobalConfig, RemoteServerStatus, Room, SendImageInput,
+    UploadProjectFileInput, UpsertAgentInput,
 };
 use crate::runtime::AppRuntime;
 use serde::Deserialize;
@@ -427,6 +428,59 @@ async fn dispatch_api(
                 query.get("path").map(String::as_str),
             )?;
             Ok((200, serde_json::to_value(listing)?))
+        }
+        ("GET", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "project" && e == "file" =>
+        {
+            let preview = runtime.read_project_file(
+                ws_id,
+                query.get("path").map(String::as_str).unwrap_or(""),
+            )?;
+            Ok((200, serde_json::to_value(preview)?))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "project" && e == "upload" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                target_dir: String,
+                files: Vec<UploadProjectFileInput>,
+            }
+            let req: Body = parse_json_body(body)?;
+            let saved = runtime.save_uploaded_project_files(ws_id, &req.target_dir, req.files)?;
+            Ok((200, serde_json::to_value(saved)?))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "project" && e == "entry" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                parent_dir: String,
+                name: String,
+                is_dir: bool,
+            }
+            let req: Body = parse_json_body(body)?;
+            let entry = runtime.create_project_entry(ws_id, &req.parent_dir, &req.name, req.is_dir)?;
+            Ok((200, serde_json::to_value(entry)?))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "project" && e == "rename" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                path: String,
+                new_name: String,
+            }
+            let req: Body = parse_json_body(body)?;
+            let entry = runtime.rename_project_entry(ws_id, &req.path, &req.new_name)?;
+            Ok((200, serde_json::to_value(entry)?))
+        }
+        ("DELETE", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "project" && e == "entry" =>
+        {
+            let path = query.get("path").map(String::as_str).unwrap_or("");
+            runtime.delete_project_entry(ws_id, path)?;
+            Ok((200, json!({ "ok": true })))
         }
         ("DELETE", [a, b, ws_id]) if a == "api" && b == "workspaces" => {
             runtime.remove_workspace(ws_id)?;

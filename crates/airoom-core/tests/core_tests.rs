@@ -996,6 +996,21 @@ async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
         .unwrap()
         .contains(".airoom"));
 
+    std::fs::write(ws1.path().join("hello.rs"), "fn main() { println!(\"hi\"); }\n").unwrap();
+    let file_res = client
+        .get(format!(
+            "{base}/api/workspaces/{}/project/file?path=hello.rs",
+            snap.workspace.id
+        ))
+        .bearer_auth("secret-token-123")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(file_res.status().as_u16(), 200);
+    let file_body = file_res.text().await.unwrap();
+    assert!(file_body.contains("println!"));
+    assert!(file_body.contains("\"is_binary\":false"));
+
     // SSE stream connects and streams connected comment + events
     let sse_resp = client
         .get(format!("{base}/api/events"))
@@ -1019,4 +1034,94 @@ async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
     .await
     .unwrap();
     srv2.stop_and_wait().await;
+}
+
+#[test]
+fn project_file_preview_reads_text_binary_image_and_rejects_traversal() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    std::fs::create_dir_all(ws1.path().join("src")).unwrap();
+    std::fs::write(ws1.path().join("src/lib.rs"), "pub fn add(a: i32, b: i32) -> i32 { a + b }")
+        .unwrap();
+    std::fs::write(ws1.path().join("firmware.bin"), [0u8, 1, 2, 3, 255]).unwrap();
+    std::fs::write(ws1.path().join("logo.png"), [137u8, 80, 78, 71, 13, 10, 26, 10]).unwrap();
+
+    let text_prev = rt.read_project_file(&snap.workspace.id, "src/lib.rs").unwrap();
+    assert!(!text_prev.is_binary);
+    assert!(!text_prev.truncated);
+    assert_eq!(text_prev.path, "src/lib.rs");
+    assert_eq!(text_prev.name, "lib.rs");
+    assert!(text_prev.content.contains("pub fn add"));
+
+    let bin_prev = rt.read_project_file(&snap.workspace.id, "firmware.bin").unwrap();
+    assert!(bin_prev.is_binary);
+    assert!(bin_prev.content.is_empty());
+
+    let img_prev = rt.read_project_file(&snap.workspace.id, "logo.png").unwrap();
+    assert!(!img_prev.is_binary);
+    assert_eq!(img_prev.mime_type, "image/png");
+    assert!(img_prev.content.starts_with("data:image/png;base64,"));
+
+    let err = rt.read_project_file(&snap.workspace.id, "../outside.txt");
+    assert!(err.is_err());
+
+    let external = tempfile::tempdir().unwrap();
+    let ext_file = external.path().join("dropped.txt");
+    std::fs::write(&ext_file, "hello drop").unwrap();
+    let imported = rt
+        .import_project_paths(
+            &snap.workspace.id,
+            "src",
+            vec![ext_file.to_string_lossy().to_string()],
+        )
+        .unwrap();
+    assert_eq!(imported, vec!["src/dropped.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(ws1.path().join("src/dropped.txt")).unwrap(),
+        "hello drop"
+    );
+
+    let uploaded = rt
+        .save_uploaded_project_files(
+            &snap.workspace.id,
+            "",
+            vec![airoom_core::models::UploadProjectFileInput {
+                name: "uploaded.txt".to_string(),
+                data_base64: "aGVsbG8gdXBsb2Fk".to_string(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(uploaded, vec!["uploaded.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(ws1.path().join("uploaded.txt")).unwrap(),
+        "hello upload"
+    );
+
+    let created_dir = rt
+        .create_project_entry(&snap.workspace.id, "src", "drivers", true)
+        .unwrap();
+    assert!(created_dir.is_dir);
+    assert_eq!(created_dir.path, "src/drivers");
+
+    let created_file = rt
+        .create_project_entry(&snap.workspace.id, "src/drivers", "uart.rs", false)
+        .unwrap();
+    assert!(!created_file.is_dir);
+    assert_eq!(created_file.path, "src/drivers/uart.rs");
+
+    let renamed = rt
+        .rename_project_entry(&snap.workspace.id, "src/drivers/uart.rs", "spi.rs")
+        .unwrap();
+    assert_eq!(renamed.path, "src/drivers/spi.rs");
+    assert!(!ws1.path().join("src/drivers/uart.rs").exists());
+    assert!(ws1.path().join("src/drivers/spi.rs").is_file());
+
+    assert!(rt
+        .create_project_entry(&snap.workspace.id, "", "../escape.txt", false)
+        .is_err());
+    assert!(rt.delete_project_entry(&snap.workspace.id, "").is_err());
+
+    rt.delete_project_entry(&snap.workspace.id, "src/drivers")
+        .unwrap();
+    assert!(!ws1.path().join("src/drivers").exists());
 }

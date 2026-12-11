@@ -1,9 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use airoom_core::models::{
-    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProjectDirectory,
-    RemoteServerStatus, Room, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus,
-    UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
+    ProjectFilePreview, RemoteServerStatus, Room, SearchHit, SendImageInput, SerialPortInfo,
+    SerialSessionStatus, UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo,
+    WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
 use airoom_core::web::{generate_remote_token, start_web_server, AssetLookup, WebServerHandle};
@@ -151,6 +152,83 @@ fn list_project_directory(
     state
         .runtime
         .list_project_directory(&workspace_id, Some(&path))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_project_file(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    path: String,
+) -> Result<ProjectFilePreview, String> {
+    state
+        .runtime
+        .read_project_file(&workspace_id, &path)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn import_project_paths(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    target_dir: String,
+    source_paths: Vec<String>,
+) -> Result<Vec<String>, String> {
+    state
+        .runtime
+        .import_project_paths(&workspace_id, &target_dir, source_paths)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn upload_project_files(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    target_dir: String,
+    files: Vec<UploadProjectFileInput>,
+) -> Result<Vec<String>, String> {
+    state
+        .runtime
+        .save_uploaded_project_files(&workspace_id, &target_dir, files)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_project_entry(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    parent_dir: String,
+    name: String,
+    is_dir: bool,
+) -> Result<ProjectEntry, String> {
+    state
+        .runtime
+        .create_project_entry(&workspace_id, &parent_dir, &name, is_dir)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rename_project_entry(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    path: String,
+    new_name: String,
+) -> Result<ProjectEntry, String> {
+    state
+        .runtime
+        .rename_project_entry(&workspace_id, &path, &new_name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_project_entry(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    path: String,
+) -> Result<(), String> {
+    state
+        .runtime
+        .delete_project_entry(&workspace_id, &path)
         .map_err(|e| e.to_string())
 }
 
@@ -715,6 +793,12 @@ fn main() {
             open_workspace,
             get_workspace_snapshot,
             list_project_directory,
+            read_project_file,
+            import_project_paths,
+            upload_project_files,
+            create_project_entry,
+            rename_project_entry,
+            delete_project_entry,
             remove_workspace,
             set_workspace_color,
             reorder_workspaces,

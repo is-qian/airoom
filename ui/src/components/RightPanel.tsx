@@ -34,6 +34,7 @@ interface RightPanelProps {
   onClosePort: () => Promise<void>;
   onWriteSerial: (data: string, hexMode: boolean, appendNewline: boolean) => Promise<void>;
   onSetControlLines: (dtr: boolean | null, rts: boolean | null) => Promise<void>;
+  onInsertProjectPath: (relPath: string) => void;
 }
 
 export const RightPanel: React.FC<RightPanelProps> = ({
@@ -54,10 +55,11 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onClosePort,
   onWriteSerial,
   onSetControlLines,
+  onInsertProjectPath,
 }) => {
   const t = getT(lang);
   const [selectedPort, setSelectedPort] = useState(defaultPort ?? '');
-  const [panelMode, setPanelMode] = useState<'serial' | 'project'>('serial');
+  const [panelMode, setPanelMode] = useState<'serial' | 'project'>('project');
   const [baudRate, setBaudRate] = useState(defaultBaudRate || 115200);
   const [txInput, setTxInput] = useState('');
   const [hexMode, setHexMode] = useState(false);
@@ -112,7 +114,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
   if (collapsed) {
     return (
-      <aside className="w-10 shrink-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col items-center py-2.5 gap-3">
+      <aside className="w-11 shrink-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col items-center py-2.5 gap-2 overflow-y-auto">
         <button
           type="button"
           onClick={onToggleCollapse}
@@ -121,29 +123,54 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         >
           <PanelRightOpen className="w-4 h-4" />
         </button>
+        <div className="w-6 h-px bg-slate-800" />
         <button
           type="button"
-          onClick={onToggleCollapse}
-          title={t.expandRightPanel}
-          className="flex flex-col items-center gap-2 py-2 px-1 rounded-lg hover:bg-slate-800/60 text-slate-300 hover:text-white cursor-pointer transition-colors"
+          onClick={() => {
+            setPanelMode('project');
+            onToggleCollapse();
+          }}
+          title={t.projectDirectory}
+          className={`w-8 flex flex-col items-center gap-1.5 py-2 px-1 rounded-lg cursor-pointer transition-colors ${
+            panelMode === 'project'
+              ? 'bg-slate-800/80 text-blue-300 border border-blue-500/30'
+              : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
+          }`}
         >
-          {panelMode === 'serial' ? (
-            <Cable
-              className={`w-4 h-4 ${
-                serialStatus?.connected ? 'text-emerald-400' : 'text-slate-400'
-              }`}
-            />
-          ) : (
-            <FolderTree className="w-4 h-4 text-blue-400" />
-          )}
+          <FolderTree className="w-4 h-4 text-blue-400 shrink-0" />
+          <span
+            className="text-[11px] tracking-wider select-none"
+            style={{ writingMode: 'vertical-rl' }}
+          >
+            {t.projectDirectory}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setPanelMode('serial');
+            onToggleCollapse();
+          }}
+          title={t.serialWorkbench}
+          className={`w-8 flex flex-col items-center gap-1.5 py-2 px-1 rounded-lg cursor-pointer transition-colors ${
+            panelMode === 'serial'
+              ? 'bg-slate-800/80 text-emerald-300 border border-emerald-500/30'
+              : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
+          }`}
+        >
+          <Cable
+            className={`w-4 h-4 shrink-0 ${
+              serialStatus?.connected ? 'text-emerald-400' : 'text-slate-400'
+            }`}
+          />
           {serialStatus?.connected && (
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
           )}
           <span
-            className="text-[11px] text-slate-400 tracking-wider select-none"
+            className="text-[11px] tracking-wider select-none"
             style={{ writingMode: 'vertical-rl' }}
           >
-            {panelMode === 'serial' ? t.serialWorkbench : t.projectDirectory}
+            {t.serialTool}
           </span>
         </button>
       </aside>
@@ -159,18 +186,6 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         <div className="flex-1 min-w-0 grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-900/80">
           <button
             type="button"
-            onClick={() => setPanelMode('serial')}
-            className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] cursor-pointer ${
-              panelMode === 'serial'
-                ? 'bg-slate-800 text-emerald-300'
-                : 'text-slate-500 hover:text-slate-300'
-            }`}
-          >
-            <Cable className="w-3.5 h-3.5" />
-            <span className="truncate">{t.serialTool}</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setPanelMode('project')}
             className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] cursor-pointer ${
               panelMode === 'project'
@@ -180,6 +195,18 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           >
             <FolderTree className="w-3.5 h-3.5" />
             <span className="truncate">{t.projectDirectory}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanelMode('serial')}
+            className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] cursor-pointer ${
+              panelMode === 'serial'
+                ? 'bg-slate-800 text-emerald-300'
+                : 'text-slate-500 hover:text-slate-300'
+            }`}
+          >
+            <Cable className="w-3.5 h-3.5" />
+            <span className="truncate">{t.serialTool}</span>
           </button>
         </div>
         {panelMode === 'serial' && (
@@ -363,6 +390,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           workspaceId={workspaceId}
           workspaceName={workspaceName}
           active={panelMode === 'project'}
+          onInsertPath={onInsertProjectPath}
         />
       ) : null}
 

@@ -8,6 +8,8 @@ import type {
   GlobalConfig,
   Message,
   ProjectDirectory,
+  ProjectEntry,
+  ProjectFilePreview,
   RemoteDirListing,
   RemoteServerStatus,
   Room,
@@ -16,6 +18,7 @@ import type {
   SendImageInput,
   SerialPortInfo,
   SerialSessionStatus,
+  UploadProjectFileInput,
   UpsertAgentInput,
   WorkspaceInfo,
   WorkspaceSnapshot,
@@ -128,6 +131,87 @@ export const api = {
       ? invoke<ProjectDirectory>('list_project_directory', { workspaceId, path })
       : apiFetch<ProjectDirectory>(
           `/api/workspaces/${encodeURIComponent(workspaceId)}/project${qs({ path })}`,
+        ),
+
+  readProjectFile: (workspaceId: string, path: string) =>
+    isTauriEnv()
+      ? invoke<ProjectFilePreview>('read_project_file', { workspaceId, path })
+      : apiFetch<ProjectFilePreview>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/project/file${qs({ path })}`,
+        ),
+
+  importProjectPaths: (
+    workspaceId: string,
+    targetDir: string,
+    sourcePaths: string[],
+  ) =>
+    invoke<string[]>('import_project_paths', {
+      workspaceId,
+      targetDir,
+      sourcePaths,
+    }),
+
+  uploadProjectFiles: (
+    workspaceId: string,
+    targetDir: string,
+    files: UploadProjectFileInput[],
+  ) =>
+    isTauriEnv()
+      ? invoke<string[]>('upload_project_files', {
+          workspaceId,
+          targetDir,
+          files,
+        })
+      : apiFetch<string[]>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/project/upload`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ target_dir: targetDir, files }),
+          },
+        ),
+
+  createProjectEntry: (
+    workspaceId: string,
+    parentDir: string,
+    name: string,
+    isDir: boolean,
+  ) =>
+    isTauriEnv()
+      ? invoke<ProjectEntry>('create_project_entry', {
+          workspaceId,
+          parentDir,
+          name,
+          isDir,
+        })
+      : apiFetch<ProjectEntry>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/project/entry`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ parent_dir: parentDir, name, is_dir: isDir }),
+          },
+        ),
+
+  renameProjectEntry: (workspaceId: string, path: string, newName: string) =>
+    isTauriEnv()
+      ? invoke<ProjectEntry>('rename_project_entry', {
+          workspaceId,
+          path,
+          newName,
+        })
+      : apiFetch<ProjectEntry>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/project/rename`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ path, new_name: newName }),
+          },
+        ),
+
+  deleteProjectEntry: (workspaceId: string, path: string) =>
+    isTauriEnv()
+      ? invoke<void>('delete_project_entry', { workspaceId, path })
+      : apiFetch<void>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/project/entry${qs({ path })}`,
+          { method: 'DELETE' },
         ),
 
   removeWorkspace: (workspaceId: string) =>
@@ -458,6 +542,43 @@ export const api = {
     }
     return listen<string>('airoom://switch-workspace', (event) => {
       handler(event.payload);
+    });
+  },
+
+  listenDragDrop: (handler: (event: {
+    type: 'enter' | 'over' | 'drop' | 'leave';
+    paths?: string[];
+    position?: { x: number; y: number };
+  }) => void): Promise<UnlistenFn> => {
+    if (!isTauriEnv()) {
+      return Promise.resolve(() => {});
+    }
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+    const register = async () => {
+      type DragPayload = { paths?: string[]; position: { x: number; y: number } };
+      const fns = await Promise.all([
+        listen<DragPayload>('tauri://drag-enter', (ev) =>
+          handler({ type: 'enter', paths: ev.payload.paths, position: ev.payload.position }),
+        ),
+        listen<DragPayload>('tauri://drag-over', (ev) =>
+          handler({ type: 'over', position: ev.payload.position }),
+        ),
+        listen<DragPayload>('tauri://drag-drop', (ev) =>
+          handler({ type: 'drop', paths: ev.payload.paths, position: ev.payload.position }),
+        ),
+        listen<unknown>('tauri://drag-leave', () => handler({ type: 'leave' })),
+      ]);
+      if (disposed) {
+        fns.forEach((fn) => fn());
+      } else {
+        unlisteners.push(...fns);
+      }
+    };
+    void register();
+    return Promise.resolve(() => {
+      disposed = true;
+      unlisteners.forEach((fn) => fn());
     });
   },
 

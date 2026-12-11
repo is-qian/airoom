@@ -106,6 +106,11 @@ export const App: React.FC = () => {
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [insertTextRequest, setInsertTextRequest] = useState<{
+    seq: number;
+    text: string;
+  } | null>(null);
+  const insertSeqRef = useRef(0);
 
   // Modals
   const [editingAgent, setEditingAgent] = useState<Agent | null | undefined>(undefined); // undefined=closed, null=new
@@ -972,6 +977,7 @@ export const App: React.FC = () => {
         pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
         roomAgentStats={snapshot?.room_agent_stats ?? []}
         highlightedMessageId={highlightedMessageId}
+        insertTextRequest={insertTextRequest}
         onSendMessage={handleSendMessage}
         onTogglePause={(paused) => void handleTogglePause(paused)}
         onChangeRoutingMode={(mode, turns) => void handleChangeRoutingMode(mode, turns)}
@@ -1043,6 +1049,10 @@ export const App: React.FC = () => {
         onSetControlLines={async (dtr, rts) => {
           if (!activeWorkspaceId) return;
           await api.setSerialControlLines(activeWorkspaceId, dtr, rts);
+        }}
+        onInsertProjectPath={(relPath) => {
+          insertSeqRef.current += 1;
+          setInsertTextRequest({ seq: insertSeqRef.current, text: relPath });
         }}
       />
 

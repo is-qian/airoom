@@ -93,6 +93,23 @@ pub struct ProjectDirectory {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectFilePreview {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub is_binary: bool,
+    pub mime_type: String,
+    pub content: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadProjectFileInput {
+    pub name: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalConfig {
     #[serde(default = "default_language")]
     pub language: String,

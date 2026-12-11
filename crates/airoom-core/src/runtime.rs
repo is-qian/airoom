@@ -2,15 +2,19 @@ use crate::config::ConfigStore;
 use crate::db::WorkspaceDb;
 use crate::error::{AiRoomError, Result};
 use crate::llm::{estimate_text_tokens, infer_context_window};
-use crate::media::hydrate_message_attachments;
+use crate::media::{
+    decode_base64, encode_base64, hydrate_message_attachments, strip_data_url_prefix,
+};
 use crate::models::{
     Agent, AgentTurnTrace, CreateRoomInput, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
-    ProviderKind, Room, RoomAgentStats, RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo,
-    SerialSessionStatus, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    ProjectFilePreview, ProviderKind, Room, RoomAgentStats, RuntimeEvent, SearchHit,
+    SendImageInput, SerialPortInfo, SerialSessionStatus, UploadProjectFileInput,
+    UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use crate::orchestrator::RoomOrchestrator;
 use crate::tools::serial::SerialManager;
 use dashmap::DashMap;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -79,11 +83,11 @@ impl AppRuntime {
         self.snapshot_from_runtime(&ws_rt)
     }
 
-    pub fn list_project_directory(
+    fn resolve_workspace_path(
         &self,
         workspace_id: &str,
         path: Option<&str>,
-    ) -> Result<ProjectDirectory> {
+    ) -> Result<(PathBuf, PathBuf, PathBuf)> {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
         let root = std::fs::canonicalize(&ws_rt.info.path)?;
         let mut relative = PathBuf::new();
@@ -105,6 +109,15 @@ impl AppRuntime {
                 "Project path must stay inside the workspace".into(),
             ));
         }
+        Ok((root, relative, target))
+    }
+
+    pub fn list_project_directory(
+        &self,
+        workspace_id: &str,
+        path: Option<&str>,
+    ) -> Result<ProjectDirectory> {
+        let (_root, relative, target) = self.resolve_workspace_path(workspace_id, path)?;
         if !target.is_dir() {
             return Err(AiRoomError::InvalidInput(format!(
                 "Not a directory: {}",
@@ -144,6 +157,286 @@ impl AppRuntime {
             parent,
             entries,
         })
+    }
+
+    pub fn read_project_file(
+        &self,
+        workspace_id: &str,
+        path: &str,
+    ) -> Result<ProjectFilePreview> {
+        const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
+        const MAX_IMAGE_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
+
+        let (_root, relative, target) = self.resolve_workspace_path(workspace_id, Some(path))?;
+        if !target.is_file() {
+            return Err(AiRoomError::InvalidInput(format!(
+                "Not a file: {}",
+                relative.display()
+            )));
+        }
+
+        let rel_str = relative.to_string_lossy().replace('\\', "/");
+        let name = relative
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| rel_str.clone());
+        let size = std::fs::metadata(&target)?.len();
+
+        let ext = relative
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let image_mime = match ext.as_str() {
+            "png" => Some("image/png"),
+            "jpg" | "jpeg" => Some("image/jpeg"),
+            "webp" => Some("image/webp"),
+            "gif" => Some("image/gif"),
+            "bmp" => Some("image/bmp"),
+            "ico" => Some("image/x-icon"),
+            _ => None,
+        };
+
+        if let Some(mime) = image_mime {
+            if size > MAX_IMAGE_PREVIEW_BYTES {
+                return Ok(ProjectFilePreview {
+                    path: rel_str,
+                    name,
+                    size,
+                    is_binary: true,
+                    mime_type: mime.to_string(),
+                    content: String::new(),
+                    truncated: true,
+                });
+            }
+            let bytes = std::fs::read(&target)?;
+            return Ok(ProjectFilePreview {
+                path: rel_str,
+                name,
+                size,
+                is_binary: false,
+                mime_type: mime.to_string(),
+                content: format!("data:{mime};base64,{}", encode_base64(&bytes)),
+                truncated: false,
+            });
+        }
+
+        let mut file = std::fs::File::open(&target)?;
+        let mut buf = Vec::with_capacity((size as usize).min(MAX_TEXT_PREVIEW_BYTES));
+        file.by_ref()
+            .take(MAX_TEXT_PREVIEW_BYTES as u64)
+            .read_to_end(&mut buf)?;
+        let truncated = size > MAX_TEXT_PREVIEW_BYTES as u64;
+
+        if buf.contains(&0) {
+            return Ok(ProjectFilePreview {
+                path: rel_str,
+                name,
+                size,
+                is_binary: true,
+                mime_type: "application/octet-stream".to_string(),
+                content: String::new(),
+                truncated,
+            });
+        }
+
+        let text = match std::str::from_utf8(&buf) {
+            Ok(s) => s.to_string(),
+            Err(err) if truncated && err.error_len().is_none() => {
+                String::from_utf8_lossy(&buf[..err.valid_up_to()]).to_string()
+            }
+            Err(_) => {
+                return Ok(ProjectFilePreview {
+                    path: rel_str,
+                    name,
+                    size,
+                    is_binary: true,
+                    mime_type: "application/octet-stream".to_string(),
+                    content: String::new(),
+                    truncated,
+                });
+            }
+        };
+
+        Ok(ProjectFilePreview {
+            path: rel_str,
+            name,
+            size,
+            is_binary: false,
+            mime_type: "text/plain".to_string(),
+            content: text,
+            truncated,
+        })
+    }
+
+    pub fn import_project_paths(
+        &self,
+        workspace_id: &str,
+        target_dir: &str,
+        source_paths: Vec<String>,
+    ) -> Result<Vec<String>> {
+        let (root, rel_dir, dest_dir) = self.resolve_workspace_path(workspace_id, Some(target_dir))?;
+        if !dest_dir.is_dir() {
+            return Err(AiRoomError::InvalidInput(format!(
+                "Target is not a directory: {}",
+                rel_dir.display()
+            )));
+        }
+
+        let mut imported = Vec::new();
+        for raw_src in source_paths {
+            let trimmed = raw_src.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let src = std::fs::canonicalize(Path::new(trimmed))?;
+            let Some(file_name) = src.file_name() else {
+                continue;
+            };
+            let dest = dest_dir.join(file_name);
+            if src == dest {
+                continue;
+            }
+            if src.is_dir() {
+                if dest.starts_with(&src) {
+                    return Err(AiRoomError::InvalidInput(
+                        "Cannot copy a directory into itself".into(),
+                    ));
+                }
+                copy_dir_recursive(&src, &dest)?;
+            } else if src.is_file() {
+                std::fs::copy(&src, &dest)?;
+            } else {
+                continue;
+            }
+            if let Ok(rel) = dest.strip_prefix(&root) {
+                imported.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        Ok(imported)
+    }
+
+    pub fn save_uploaded_project_files(
+        &self,
+        workspace_id: &str,
+        target_dir: &str,
+        files: Vec<UploadProjectFileInput>,
+    ) -> Result<Vec<String>> {
+        const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
+        let (root, rel_dir, dest_dir) = self.resolve_workspace_path(workspace_id, Some(target_dir))?;
+        if !dest_dir.is_dir() {
+            return Err(AiRoomError::InvalidInput(format!(
+                "Target is not a directory: {}",
+                rel_dir.display()
+            )));
+        }
+
+        let mut saved = Vec::new();
+        for item in files {
+            let file_name = validate_single_entry_name(&item.name)?;
+            let (_mime, b64) = strip_data_url_prefix(&item.data_base64);
+            let bytes = decode_base64(b64)?;
+            if bytes.len() > MAX_UPLOAD_BYTES {
+                return Err(AiRoomError::InvalidInput(format!(
+                    "Uploaded file exceeds 50 MB limit: {}",
+                    item.name
+                )));
+            }
+            let dest = dest_dir.join(file_name);
+            std::fs::write(&dest, bytes)?;
+            if let Ok(rel) = dest.strip_prefix(&root) {
+                saved.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        Ok(saved)
+    }
+
+    pub fn create_project_entry(
+        &self,
+        workspace_id: &str,
+        parent_dir: &str,
+        name: &str,
+        is_dir: bool,
+    ) -> Result<ProjectEntry> {
+        let (root, rel_parent, parent_abs) =
+            self.resolve_workspace_path(workspace_id, Some(parent_dir))?;
+        if !parent_abs.is_dir() {
+            return Err(AiRoomError::InvalidInput(format!(
+                "Not a directory: {}",
+                rel_parent.display()
+            )));
+        }
+        let clean_name = validate_single_entry_name(name)?;
+        let target = parent_abs.join(&clean_name);
+        if target.exists() {
+            return Err(AiRoomError::InvalidInput(format!(
+                "Already exists: {clean_name}"
+            )));
+        }
+        if is_dir {
+            std::fs::create_dir(&target)?;
+        } else {
+            std::fs::File::create(&target)?;
+        }
+        let rel = target
+            .strip_prefix(&root)
+            .map_err(|_| AiRoomError::Permission("Path escaped workspace".into()))?;
+        Ok(ProjectEntry {
+            name: clean_name,
+            path: rel.to_string_lossy().replace('\\', "/"),
+            is_dir,
+        })
+    }
+
+    pub fn rename_project_entry(
+        &self,
+        workspace_id: &str,
+        path: &str,
+        new_name: &str,
+    ) -> Result<ProjectEntry> {
+        let (root, rel, target) = self.resolve_workspace_path(workspace_id, Some(path))?;
+        if rel.as_os_str().is_empty() || target == root {
+            return Err(AiRoomError::InvalidInput(
+                "Cannot rename workspace root directory".into(),
+            ));
+        }
+        let clean_name = validate_single_entry_name(new_name)?;
+        let parent = target.parent().ok_or_else(|| {
+            AiRoomError::InvalidInput("Cannot determine parent directory".into())
+        })?;
+        let dest = parent.join(&clean_name);
+        let is_dir = target.is_dir();
+        if dest != target {
+            if dest.exists() {
+                return Err(AiRoomError::InvalidInput(format!(
+                    "Target already exists: {clean_name}"
+                )));
+            }
+            std::fs::rename(&target, &dest)?;
+        }
+        let new_rel = dest
+            .strip_prefix(&root)
+            .map_err(|_| AiRoomError::Permission("Path escaped workspace".into()))?;
+        Ok(ProjectEntry {
+            name: clean_name,
+            path: new_rel.to_string_lossy().replace('\\', "/"),
+            is_dir,
+        })
+    }
+
+    pub fn delete_project_entry(&self, workspace_id: &str, path: &str) -> Result<()> {
+        let (root, rel, target) = self.resolve_workspace_path(workspace_id, Some(path))?;
+        if rel.as_os_str().is_empty() || target == root {
+            return Err(AiRoomError::InvalidInput(
+                "Cannot delete workspace root directory".into(),
+            ));
+        }
+        if target.is_dir() {
+            std::fs::remove_dir_all(&target)?;
+        } else {
+            std::fs::remove_file(&target)?;
+        }
+        Ok(())
     }
 
     pub fn remove_workspace(&self, workspace_id: &str) -> Result<()> {
@@ -493,4 +786,36 @@ impl AppRuntime {
     pub fn serial_manager(&self) -> &SerialManager {
         &self.serial_manager
     }
+}
+
+fn validate_single_entry_name(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+        return Err(AiRoomError::InvalidInput(format!(
+            "Invalid file or folder name: {name}"
+        )));
+    }
+    let mut comps = Path::new(trimmed).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(trimmed.to_string()),
+        _ => Err(AiRoomError::InvalidInput(format!(
+            "Invalid file or folder name: {name}"
+        ))),
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if file_type.is_file() {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }

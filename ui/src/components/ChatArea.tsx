@@ -53,6 +53,7 @@ interface ChatAreaProps {
   pendingApprovals: ApprovalRequest[];
   roomAgentStats: RoomAgentStats[];
   highlightedMessageId: string | null;
+  insertTextRequest?: { seq: number; text: string } | null;
   onSendMessage: (content: string, images?: SendImageInput[]) => Promise<void>;
   onTogglePause: (paused: boolean) => void;
   onChangeRoutingMode: (mode: RoutingMode, maxAutoTurns?: number) => void;
@@ -75,6 +76,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   pendingApprovals,
   roomAgentStats,
   highlightedMessageId,
+  insertTextRequest,
   onSendMessage,
   onTogglePause,
   onChangeRoutingMode,
@@ -100,10 +102,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mentionButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const lastInsertSeqRef = useRef(0);
 
   const currentRoomId = room?.id ?? '';
   const draft = currentRoomId ? (draftsByRoom[currentRoomId] ?? '') : '';
   const pendingImages = currentRoomId ? (imagesByRoom[currentRoomId] ?? []) : [];
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   const setRoomDraft = (roomId: string, value: string) => {
     if (!roomId) return;
@@ -266,6 +271,33 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setImageError(null);
     setIsDraggingFile(false);
   }, [room?.id]);
+
+  useEffect(() => {
+    if (!insertTextRequest || insertTextRequest.seq === lastInsertSeqRef.current) {
+      return;
+    }
+    if (!currentRoomId) return;
+    lastInsertSeqRef.current = insertTextRequest.seq;
+
+    const rawDraft = draftRef.current;
+    const input = inputRef.current;
+    const start = input?.selectionStart ?? rawDraft.length;
+    const end = input?.selectionEnd ?? rawDraft.length;
+    const before = rawDraft.slice(0, start);
+    const after = rawDraft.slice(end);
+    const needsLeadingSpace = before.length > 0 && !/[\s(\["'`]$/.test(before);
+    const needsTrailingSpace = after.length === 0 || !/^[\s)\]"',.;:!?]/.test(after);
+    const inserted = `${needsLeadingSpace ? ' ' : ''}${insertTextRequest.text}${needsTrailingSpace ? ' ' : ''}`;
+    const nextDraft = `${before}${inserted}${after}`;
+    const nextCursor = before.length + inserted.length;
+
+    setRoomDraft(currentRoomId, nextDraft);
+    requestAnimationFrame(() => {
+      if (!inputRef.current) return;
+      inputRef.current.focus();
+      inputRef.current.setSelectionRange(nextCursor, nextCursor);
+    });
+  }, [insertTextRequest, currentRoomId]);
 
   useEffect(() => {
     if (mentionFilter === null || filteredMentions.length === 0) return;
