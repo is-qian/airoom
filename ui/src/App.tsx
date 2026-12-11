@@ -54,6 +54,24 @@ import type {
 } from './types';
 
 const LAST_ROOM_STORAGE_KEY = 'airoom_last_room_by_ws';
+const LAST_WORKSPACE_STORAGE_KEY = 'airoom_last_workspace_id';
+
+function resolveInitialWorkspaceId(
+  wsList: WorkspaceInfo[],
+  startupWsId: string | null,
+): string | null {
+  if (!isTauriEnv() && !getDemoScene()) {
+    try {
+      const saved = window.localStorage.getItem(LAST_WORKSPACE_STORAGE_KEY);
+      if (saved && wsList.some((w) => w.id === saved)) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+  }
+  return startupWsId ?? wsList[0]?.id ?? null;
+}
 
 function loadSavedRoomMap(): Record<string, string> {
   if (getDemoScene()) return {};
@@ -196,6 +214,7 @@ export const App: React.FC = () => {
     setSnapshot(snap);
     setActiveWorkspaceId(wsId);
     setSerialStatus(snap.serial_status);
+    saveStoredValue(LAST_WORKSPACE_STORAGE_KEY, wsId);
 
     const savedRoomId = lastRoomByWsRef.current[wsId];
     const candidateRoomId =
@@ -321,7 +340,7 @@ export const App: React.FC = () => {
         setWorkspaces(wsList);
         await refreshPorts();
 
-        const targetId = startupWsId ?? wsList[0]?.id ?? null;
+        const targetId = resolveInitialWorkspaceId(wsList, startupWsId);
         if (targetId) {
           await loadWorkspace(targetId);
         }
@@ -596,7 +615,7 @@ export const App: React.FC = () => {
       unlistenEvents?.();
       unlistenSwitch?.();
     };
-  }, [loadWorkspace, refreshPorts, bumpRoomUnread]);
+  }, [loadWorkspace, refreshPorts, bumpRoomUnread, remoteAuthRequired]);
 
   // Search debounce
   useEffect(() => {
@@ -822,24 +841,53 @@ export const App: React.FC = () => {
       }
       setRemoteToken(candidate);
       setRemoteAuthRequired(false);
-      const [cfg, wsList, startupWsId] = await Promise.all([
-        api.getGlobalConfig(),
-        api.getInitialWorkspaces(),
-        api.getStartupWorkspaceId(),
-      ]);
-      setGlobalConfig(cfg);
-      setWorkspaces(wsList);
-      await refreshPorts();
-      const targetId = startupWsId ?? wsList[0]?.id ?? null;
-      if (targetId) {
-        await loadWorkspace(targetId);
-      }
     } catch {
       setRemoteLoginError(t.remoteLoginInvalid);
     } finally {
       setRemoteConnecting(false);
     }
   };
+
+  const pendingApprovalRoomIds = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const app of snapshot?.pending_approvals ?? []) {
+      if (app.status === 'pending') {
+        map[app.room_id] = (map[app.room_id] ?? 0) + 1;
+      }
+    }
+    return map;
+  }, [snapshot?.pending_approvals]);
+
+  const unreadByWorkspace = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [wsId, roomsMap] of Object.entries(unreadByWsAndRoom)) {
+      const sum = Object.values(roomsMap).reduce((a, b) => a + b, 0);
+      if (sum > 0) map[wsId] = sum;
+    }
+    return map;
+  }, [unreadByWsAndRoom]);
+
+  const unreadByRoom = useMemo(() => {
+    if (!activeWorkspaceId) return {};
+    return unreadByWsAndRoom[activeWorkspaceId] ?? {};
+  }, [unreadByWsAndRoom, activeWorkspaceId]);
+
+  const totalUnread = useMemo(() => {
+    return Object.values(unreadByWorkspace).reduce((a, b) => a + b, 0);
+  }, [unreadByWorkspace]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    const wsName = snapshot?.workspace.name ?? 'airoom';
+    document.title =
+      totalUnread > 0 ? `(${totalUnread}) airoom - ${wsName}` : `airoom - ${wsName}`;
+  }, [totalUnread, snapshot?.workspace.name, lang]);
+
+  useEffect(() => {
+    if (!getDemoScene()) {
+      void api.syncUnreadBadge(totalUnread);
+    }
+  }, [totalUnread]);
 
   if (!isTauriEnv() && !getDemoScene() && remoteAuthRequired) {
     return (
@@ -884,47 +932,6 @@ export const App: React.FC = () => {
       </div>
     );
   }
-
-  const pendingApprovalRoomIds = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const app of snapshot?.pending_approvals ?? []) {
-      if (app.status === 'pending') {
-        map[app.room_id] = (map[app.room_id] ?? 0) + 1;
-      }
-    }
-    return map;
-  }, [snapshot?.pending_approvals]);
-
-  const unreadByWorkspace = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const [wsId, roomsMap] of Object.entries(unreadByWsAndRoom)) {
-      const sum = Object.values(roomsMap).reduce((a, b) => a + b, 0);
-      if (sum > 0) map[wsId] = sum;
-    }
-    return map;
-  }, [unreadByWsAndRoom]);
-
-  const unreadByRoom = useMemo(() => {
-    if (!activeWorkspaceId) return {};
-    return unreadByWsAndRoom[activeWorkspaceId] ?? {};
-  }, [unreadByWsAndRoom, activeWorkspaceId]);
-
-  const totalUnread = useMemo(() => {
-    return Object.values(unreadByWorkspace).reduce((a, b) => a + b, 0);
-  }, [unreadByWorkspace]);
-
-  useEffect(() => {
-    document.documentElement.lang = lang;
-    const wsName = snapshot?.workspace.name ?? 'airoom';
-    document.title =
-      totalUnread > 0 ? `(${totalUnread}) airoom - ${wsName}` : `airoom - ${wsName}`;
-  }, [totalUnread, snapshot?.workspace.name, lang]);
-
-  useEffect(() => {
-    if (!getDemoScene()) {
-      void api.syncUnreadBadge(totalUnread);
-    }
-  }, [totalUnread]);
 
   return (
     <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden relative">
