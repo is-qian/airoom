@@ -98,6 +98,8 @@ Search past debugging logs, protocol notes, and AI conversations across the acti
 | **OpenAI-Compatible** | HTTP SSE (`/v1/chat/completions`) | Global `~/.airoom/config.json` | ✅ | ✅ (FS / Shell / Serial write gate) |
 | **Local Mock** | Built-in offline simulator | None required | ✅ | ✅ (Simulates tool & serial approval) |
 
+Desktop launches discover local CLIs through the user's interactive bash/zsh/sh `PATH`, including nvm-managed installations. If `claude --version` and `codex --version` work in a terminal, their default providers can launch them without absolute paths.
+
 ---
 
 ## Architecture & Data Layout

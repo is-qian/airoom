@@ -3,6 +3,7 @@ use crate::models::{ContextMessageSnapshot, ProviderConfig, ProviderKind, TokenU
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1028,6 +1029,9 @@ pub(crate) fn split_cli_tokens(input: &str) -> Vec<String> {
 pub(crate) fn build_augmented_path() -> String {
     let cur_path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs_list: Vec<PathBuf> = Vec::new();
+    if let Some(terminal_path) = terminal_path() {
+        extend_path_dirs(&mut dirs_list, &terminal_path);
+    }
     if let Some(home) = dirs::home_dir() {
         dirs_list.push(home.join(".local/bin"));
         dirs_list.push(home.join(".npm-global/bin"));
@@ -1039,14 +1043,73 @@ pub(crate) fn build_augmented_path() -> String {
         dirs_list.push(PathBuf::from("/opt/homebrew/sbin"));
         dirs_list.push(PathBuf::from("/usr/local/bin"));
     }
-    for existing in std::env::split_paths(&cur_path) {
+    extend_path_dirs(&mut dirs_list, &cur_path);
+    std::env::join_paths(&dirs_list)
+        .map(|joined| joined.to_string_lossy().to_string())
+        .unwrap_or_else(|_| cur_path.to_string_lossy().to_string())
+}
+
+fn extend_path_dirs(dirs_list: &mut Vec<PathBuf>, path: &OsString) {
+    for existing in std::env::split_paths(path) {
         if !dirs_list.contains(&existing) {
             dirs_list.push(existing);
         }
     }
-    std::env::join_paths(&dirs_list)
-        .map(|joined| joined.to_string_lossy().to_string())
-        .unwrap_or_else(|_| cur_path.to_string_lossy().to_string())
+}
+
+#[cfg(unix)]
+fn terminal_path() -> Option<OsString> {
+    let mut shells = Vec::new();
+    if let Some(shell) = std::env::var_os("SHELL") {
+        let shell = PathBuf::from(shell);
+        if matches!(
+            shell.file_name().and_then(|name| name.to_str()),
+            Some("bash" | "zsh" | "sh")
+        ) {
+            shells.push(shell);
+        }
+    }
+    for fallback in ["/bin/bash", "/bin/zsh", "/bin/sh"] {
+        let fallback = PathBuf::from(fallback);
+        if !shells.contains(&fallback) {
+            shells.push(fallback);
+        }
+    }
+    shells.iter().find_map(|shell| path_from_shell(shell))
+}
+
+#[cfg(not(unix))]
+fn terminal_path() -> Option<OsString> {
+    None
+}
+
+#[cfg(unix)]
+fn path_from_shell(shell: &Path) -> Option<OsString> {
+    let output = std::process::Command::new(shell)
+        .arg("-ic")
+        .arg("printf '\\n__AIROOM_PATH__%s\\n__AIROOM_PATH_END__\\n' \"$PATH\"")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_terminal_path(&output.stdout)
+}
+
+#[cfg(unix)]
+fn parse_terminal_path(stdout: &[u8]) -> Option<OsString> {
+    const START_MARKER: &str = "__AIROOM_PATH__";
+    const END_MARKER: &str = "__AIROOM_PATH_END__";
+
+    let stdout = std::str::from_utf8(stdout).ok()?;
+    let start = stdout.rfind(START_MARKER)? + START_MARKER.len();
+    let end = start + stdout.get(start..)?.find(END_MARKER)?;
+    let path = stdout
+        .get(start..end)?
+        .trim_matches(|ch| matches!(ch, '\r' | '\n'));
+    (!path.is_empty()).then(|| OsString::from(path))
 }
 
 /// Resolves `codex` (or an npm `codex.js` shim) directly to the native platform binary
@@ -1127,4 +1190,48 @@ async fn stream_mock_text(
         tokio::time::sleep(std::time::Duration::from_millis(12)).await;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod path_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn terminal_path_ignores_shell_startup_output() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let shell = temp_dir.path().join("fake-shell");
+        std::fs::write(
+            &shell,
+            "#!/bin/sh\nprintf 'startup noise\\n'\nprintf '\\n__AIROOM_PATH__%s\\n__AIROOM_PATH_END__\\n' '/terminal/bin:/shared/bin'\n",
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(&shell).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&shell, permissions).unwrap();
+
+        assert_eq!(
+            path_from_shell(&shell),
+            Some(OsString::from("/terminal/bin:/shared/bin"))
+        );
+    }
+
+    #[test]
+    fn terminal_path_precedes_inherited_path_without_duplicates() {
+        let mut dirs_list = Vec::new();
+        extend_path_dirs(
+            &mut dirs_list,
+            &OsString::from("/terminal/bin:/shared/bin"),
+        );
+        extend_path_dirs(&mut dirs_list, &OsString::from("/app/bin:/shared/bin"));
+
+        assert_eq!(
+            dirs_list,
+            vec![
+                PathBuf::from("/terminal/bin"),
+                PathBuf::from("/shared/bin"),
+                PathBuf::from("/app/bin")
+            ]
+        );
+    }
 }
