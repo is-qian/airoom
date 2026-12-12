@@ -238,7 +238,7 @@ export const zhCnMessages: TranslationMessages = {
   createGroupBtn: '创建群组',
   settingsTitle: '全局模型、API 与语言设置（全项目共用）',
   interfaceLangLabel: '界面语言',
-  interfaceLangDesc: '默认为英文。更改后新打开的工作区将使用对应语言初始化默认群聊。',
+  interfaceLangDesc: '默认为英文。更改后新项目将使用对应语言初始化默认成员、提示词和群聊。',
   providerMock: '本地模拟',
   providerCodex: '本地 Codex CLI',
   providerClaude: '本地 Claude CLI',

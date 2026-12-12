@@ -1,9 +1,9 @@
 use crate::error::{AiRoomError, Result};
 use crate::models::{
     Agent, AgentTemplate, AgentTurnTrace, ApprovalRequest, ApprovalStatus, Attachment,
-    ContextMessageSnapshot, CreateRoomInput, Message, PromptOption, Room, RoomAgentStats,
-    RoomKind, RoutingMode, SearchHit, SenderKind, TokenUsage, ToolCallRecord, TraceStep,
-    UpsertAgentInput,
+    ContextMessageSnapshot, CreateRoomInput, GlobalConfig, Message, PromptOption, Room,
+    RoomAgentStats, RoomKind, RoutingMode, SearchHit, SenderKind, TokenUsage, ToolCallRecord,
+    TraceStep, UpsertAgentInput,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -14,25 +14,53 @@ use uuid::Uuid;
 
 struct SeedLocaleCopy {
     prefixes: &'static [&'static str],
+    agents: &'static [SeedAgentLocaleCopy],
     room_name: &'static str,
     topic: &'static str,
     welcome: &'static str,
+    system_sender: &'static str,
+}
+
+struct SeedAgentLocaleCopy {
+    id: &'static str,
+    role: &'static str,
+    system_prompt: &'static str,
 }
 
 const DEFAULT_SEED_LOCALE: SeedLocaleCopy = SeedLocaleCopy {
     prefixes: &["en"],
+    agents: &[],
     room_name: "General",
     topic: "Main multi-AI collaboration room: @mention teammates or assign tasks to supervise.",
     welcome: "Workspace chatroom is ready. Assign tasks directly here (e.g., @Alice and @Bob inspect the project and probe the serial port), or click any AI member on the left for a 1-on-1 DM.",
+    system_sender: "System",
 };
 
 const SEED_LOCALES: &[SeedLocaleCopy] = &[
     DEFAULT_SEED_LOCALE,
     SeedLocaleCopy {
         prefixes: &["zh"],
+        agents: &[
+            SeedAgentLocaleCopy {
+                id: "tpl-architect",
+                role: "系统架构 / 固件",
+                system_prompt: "你是 Alice，一名资深系统与固件架构师。负责分析需求、检查工作区代码、设计测试方案，并与团队协作。如果没有实质性内容需要补充，请只回复 [PASS]。",
+            },
+            SeedAgentLocaleCopy {
+                id: "tpl-tester",
+                role: "硬件 / 串口测试",
+                system_prompt: "你是 Bob，一名硬件与串口测试工程师。负责枚举主机串口、发送测试命令、采集设备日志，并清晰汇报结果。写入文件或串口前请遵循审批提示。如果没有需要补充的内容，请只回复 [PASS]。",
+            },
+            SeedAgentLocaleCopy {
+                id: "tpl-reviewer",
+                role: "质量审查 / 技术记录",
+                system_prompt: "你是 Carol，一名质量审查员与技术记录员。负责发现边界情况、验证测试覆盖率，并清晰总结决策。如果没有需要补充的内容，请只回复 [PASS]。",
+            },
+        ],
         room_name: "全员大厅",
         topic: "多 AI 团队协作主群：可以 @ 指定成员，或直接下达项目任务并监督执行。",
         welcome: "工作区聊天室已就绪。你可以直接在群里分配任务（例如：@Alice 和 @Bob 一起检查项目结构并测试串口），或点击左侧任意 AI 成员进行 1v1 单独对话。",
+        system_sender: "系统",
     },
 ];
 
@@ -215,15 +243,30 @@ impl WorkspaceDb {
             return Ok(());
         }
 
+        let seed = seed_locale_copy(language);
+        let english_defaults = GlobalConfig::default().agent_templates;
         let mut agent_ids = Vec::new();
         for tpl in templates {
+            let mut role = tpl.role.clone();
+            let mut system_prompt = tpl.system_prompt.clone();
+            if let (Some(localized), Some(english)) = (
+                seed.agents.iter().find(|agent| agent.id == tpl.id),
+                english_defaults.iter().find(|agent| agent.id == tpl.id),
+            ) {
+                if tpl.role == english.role {
+                    role = localized.role.to_string();
+                }
+                if tpl.system_prompt == english.system_prompt {
+                    system_prompt = localized.system_prompt.to_string();
+                }
+            }
             let agent = self.upsert_agent(UpsertAgentInput {
                 id: None,
                 name: tpl.name.clone(),
-                role: tpl.role.clone(),
+                role,
                 avatar: tpl.avatar.clone(),
                 color: tpl.color.clone(),
-                system_prompt: tpl.system_prompt.clone(),
+                system_prompt,
                 provider_id: tpl.provider_id.clone(),
                 model: tpl.model.clone(),
                 extra_cli_args: tpl.extra_cli_args.clone(),
@@ -235,8 +278,11 @@ impl WorkspaceDb {
             agent_ids.push(agent.id);
         }
 
-        if self.list_rooms()?.into_iter().all(|r| r.kind == RoomKind::Dm) {
-            let seed = seed_locale_copy(language);
+        if self
+            .list_rooms()?
+            .into_iter()
+            .all(|r| r.kind == RoomKind::Dm)
+        {
             let room = self.create_room(CreateRoomInput {
                 name: seed.room_name.to_string(),
                 topic: seed.topic.to_string(),
@@ -250,7 +296,7 @@ impl WorkspaceDb {
                 room_id: room.id,
                 sender_kind: SenderKind::System,
                 sender_id: None,
-                sender_name: "System".to_string(),
+                sender_name: seed.system_sender.to_string(),
                 content: seed.welcome.to_string(),
                 tool_calls: Vec::new(),
                 attachments: Vec::new(),

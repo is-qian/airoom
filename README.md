@@ -41,7 +41,7 @@ Run `airoom` inside any local project directory to launch the desktop workspace 
 ## Key Features
 
 * **Multi-AI Group Channels & Inter-Agent Collaboration**
-  * Create multiple topic-specific group channels alongside the auto-populated `#General` (`#全员大厅` in Chinese workspaces) room; newly added AI agents automatically join `#General`.
+  * Create multiple topic-specific group channels alongside the auto-populated `#General` (`#全员大厅` in Chinese workspaces) room; default agent roles, prompts, and welcome messages follow the selected language, and newly added AI agents automatically join `#General`.
   * Type `@` with keyboard `↑` / `↓` / `Enter` navigation to target teammates; agents can also `@mention` each other to drive multi-step division of labor (e.g., Architect `@Coder` → `@Reviewer` → summary).
   * Collapsible tool-call badges summarize multi-step CLI/tool runs (`completed` / `running` / `error`) without cluttering the discussion stream, while preserving expandable step-by-step details.
 * **1-on-1 Direct Messages, Token/Context Tracking & Execution Inspector**

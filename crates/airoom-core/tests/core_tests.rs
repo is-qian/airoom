@@ -805,6 +805,13 @@ async fn language_config_defaults_to_en_and_switches_seed_rooms() {
 
     let mut zh_cfg = cfg;
     zh_cfg.language = "zh-CN".to_string();
+    let carol = zh_cfg
+        .agent_templates
+        .iter_mut()
+        .find(|template| template.id == "tpl-reviewer")
+        .unwrap();
+    carol.role = "自定义审查角色".to_string();
+    carol.system_prompt = "自定义审查提示词".to_string();
     store.save_global_config(&zh_cfg).unwrap();
 
     let rt_zh = AppRuntime::with_config_store(store).unwrap();
@@ -814,6 +821,36 @@ async fn language_config_defaults_to_en_and_switches_seed_rooms() {
         .rooms
         .iter()
         .any(|r| r.kind == RoomKind::Group && r.name == "全员大厅"));
+    let alice = snap_zh
+        .agents
+        .iter()
+        .find(|agent| agent.name == "Alice")
+        .unwrap();
+    assert_eq!(alice.role, "系统架构 / 固件");
+    assert!(alice.system_prompt.starts_with("你是 Alice"));
+    let bob = snap_zh
+        .agents
+        .iter()
+        .find(|agent| agent.name == "Bob")
+        .unwrap();
+    assert_eq!(bob.role, "硬件 / 串口测试");
+    assert!(bob.system_prompt.starts_with("你是 Bob"));
+    let carol = snap_zh
+        .agents
+        .iter()
+        .find(|agent| agent.name == "Carol")
+        .unwrap();
+    assert_eq!(carol.role, "自定义审查角色");
+    assert_eq!(carol.system_prompt, "自定义审查提示词");
+    let group = snap_zh
+        .rooms
+        .iter()
+        .find(|room| room.kind == RoomKind::Group)
+        .unwrap();
+    let messages = rt_zh
+        .list_messages(&snap_zh.workspace.id, &group.id, 10)
+        .unwrap();
+    assert_eq!(messages[0].sender_name, "系统");
 }
 
 #[tokio::test]

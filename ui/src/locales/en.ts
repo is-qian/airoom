@@ -241,7 +241,7 @@ export const enMessages: TranslationMessages = {
   settingsTitle: 'Global Models, API & Language Settings',
   interfaceLangLabel: 'Interface Language',
   interfaceLangDesc:
-    'English is the default. Newly opened workspaces seed #General (EN) or localized channels.',
+    'English is the default. New workspaces use the selected language for default agents, prompts, and channels.',
   providerMock: 'Local Mock',
   providerCodex: 'Local Codex CLI',
   providerClaude: 'Local Claude CLI',
