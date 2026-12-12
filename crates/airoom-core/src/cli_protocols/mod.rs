@@ -155,13 +155,13 @@ pub(crate) struct SpawnedCli {
     pub stderr_task: tokio::task::JoinHandle<String>,
 }
 
-pub(crate) fn spawn_ndjson_cli(
+pub(crate) async fn spawn_ndjson_cli(
     raw_bin: &str,
     args: &[String],
     workspace_root: &Path,
     use_codex_shim_resolver: bool,
 ) -> Result<SpawnedCli> {
-    let child_path = build_augmented_path();
+    let child_path = build_augmented_path().await;
     let (resolved_bin, managed_pkg_root) = if use_codex_shim_resolver {
         resolve_codex_executable(raw_bin, &child_path)
     } else {

@@ -34,7 +34,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     }
 
     let cli_command = format!("{raw_bin} {}", spawn_args.join(" "));
-    let mut proc = spawn_ndjson_cli(raw_bin, &spawn_args, ctx.workspace_root, false)?;
+    let mut proc = spawn_ndjson_cli(raw_bin, &spawn_args, ctx.workspace_root, false).await?;
 
     // 1. initialize
     write_ndjson(
