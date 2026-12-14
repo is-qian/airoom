@@ -1189,7 +1189,7 @@ async fn workspace_terminal_runs_in_project_dir_and_streams_output() {
 
     let st = rt.start_terminal(&snap.workspace.id, 80, 24).unwrap();
     assert!(st.running);
-    assert_eq!(st.cwd, ws1.path().to_string_lossy());
+    assert_eq!(st.cwd, snap.workspace.path);
 
     rt.write_terminal(&snap.workspace.id, "pwd && echo AIROOM_PTY_OK\n")
         .unwrap();
