@@ -410,6 +410,18 @@ async fn set_room_paused(
 }
 
 #[tauri::command]
+async fn cancel_room(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: String,
+) -> Result<bool, String> {
+    state
+        .runtime
+        .cancel_room(&workspace_id, &room_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn resolve_approval(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -900,6 +912,7 @@ fn main() {
             update_room,
             delete_room,
             set_room_paused,
+            cancel_room,
             resolve_approval,
             resolve_interaction,
             search_messages,

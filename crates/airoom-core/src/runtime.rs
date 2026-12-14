@@ -749,6 +749,11 @@ impl AppRuntime {
         ws_rt.db.delete_room(room_id)
     }
 
+    pub fn cancel_room(&self, workspace_id: &str, room_id: &str) -> Result<bool> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        Ok(ws_rt.orchestrator.cancel_room(room_id))
+    }
+
     pub fn set_room_paused(&self, workspace_id: &str, room_id: &str, paused: bool) -> Result<Room> {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
         if paused {

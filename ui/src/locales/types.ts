@@ -264,6 +264,8 @@ export interface TranslationMessages {
   updateVerifiedSha256: string;
   updateReleaseNotesTitle: string;
   wrapLinesBtn: string;
+  stopBtn: string;
+  stopBtnTitle: string;
 }
 
 export interface LocaleDefinition {

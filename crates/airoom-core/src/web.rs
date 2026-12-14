@@ -722,6 +722,12 @@ async fn dispatch_api(
             let room = runtime.set_room_paused(ws_id, room_id, req.paused)?;
             Ok((200, serde_json::to_value(room)?))
         }
+        ("POST", [a, b, ws_id, d, room_id, f])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "cancel" =>
+        {
+            let canceled = runtime.cancel_room(ws_id, room_id)?;
+            Ok((200, json!({ "canceled": canceled })))
+        }
         ("POST", [a, b, ws_id, d, approval_id])
             if a == "api" && b == "workspaces" && d == "interactions" =>
         {

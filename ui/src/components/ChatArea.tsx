@@ -13,6 +13,7 @@ import {
   Quote,
   Send,
   ShieldAlert,
+  Square,
   Trash2,
   User,
   Users,
@@ -108,7 +109,9 @@ interface ChatAreaProps {
   roomAgentStats: RoomAgentStats[];
   highlightedMessageId: string | null;
   insertTextRequest?: { seq: number; text: string } | null;
+  isRunning?: boolean;
   onSendMessage: (content: string, images?: SendImageInput[]) => Promise<void>;
+  onStopExecution?: () => void;
   onTogglePause: (paused: boolean) => void;
   onChangeRoutingMode: (mode: RoutingMode, maxAutoTurns?: number) => void;
   onEditRoom: (room: Room) => void;
@@ -131,7 +134,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   roomAgentStats,
   highlightedMessageId,
   insertTextRequest,
+  isRunning = false,
   onSendMessage,
+  onStopExecution,
   onTogglePause,
   onChangeRoutingMode,
   onEditRoom,
@@ -999,6 +1004,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             }
             className="flex-1 bg-slate-950 text-sm leading-5 text-white placeholder-slate-400 outline-none resize-none px-1.5 py-1 overflow-y-auto"
           />
+          {isRunning && onStopExecution && (
+            <button
+              type="button"
+              title={t.stopBtnTitle}
+              onClick={onStopExecution}
+              className="px-3 py-2 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+              <span>{t.stopBtn}</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={(!draft.trim() && pendingImages.length === 0) || sending}

@@ -332,6 +332,17 @@ export const api = {
           },
         ),
 
+  cancelRoom: (workspaceId: string, roomId: string) =>
+    isTauriEnv()
+      ? invoke<boolean>('cancel_room', { workspaceId, roomId })
+      : apiFetch<{ canceled: boolean }>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/cancel`,
+          {
+            method: 'POST',
+            body: '{}',
+          },
+        ).then((res) => res.canceled),
+
   resolveApproval: (workspaceId: string, approvalId: string, approved: boolean) =>
     isTauriEnv()
       ? invoke<void>('resolve_approval', { workspaceId, approvalId, approved })

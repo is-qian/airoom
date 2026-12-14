@@ -109,6 +109,7 @@ export const App: React.FC = () => {
   const [terminalOutputByWs, setTerminalOutputByWs] = useState<Record<string, string>>({});
 
   const [agentStatuses, setAgentStatuses] = useState<Record<string, string>>({});
+  const [runningAgentsByRoom, setRunningAgentsByRoom] = useState<Record<string, string[]>>({});
   const [unreadByWsAndRoom, setUnreadByWsAndRoom] = useState<
     Record<string, Record<string, number>>
   >({});
@@ -518,7 +519,31 @@ export const App: React.FC = () => {
             break;
           }
           case 'agent_status_changed': {
-            setAgentStatuses((prev) => ({ ...prev, [ev.agent_id]: ev.status }));
+            if (ev.workspace_id === activeWsRef.current) {
+              setAgentStatuses((prev) => ({ ...prev, [ev.agent_id]: ev.status }));
+            }
+            setRunningAgentsByRoom((prev) => {
+              const wsPrefix = `${ev.workspace_id}:`;
+              const next: Record<string, string[]> = {};
+              for (const [key, list] of Object.entries(prev)) {
+                if (!key.startsWith(wsPrefix)) {
+                  next[key] = list;
+                } else {
+                  const filtered = list.filter((id) => id !== ev.agent_id);
+                  if (filtered.length > 0) {
+                    next[key] = filtered;
+                  }
+                }
+              }
+              if (ev.status !== 'idle' && ev.status !== 'error' && ev.room_id) {
+                const roomKey = `${ev.workspace_id}:${ev.room_id}`;
+                const cur = next[roomKey] ?? [];
+                if (!cur.includes(ev.agent_id)) {
+                  next[roomKey] = [...cur, ev.agent_id];
+                }
+              }
+              return next;
+            });
             break;
           }
           case 'approval_requested': {
@@ -741,6 +766,18 @@ export const App: React.FC = () => {
         ? { ...prev, rooms: prev.rooms.map((r) => (r.id === updated.id ? updated : r)) }
         : prev,
     );
+  };
+
+  const handleStopExecution = async () => {
+    if (!activeWorkspaceId || !activeRoomId) return;
+    const roomKey = `${activeWorkspaceId}:${activeRoomId}`;
+    setRunningAgentsByRoom((prev) => {
+      if (!(roomKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[roomKey];
+      return next;
+    });
+    await api.cancelRoom(activeWorkspaceId, activeRoomId);
   };
 
   const handleChangeRoutingMode = async (mode: RoutingMode, maxAutoTurns?: number) => {
@@ -1008,7 +1045,18 @@ export const App: React.FC = () => {
         roomAgentStats={snapshot?.room_agent_stats ?? []}
         highlightedMessageId={highlightedMessageId}
         insertTextRequest={insertTextRequest}
+        isRunning={
+          Boolean(
+            activeWorkspaceId &&
+              activeRoomId &&
+              ((runningAgentsByRoom[`${activeWorkspaceId}:${activeRoomId}`]?.length ?? 0) > 0 ||
+                (snapshot?.pending_approvals ?? []).some(
+                  (a) => a.room_id === activeRoomId && a.status === 'pending',
+                )),
+          )
+        }
         onSendMessage={handleSendMessage}
+        onStopExecution={() => void handleStopExecution()}
         onTogglePause={(paused) => void handleTogglePause(paused)}
         onChangeRoutingMode={(mode, turns) => void handleChangeRoutingMode(mode, turns)}
         onEditRoom={(room) => setEditingGroup(room)}

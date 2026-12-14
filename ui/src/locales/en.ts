@@ -277,6 +277,8 @@ export const enMessages: TranslationMessages = {
   updateVerifiedSha256: 'SHA256 verified',
   updateReleaseNotesTitle: 'Update Content / Changelog',
   wrapLinesBtn: 'Wrap',
+  stopBtn: 'Stop',
+  stopBtnTitle: 'Stop current AI turn without pausing the room',
 };
 
 export const enLocale: LocaleDefinition = {

@@ -1213,3 +1213,127 @@ async fn workspace_terminal_runs_in_project_dir_and_streams_output() {
     let closed = rt.close_terminal(&snap.workspace.id).unwrap();
     assert!(!closed.running);
 }
+
+#[tokio::test]
+async fn cancel_room_stops_active_turn_without_pausing_room() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+
+    let slow_claude = ws1.path().join("slow_claude.py");
+    std::fs::write(
+        &slow_claude,
+        r#"#!/usr/bin/env python3
+import json, sys, time
+
+req = json.loads(sys.stdin.readline())
+prompt = req["message"]["content"]
+if "SLOW" in prompt and "FAST" not in prompt:
+    print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "开始处理中..."}}}), flush=True)
+    time.sleep(20)
+else:
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "CANCEL后恢复正常"}), flush=True)
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&slow_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut cfg = rt.get_global_config().unwrap();
+    cfg.providers
+        .iter_mut()
+        .find(|p| p.id == "claude-cli")
+        .unwrap()
+        .base_url = slow_claude.to_string_lossy().to_string();
+    rt.save_global_config(cfg).unwrap();
+
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    let agent = rt
+        .upsert_agent(
+            &snap.workspace.id,
+            UpsertAgentInput {
+                id: None,
+                name: "SlowClaude".to_string(),
+                role: "Tester".to_string(),
+                avatar: "🟠".to_string(),
+                color: "#f97316".to_string(),
+                system_prompt: "test".to_string(),
+                provider_id: "claude-cli".to_string(),
+                model: "glm-5.4".to_string(),
+                extra_cli_args: String::new(),
+                can_use_fs: false,
+                can_use_shell: false,
+                can_use_serial: false,
+                require_approval_for_write: false,
+            },
+        )
+        .unwrap();
+
+    let mut rx = rt.subscribe();
+    rt.send_message(&snap.workspace.id, &agent.dm_room_id, "请执行 SLOW 任务", None)
+        .await
+        .unwrap();
+
+    // Wait until streaming delta starts so turn is genuinely in-flight
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(RuntimeEvent::MessageDelta { room_id, .. }) = rx.recv().await {
+                if room_id == agent.dm_room_id {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(rt.cancel_room(&snap.workspace.id, &agent.dm_room_id).unwrap());
+
+    // Ensure agent returns to idle without emitting RuntimeEvent::Error
+    let got_idle = timeout(Duration::from_secs(5), async {
+        loop {
+            match rx.recv().await {
+                Ok(RuntimeEvent::Error { message, .. }) => {
+                    panic!("unexpected RuntimeEvent::Error on manual cancel: {message}");
+                }
+                Ok(RuntimeEvent::AgentStatusChanged {
+                    agent_id, status, ..
+                }) if agent_id == agent.id && status == "idle" => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(got_idle);
+
+    // Room must remain unpaused so a follow-up message works immediately
+    let snap_after = rt.get_workspace_snapshot(&snap.workspace.id).unwrap();
+    let dm_room = snap_after
+        .rooms
+        .into_iter()
+        .find(|r| r.id == agent.dm_room_id)
+        .unwrap();
+    assert!(!dm_room.is_paused);
+
+    rt.send_message(&snap.workspace.id, &agent.dm_room_id, "FAST", None)
+        .await
+        .unwrap();
+    let got_reply = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(RuntimeEvent::MessageCompleted { message, .. }) = rx.recv().await {
+                if message.room_id == agent.dm_room_id
+                    && message.content.contains("CANCEL后恢复正常")
+                {
+                    return true;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(got_reply);
+}

@@ -274,6 +274,8 @@ export const zhCnMessages: TranslationMessages = {
   updateVerifiedSha256: 'SHA256 校验通过',
   updateReleaseNotesTitle: '更新内容 / 改动摘要',
   wrapLinesBtn: '换行',
+  stopBtn: '停止',
+  stopBtnTitle: '立即中止当前 AI 生成（不会锁定/暂停房间）',
 };
 
 export const zhCnLocale: LocaleDefinition = {

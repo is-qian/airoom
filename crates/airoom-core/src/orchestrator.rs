@@ -56,10 +56,21 @@ impl RoomOrchestrator {
         }
     }
 
-    pub fn cancel_room(&self, room_id: &str) {
-        if let Some((_, tok)) = self.active_cancels.remove(room_id) {
+    pub fn cancel_room(&self, room_id: &str) -> bool {
+        let was_active = if let Some((_, tok)) = self.active_cancels.remove(room_id) {
             tok.cancel();
+            true
+        } else {
+            false
+        };
+        if let Ok(pending) = self.db.list_pending_approvals() {
+            for req in pending {
+                if req.room_id == room_id {
+                    let _ = self.resolve_interaction(&req.id, false, None);
+                }
+            }
         }
+        was_active
     }
 
     pub fn resolve_approval(&self, approval_id: &str, approved: bool) -> Result<()> {
@@ -199,6 +210,9 @@ impl RoomOrchestrator {
         let result = self.run_room_loop_inner(room_id, trigger_text, &cancel).await;
 
         self.active_cancels.remove(room_id);
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         result
     }
 
@@ -504,7 +518,17 @@ impl RoomOrchestrator {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = stream_forwarder.await;
-                    trace_steps.push(make_step("error", "Model call failed", &e.to_string(), "error"));
+                    let is_canceled = cancel.is_cancelled();
+                    trace_steps.push(make_step(
+                        if is_canceled { "canceled" } else { "error" },
+                        if is_canceled {
+                            "Execution canceled by user"
+                        } else {
+                            "Model call failed"
+                        },
+                        &e.to_string(),
+                        if is_canceled { "canceled" } else { "error" },
+                    ));
                     let err_trace = AgentTurnTrace {
                         id: trace_id.clone(),
                         room_id: room.id.clone(),
@@ -513,7 +537,11 @@ impl RoomOrchestrator {
                         provider_kind: provider_label.clone(),
                         model: effective_model.clone(),
                         cli_command: None,
-                        status: "error".to_string(),
+                        status: if is_canceled {
+                            "canceled".to_string()
+                        } else {
+                            "error".to_string()
+                        },
                         duration_ms: turn_started.elapsed().as_millis() as u64,
                         usage: finalize_token_usage(
                             last_reported_usage.clone(),
@@ -1060,6 +1088,7 @@ impl RoomOrchestrator {
         let completion = match cli_res {
             Ok(c) => c,
             Err(e) => {
+                let is_canceled = cancel.is_cancelled();
                 let err_steps = vec![
                     make_step(
                         "context_built",
@@ -1067,7 +1096,16 @@ impl RoomOrchestrator {
                         &format!("provider={provider_label}, model={effective_model}"),
                         "completed",
                     ),
-                    make_step("error", "CLI execution failed", &e.to_string(), "error"),
+                    make_step(
+                        if is_canceled { "canceled" } else { "error" },
+                        if is_canceled {
+                            "CLI execution canceled by user"
+                        } else {
+                            "CLI execution failed"
+                        },
+                        &e.to_string(),
+                        if is_canceled { "canceled" } else { "error" },
+                    ),
                 ];
                 let usage = finalize_token_usage(
                     None,
@@ -1084,7 +1122,7 @@ impl RoomOrchestrator {
                     provider_label.to_string(),
                     effective_model.to_string(),
                     None,
-                    "error",
+                    if is_canceled { "canceled" } else { "error" },
                     turn_started.elapsed().as_millis() as u64,
                     usage,
                     initial_context,
