@@ -333,6 +333,11 @@ export const enMessages: TranslationMessages = {
   inspectorStoppingTurn: 'Stopping...',
   inspectorClearAll: 'Clear All',
   inspectorClearTurn: 'Delete turn',
+  splitHorizontal: 'Split Right',
+  splitVertical: 'Split Down',
+  closePane: 'Close Pane',
+  resizeSplitPane: 'Drag to resize split pane',
+  selectPaneRoom: 'Switch conversation in this pane',
 };
 
 export const enLocale: LocaleDefinition = {

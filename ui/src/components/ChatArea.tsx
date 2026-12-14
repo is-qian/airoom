@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Columns2,
   Copy,
   GitBranch,
   Hash,
@@ -12,6 +13,7 @@ import {
   Pause,
   Play,
   Quote,
+  Rows2,
   Send,
   ShieldAlert,
   Square,
@@ -103,14 +105,22 @@ function formatQuotedSnippet(
 
 interface ChatAreaProps {
   lang: Lang;
+  paneId?: string;
+  allRooms?: Room[];
+  isFocused?: boolean;
+  paneCount?: number;
   room: Room | null;
   agents: Agent[];
   messages: Message[];
   pendingApprovals: ApprovalRequest[];
   roomAgentStats: RoomAgentStats[];
   highlightedMessageId: string | null;
-  insertTextRequest?: { seq: number; text: string } | null;
+  insertTextRequest?: { seq: number; text: string; paneId?: string | null } | null;
   isRunning?: boolean;
+  onFocusPane?: () => void;
+  onSelectPaneRoom?: (roomId: string) => void;
+  onSplitPane?: (direction: 'horizontal' | 'vertical') => void;
+  onClosePane?: () => void;
   onSendMessage: (content: string, images?: SendImageInput[]) => Promise<void>;
   onStopExecution?: () => void;
   onTogglePause: (paused: boolean) => void;
@@ -129,6 +139,10 @@ interface ChatAreaProps {
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
   lang,
+  paneId,
+  allRooms,
+  isFocused = true,
+  paneCount = 1,
   room,
   agents,
   messages,
@@ -137,6 +151,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   highlightedMessageId,
   insertTextRequest,
   isRunning = false,
+  onFocusPane,
+  onSelectPaneRoom,
+  onSplitPane,
+  onClosePane,
   onSendMessage,
   onStopExecution,
   onTogglePause,
@@ -444,6 +462,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     if (!insertTextRequest || insertTextRequest.seq === lastInsertSeqRef.current) {
       return;
     }
+    if (insertTextRequest.paneId && paneId && insertTextRequest.paneId !== paneId) {
+      return;
+    }
     if (!currentRoomId) return;
     lastInsertSeqRef.current = insertTextRequest.seq;
 
@@ -490,7 +511,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   return (
     <main
-      className="flex-1 flex flex-col min-w-0 bg-slate-900/40 relative"
+      onPointerDownCapture={() => onFocusPane?.()}
+      className={`flex-1 flex flex-col min-w-0 min-h-0 bg-slate-900/40 relative ${
+        paneCount > 1 && isFocused ? 'ring-1 ring-inset ring-blue-500/50' : ''
+      }`}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault();
@@ -539,7 +563,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             ) : (
               <User className="w-4 h-4 text-emerald-400 shrink-0" />
             )}
-            <h1 className="text-sm font-semibold text-white truncate">{room.name}</h1>
+            {paneCount > 1 && allRooms && allRooms.length > 0 && onSelectPaneRoom ? (
+              <select
+                value={room.id}
+                onChange={(e) => onSelectPaneRoom(e.target.value)}
+                title={t.selectPaneRoom}
+                className="max-w-[180px] bg-slate-950 border border-slate-700/80 hover:border-blue-500/60 rounded-lg px-2 py-0.5 text-sm font-semibold text-white outline-none cursor-pointer truncate"
+              >
+                {allRooms.map((rm) => (
+                  <option key={rm.id} value={rm.id}>
+                    {rm.kind === 'group' ? `# ${rm.name}` : rm.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <h1 className="text-sm font-semibold text-white truncate">{room.name}</h1>
+            )}
             <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
               {room.kind === 'group' ? t.aiCount(roomMembers.length) : t.dmTag}
             </span>
@@ -668,6 +707,37 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             >
               <Trash2 className="w-4 h-4" />
             </button>
+          )}
+
+          {onSplitPane && (
+            <div className="flex items-center gap-0.5 pl-1 border-l border-slate-800">
+              <button
+                type="button"
+                onClick={() => onSplitPane('horizontal')}
+                title={t.splitHorizontal}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-blue-300 hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <Columns2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onSplitPane('vertical')}
+                title={t.splitVertical}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-blue-300 hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <Rows2 className="w-4 h-4" />
+              </button>
+              {paneCount > 1 && onClosePane && (
+                <button
+                  type="button"
+                  onClick={onClosePane}
+                  title={t.closePane}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           )}
         </div>
       </header>

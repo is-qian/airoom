@@ -319,6 +319,11 @@ export interface TranslationMessages {
   inspectorStoppingTurn: string;
   inspectorClearAll: string;
   inspectorClearTurn: string;
+  splitHorizontal: string;
+  splitVertical: string;
+  closePane: string;
+  resizeSplitPane: string;
+  selectPaneRoom: string;
 }
 
 export interface LocaleDefinition {

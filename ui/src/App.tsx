@@ -34,6 +34,20 @@ import {
   saveStoredValue,
   startPointerResize,
 } from './layoutDrag';
+import {
+  type ChatLayoutNode,
+  type SplitDirection,
+  closePaneNode,
+  collectLeaves,
+  findLeaf,
+  loadWorkspaceLayout,
+  makeLeaf,
+  sanitizeLayout,
+  saveWorkspaceLayout,
+  splitPaneNode,
+  updateLeafRoom,
+  updateSplitRatio,
+} from './chatLayout';
 import type {
   Agent,
   ApprovalRequest,
@@ -94,12 +108,80 @@ function loadSavedRoomMap(): Record<string, string> {
   return {};
 }
 
+interface SplitContainerProps {
+  direction: SplitDirection;
+  ratio: number;
+  resizeTitle: string;
+  onResizeRatio: (nextRatio: number) => void;
+  first: React.ReactNode;
+  second: React.ReactNode;
+}
+
+const SplitContainer: React.FC<SplitContainerProps> = ({
+  direction,
+  ratio,
+  resizeTitle,
+  onResizeRatio,
+  first,
+  second,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const isHorizontal = direction === 'horizontal';
+  const pct = (ratio * 100).toFixed(4);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`flex-1 min-w-0 min-h-0 flex ${isHorizontal ? 'flex-row' : 'flex-col'} overflow-hidden`}
+    >
+      <div
+        className="min-w-0 min-h-0 flex flex-col overflow-hidden"
+        style={
+          isHorizontal
+            ? { width: `calc(${pct}% - 3px)` }
+            : { height: `calc(${pct}% - 3px)` }
+        }
+      >
+        {first}
+      </div>
+      <div
+        role="separator"
+        aria-orientation={isHorizontal ? 'vertical' : 'horizontal'}
+        title={resizeTitle}
+        onPointerDown={(e) => {
+          const rect = containerRef.current?.getBoundingClientRect();
+          const extent = isHorizontal ? (rect?.width ?? 1) : (rect?.height ?? 1);
+          const safeExtent = Math.max(extent, 1);
+          const startRatio = ratio;
+          startPointerResize(
+            e,
+            isHorizontal ? 'x' : 'y',
+            (delta) => {
+              const nextRatio = Math.min(0.8, Math.max(0.2, startRatio + delta / safeExtent));
+              onResizeRatio(nextRatio);
+              return nextRatio;
+            },
+          );
+        }}
+        className={
+          isHorizontal
+            ? 'w-1.5 shrink-0 z-10 cursor-col-resize bg-slate-900 hover:bg-blue-500/60 active:bg-blue-500 transition-colors border-x border-slate-800/80'
+            : 'h-1.5 shrink-0 z-10 cursor-row-resize bg-slate-900 hover:bg-blue-500/60 active:bg-blue-500 transition-colors border-y border-slate-800/80'
+        }
+      />
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">{second}</div>
+    </div>
+  );
+};
+
 export const App: React.FC = () => {
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
-  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [initialPane] = useState(() => makeLeaf(null));
+  const [chatLayout, setChatLayout] = useState<ChatLayoutNode>(initialPane);
+  const [focusedPaneId, setFocusedPaneId] = useState<string>(initialPane.paneId);
+  const [messagesByRoom, setMessagesByRoom] = useState<Record<string, Message[]>>({});
   const [globalConfig, setGlobalConfig] = useState<GlobalConfig | null>(null);
   const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
   const [serialStatus, setSerialStatus] = useState<SerialSessionStatus | null>(null);
@@ -133,6 +215,7 @@ export const App: React.FC = () => {
   const [insertTextRequest, setInsertTextRequest] = useState<{
     seq: number;
     text: string;
+    paneId: string | null;
   } | null>(null);
   const insertSeqRef = useRef(0);
   const [requestedRightTab, setRequestedRightTab] = useState<{
@@ -158,8 +241,22 @@ export const App: React.FC = () => {
     focusMessageId?: string | null;
   } | null>(null);
 
+  const visibleLeaves = useMemo(() => collectLeaves(chatLayout), [chatLayout]);
+  const visibleRoomIds = useMemo(
+    () =>
+      Array.from(
+        new Set(visibleLeaves.map((l) => l.roomId).filter((id): id is string => Boolean(id))),
+      ),
+    [visibleLeaves],
+  );
+  const activeRoomId = useMemo(() => {
+    const focused = findLeaf(chatLayout, focusedPaneId);
+    return focused?.roomId ?? visibleLeaves[0]?.roomId ?? null;
+  }, [chatLayout, focusedPaneId, visibleLeaves]);
+
   const activeWsRef = useRef(activeWorkspaceId);
   const activeRoomRef = useRef(activeRoomId);
+  const visibleRoomIdsRef = useRef<Set<string>>(new Set());
   const workspacesRef = useRef(workspaces);
   const snapshotRef = useRef(snapshot);
   const windowFocusedRef = useRef(
@@ -169,6 +266,7 @@ export const App: React.FC = () => {
   const loadSeqRef = useRef(0);
   activeWsRef.current = activeWorkspaceId;
   activeRoomRef.current = activeRoomId;
+  visibleRoomIdsRef.current = new Set(visibleRoomIds);
   workspacesRef.current = workspaces;
   snapshotRef.current = snapshot;
 
@@ -213,6 +311,11 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  useEffect(() => {
+    if (!activeWorkspaceId || getDemoScene()) return;
+    saveWorkspaceLayout(activeWorkspaceId, chatLayout, focusedPaneId);
+  }, [activeWorkspaceId, chatLayout, focusedPaneId]);
+
   const loadWorkspace = useCallback(async (wsId: string, preferredRoomId?: string) => {
     const seq = ++loadSeqRef.current;
     const snap = await api.getWorkspaceSnapshot(wsId);
@@ -231,21 +334,53 @@ export const App: React.FC = () => {
           ? savedRoomId
           : null;
 
-    const nextRoomId =
+    const fallbackRoomId =
       candidateRoomId ??
       snap.rooms.find((r) => r.kind === 'group')?.id ??
       snap.rooms[0]?.id ??
       null;
 
-    setActiveRoomId(nextRoomId);
-    rememberWorkspaceRoom(wsId, nextRoomId);
-    if (nextRoomId) {
-      clearRoomUnread(wsId, nextRoomId);
-      const msgs = await api.listMessages(wsId, nextRoomId, 120);
-      if (seq !== loadSeqRef.current) return;
-      setMessages(msgs);
+    const validRoomIds = new Set(snap.rooms.map((r) => r.id));
+    const savedLayout = loadWorkspaceLayout(wsId);
+    let nextTree: ChatLayoutNode;
+    let nextFocusedPaneId: string;
+    if (savedLayout) {
+      nextTree = sanitizeLayout(savedLayout.tree, validRoomIds, fallbackRoomId);
+      nextFocusedPaneId = savedLayout.focusedPaneId;
+      if (preferredRoomId && validRoomIds.has(preferredRoomId)) {
+        nextTree = updateLeafRoom(nextTree, nextFocusedPaneId, preferredRoomId);
+      }
     } else {
-      setMessages([]);
+      const leaf = makeLeaf(fallbackRoomId);
+      nextTree = leaf;
+      nextFocusedPaneId = leaf.paneId;
+    }
+
+    const leaves = collectLeaves(nextTree);
+    const focusedRoomId =
+      findLeaf(nextTree, nextFocusedPaneId)?.roomId ?? leaves[0]?.roomId ?? fallbackRoomId;
+    setChatLayout(nextTree);
+    setFocusedPaneId(nextFocusedPaneId);
+    rememberWorkspaceRoom(wsId, focusedRoomId);
+
+    const uniqueRoomIds = Array.from(
+      new Set(leaves.map((l) => l.roomId).filter((id): id is string => Boolean(id))),
+    );
+    if (uniqueRoomIds.length > 0) {
+      for (const rid of uniqueRoomIds) {
+        clearRoomUnread(wsId, rid);
+      }
+      const loadedPairs = await Promise.all(
+        uniqueRoomIds.map(async (rid) => [rid, await api.listMessages(wsId, rid, 120)] as const),
+      );
+      if (seq !== loadSeqRef.current) return;
+      const nextMap: Record<string, Message[]> = {};
+      for (const [rid, list] of loadedPairs) {
+        nextMap[rid] = list;
+      }
+      setMessagesByRoom(nextMap);
+    } else {
+      setMessagesByRoom({});
     }
   }, [clearRoomUnread, rememberWorkspaceRoom]);
 
@@ -261,8 +396,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onFocus = () => {
       windowFocusedRef.current = true;
-      if (activeWsRef.current && activeRoomRef.current) {
-        clearRoomUnread(activeWsRef.current, activeRoomRef.current);
+      if (activeWsRef.current) {
+        for (const rid of visibleRoomIdsRef.current) {
+          clearRoomUnread(activeWsRef.current, rid);
+        }
       }
     };
     const onBlur = () => {
@@ -306,11 +443,15 @@ export const App: React.FC = () => {
       });
 
       if (demoScene === 'dm') {
-        setActiveRoomId('rm-dm-bob');
-        setMessages(DEMO_DM_MESSAGES);
+        const leaf = makeLeaf('rm-dm-bob');
+        setChatLayout(leaf);
+        setFocusedPaneId(leaf.paneId);
+        setMessagesByRoom({ 'rm-dm-bob': DEMO_DM_MESSAGES });
       } else {
-        setActiveRoomId('rm-group-all');
-        setMessages(DEMO_GROUP_MESSAGES);
+        const leaf = makeLeaf('rm-group-all');
+        setChatLayout(leaf);
+        setFocusedPaneId(leaf.paneId);
+        setMessagesByRoom({ 'rm-group-all': DEMO_GROUP_MESSAGES });
       }
 
       if (demoScene === 'agent-modal') {
@@ -422,7 +563,7 @@ export const App: React.FC = () => {
           !document.hidden &&
           windowFocusedRef.current &&
           wsId === activeWsRef.current &&
-          roomId === activeRoomRef.current;
+          visibleRoomIdsRef.current.has(roomId);
 
         const notifyIncoming = (wsId: string, roomId: string, sender: string, body: string) => {
           const wsName = workspacesRef.current.find((w) => w.id === wsId)?.name;
@@ -477,40 +618,54 @@ export const App: React.FC = () => {
 
         switch (ev.type) {
           case 'message_created': {
-            if (ev.message.room_id === activeRoomRef.current) {
-              setMessages((prev) =>
-                prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message],
-              );
-            }
+            const rid = ev.message.room_id;
+            setMessagesByRoom((prev) => {
+              const cur = prev[rid];
+              if (!cur && !visibleRoomIdsRef.current.has(rid)) return prev;
+              const list = cur ?? [];
+              if (list.some((m) => m.id === ev.message.id)) return prev;
+              return { ...prev, [rid]: [...list, ev.message] };
+            });
             break;
           }
           case 'message_delta': {
-            if (ev.room_id === activeRoomRef.current) {
-              setMessages((prev) =>
-                prev.map((m) =>
+            const rid = ev.room_id;
+            setMessagesByRoom((prev) => {
+              const cur = prev[rid];
+              if (!cur) return prev;
+              return {
+                ...prev,
+                [rid]: cur.map((m) =>
                   m.id === ev.message_id ? { ...m, content: m.content + ev.delta } : m,
                 ),
-              );
-            }
+              };
+            });
             break;
           }
           case 'message_updated': {
-            if (ev.message.room_id === activeRoomRef.current) {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === ev.message.id ? ev.message : m)),
-              );
-            }
+            const rid = ev.message.room_id;
+            setMessagesByRoom((prev) => {
+              const cur = prev[rid];
+              if (!cur) return prev;
+              return {
+                ...prev,
+                [rid]: cur.map((m) => (m.id === ev.message.id ? ev.message : m)),
+              };
+            });
             break;
           }
           case 'message_completed': {
             setGitRefreshSignal((n) => n + 1);
-            if (ev.message.room_id === activeRoomRef.current) {
-              setMessages((prev) =>
-                prev.some((m) => m.id === ev.message.id)
-                  ? prev.map((m) => (m.id === ev.message.id ? ev.message : m))
-                  : [...prev, ev.message],
-              );
-            }
+            const rid = ev.message.room_id;
+            setMessagesByRoom((prev) => {
+              const cur = prev[rid];
+              if (!cur && !visibleRoomIdsRef.current.has(rid)) return prev;
+              const list = cur ?? [];
+              const nextList = list.some((m) => m.id === ev.message.id)
+                ? list.map((m) => (m.id === ev.message.id ? ev.message : m))
+                : [...list, ev.message];
+              return { ...prev, [rid]: nextList };
+            });
             if (
               ev.message.sender_kind !== 'user' &&
               !isViewingRoom(ev.workspace_id, ev.message.room_id)
@@ -672,17 +827,51 @@ export const App: React.FC = () => {
     return snapshot.rooms.find((r) => r.id === activeRoomId) ?? null;
   }, [snapshot, activeRoomId]);
 
-  const handleSelectRoom = async (roomId: string) => {
+  const handleSelectRoom = async (roomId: string, targetPaneId?: string) => {
     if (!activeWorkspaceId) return;
     const wsId = activeWorkspaceId;
-    const seq = ++loadSeqRef.current;
+    const paneId = targetPaneId ?? focusedPaneId;
     setHighlightedMessageId(null);
-    setActiveRoomId(roomId);
+    setFocusedPaneId(paneId);
+    setChatLayout((prev) => updateLeafRoom(prev, paneId, roomId));
     rememberWorkspaceRoom(wsId, roomId);
     clearRoomUnread(wsId, roomId);
     const msgs = await api.listMessages(wsId, roomId, 120);
-    if (seq !== loadSeqRef.current) return;
-    setMessages(msgs);
+    if (activeWsRef.current !== wsId) return;
+    setMessagesByRoom((prev) => ({ ...prev, [roomId]: msgs }));
+  };
+
+  const handleSplitPane = async (paneId: string, direction: SplitDirection) => {
+    const rooms = snapshot?.rooms ?? [];
+    const curRoomId = findLeaf(chatLayout, paneId)?.roomId ?? activeRoomId;
+    const otherHidden = rooms.find((r) => r.id !== curRoomId && !visibleRoomIds.includes(r.id));
+    const otherAny = rooms.find((r) => r.id !== curRoomId);
+    const nextRoomId = otherHidden?.id ?? otherAny?.id ?? curRoomId;
+
+    const { tree, newPaneId } = splitPaneNode(chatLayout, paneId, direction, nextRoomId);
+    setChatLayout(tree);
+    setFocusedPaneId(newPaneId);
+    if (activeWorkspaceId && nextRoomId) {
+      clearRoomUnread(activeWorkspaceId, nextRoomId);
+      if (!messagesByRoom[nextRoomId]) {
+        const wsId = activeWorkspaceId;
+        const msgs = await api.listMessages(wsId, nextRoomId, 120);
+        if (activeWsRef.current === wsId) {
+          setMessagesByRoom((prev) => ({ ...prev, [nextRoomId]: msgs }));
+        }
+      }
+    }
+  };
+
+  const handleClosePane = (paneId: string) => {
+    setChatLayout((prev) => {
+      const next = closePaneNode(prev, paneId);
+      const remaining = collectLeaves(next);
+      if (focusedPaneId === paneId && remaining[0]) {
+        setFocusedPaneId(remaining[0].paneId);
+      }
+      return next;
+    });
   };
 
   const openRemoteOrLocalDir = async (dir: string) => {
@@ -752,8 +941,12 @@ export const App: React.FC = () => {
     setHighlightedMessageId(hit.message_id);
   };
 
-  const handleSendMessage = async (content: string, images: SendImageInput[] = []) => {
-    if (!activeWorkspaceId || !activeRoomId) return;
+  const handleSendMessage = async (
+    roomId: string,
+    content: string,
+    images: SendImageInput[] = [],
+  ) => {
+    if (!activeWorkspaceId || !roomId) return;
     if (
       !isTauriEnv() &&
       typeof window !== 'undefined' &&
@@ -763,12 +956,12 @@ export const App: React.FC = () => {
       void window.Notification.requestPermission().catch(() => {});
     }
     setHighlightedMessageId(null);
-    await api.sendMessage(activeWorkspaceId, activeRoomId, content, null, images);
+    await api.sendMessage(activeWorkspaceId, roomId, content, null, images);
   };
 
-  const handleTogglePause = async (paused: boolean) => {
-    if (!activeWorkspaceId || !activeRoomId) return;
-    const updated = await api.setRoomPaused(activeWorkspaceId, activeRoomId, paused);
+  const handleTogglePause = async (roomId: string, paused: boolean) => {
+    if (!activeWorkspaceId || !roomId) return;
+    const updated = await api.setRoomPaused(activeWorkspaceId, roomId, paused);
     setSnapshot((prev) =>
       prev
         ? { ...prev, rooms: prev.rooms.map((r) => (r.id === updated.id ? updated : r)) }
@@ -776,24 +969,28 @@ export const App: React.FC = () => {
     );
   };
 
-  const handleStopExecution = async () => {
-    if (!activeWorkspaceId || !activeRoomId) return;
-    const roomKey = `${activeWorkspaceId}:${activeRoomId}`;
+  const handleStopExecution = async (roomId: string) => {
+    if (!activeWorkspaceId || !roomId) return;
+    const roomKey = `${activeWorkspaceId}:${roomId}`;
     setRunningAgentsByRoom((prev) => {
       if (!(roomKey in prev)) return prev;
       const next = { ...prev };
       delete next[roomKey];
       return next;
     });
-    await api.cancelRoom(activeWorkspaceId, activeRoomId);
+    await api.cancelRoom(activeWorkspaceId, roomId);
   };
 
-  const handleChangeRoutingMode = async (mode: RoutingMode, maxAutoTurns?: number) => {
-    if (!activeWorkspaceId || !activeRoom) return;
+  const handleChangeRoutingMode = async (
+    room: Room,
+    mode: RoutingMode,
+    maxAutoTurns?: number,
+  ) => {
+    if (!activeWorkspaceId) return;
     const updated = await api.updateRoom(activeWorkspaceId, {
-      ...activeRoom,
+      ...room,
       routing_mode: mode,
-      max_auto_turns: maxAutoTurns ?? activeRoom.max_auto_turns,
+      max_auto_turns: maxAutoTurns ?? room.max_auto_turns,
     });
     setSnapshot((prev) =>
       prev
@@ -978,6 +1175,92 @@ export const App: React.FC = () => {
     );
   }
 
+  const allRooms = snapshot?.rooms ?? [];
+  const paneCount = visibleLeaves.length;
+
+  const renderChatNode = (node: ChatLayoutNode): React.ReactNode => {
+    if (node.type === 'split') {
+      return (
+        <SplitContainer
+          key={node.splitId}
+          direction={node.direction}
+          ratio={node.ratio}
+          resizeTitle={t.resizeSplitPane}
+          onResizeRatio={(nextRatio) =>
+            setChatLayout((prev) => updateSplitRatio(prev, node.splitId, nextRatio))
+          }
+          first={renderChatNode(node.first)}
+          second={renderChatNode(node.second)}
+        />
+      );
+    }
+
+    const paneRoom =
+      (node.roomId ? allRooms.find((r) => r.id === node.roomId) : undefined) ?? null;
+    const paneRoomId = paneRoom?.id ?? '';
+    const isFocusedPane = node.paneId === focusedPaneId || paneCount === 1;
+    const paneMessages = paneRoomId ? (messagesByRoom[paneRoomId] ?? []) : [];
+    const paneRunning = Boolean(
+      activeWorkspaceId &&
+        paneRoomId &&
+        ((runningAgentsByRoom[`${activeWorkspaceId}:${paneRoomId}`]?.length ?? 0) > 0 ||
+          (snapshot?.pending_approvals ?? []).some(
+            (a) => a.room_id === paneRoomId && a.status === 'pending',
+          )),
+    );
+
+    return (
+      <ChatArea
+        key={node.paneId}
+        lang={lang}
+        paneId={node.paneId}
+        allRooms={allRooms}
+        isFocused={isFocusedPane}
+        paneCount={paneCount}
+        room={paneRoom}
+        agents={snapshot?.agents ?? []}
+        messages={paneMessages}
+        pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
+        roomAgentStats={snapshot?.room_agent_stats ?? []}
+        highlightedMessageId={isFocusedPane ? highlightedMessageId : null}
+        insertTextRequest={insertTextRequest}
+        isRunning={paneRunning}
+        onFocusPane={() => {
+          if (focusedPaneId !== node.paneId) {
+            setFocusedPaneId(node.paneId);
+          }
+          if (activeWorkspaceId && paneRoomId) {
+            rememberWorkspaceRoom(activeWorkspaceId, paneRoomId);
+            clearRoomUnread(activeWorkspaceId, paneRoomId);
+          }
+        }}
+        onSelectPaneRoom={(roomId) => void handleSelectRoom(roomId, node.paneId)}
+        onSplitPane={(dir) => void handleSplitPane(node.paneId, dir)}
+        onClosePane={() => handleClosePane(node.paneId)}
+        onSendMessage={(content, images) => handleSendMessage(paneRoomId, content, images)}
+        onStopExecution={() => void handleStopExecution(paneRoomId)}
+        onTogglePause={(paused) => void handleTogglePause(paneRoomId, paused)}
+        onChangeRoutingMode={(mode, turns) =>
+          paneRoom && void handleChangeRoutingMode(paneRoom, mode, turns)
+        }
+        onEditRoom={(room) => setEditingGroup(room)}
+        onDeleteRoom={(id) => void handleDeleteRoom(id)}
+        onResolveApproval={(id, ok, opt) => void handleResolveApproval(id, ok, opt ?? null)}
+        onSelectDmAgent={(agent) => void handleSelectRoom(agent.dm_room_id, node.paneId)}
+        onInspectAgent={(agent, focusMsgId) =>
+          setInspecting({ agent, focusMessageId: focusMsgId ?? null })
+        }
+        onOpenGitChanges={() => {
+          setFocusedPaneId(node.paneId);
+          setRightPanelCollapsed(false);
+          saveStoredValue('airoom_right_panel_open', 'true');
+          rightTabSeqRef.current += 1;
+          setRequestedRightTab({ seq: rightTabSeqRef.current, tab: 'changes' });
+        }}
+      />
+    );
+  };
+
   return (
     <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden relative">
       {toastError && (
@@ -1044,43 +1327,9 @@ export const App: React.FC = () => {
         className="w-1.5 -mx-[3px] z-10 shrink-0 cursor-col-resize hover:bg-blue-500/60 active:bg-blue-500 transition-colors"
       />
 
-      <ChatArea
-        lang={lang}
-        room={activeRoom}
-        agents={snapshot?.agents ?? []}
-        messages={messages}
-        pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
-        roomAgentStats={snapshot?.room_agent_stats ?? []}
-        highlightedMessageId={highlightedMessageId}
-        insertTextRequest={insertTextRequest}
-        isRunning={
-          Boolean(
-            activeWorkspaceId &&
-              activeRoomId &&
-              ((runningAgentsByRoom[`${activeWorkspaceId}:${activeRoomId}`]?.length ?? 0) > 0 ||
-                (snapshot?.pending_approvals ?? []).some(
-                  (a) => a.room_id === activeRoomId && a.status === 'pending',
-                )),
-          )
-        }
-        onSendMessage={handleSendMessage}
-        onStopExecution={() => void handleStopExecution()}
-        onTogglePause={(paused) => void handleTogglePause(paused)}
-        onChangeRoutingMode={(mode, turns) => void handleChangeRoutingMode(mode, turns)}
-        onEditRoom={(room) => setEditingGroup(room)}
-        onDeleteRoom={(id) => void handleDeleteRoom(id)}
-        onResolveApproval={(id, ok, opt) => void handleResolveApproval(id, ok, opt ?? null)}
-        onSelectDmAgent={(agent) => void handleSelectRoom(agent.dm_room_id)}
-        onInspectAgent={(agent, focusMsgId) =>
-          setInspecting({ agent, focusMessageId: focusMsgId ?? null })
-        }
-        onOpenGitChanges={() => {
-          setRightPanelCollapsed(false);
-          saveStoredValue('airoom_right_panel_open', 'true');
-          rightTabSeqRef.current += 1;
-          setRequestedRightTab({ seq: rightTabSeqRef.current, tab: 'changes' });
-        }}
-      />
+      <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
+        {renderChatNode(chatLayout)}
+      </div>
 
       {!rightPanelCollapsed && (
         <div
@@ -1165,7 +1414,11 @@ export const App: React.FC = () => {
         }}
         onInsertProjectPath={(relPath) => {
           insertSeqRef.current += 1;
-          setInsertTextRequest({ seq: insertSeqRef.current, text: relPath });
+          setInsertTextRequest({
+            seq: insertSeqRef.current,
+            text: relPath,
+            paneId: focusedPaneId,
+          });
         }}
         onRoomUpdated={(updatedRoom) => {
           setSnapshot((prev) =>
@@ -1179,7 +1432,9 @@ export const App: React.FC = () => {
           setGitRefreshSignal((n) => n + 1);
         }}
         onSendDiffFeedback={async (text) => {
-          await handleSendMessage(text);
+          if (activeRoomId) {
+            await handleSendMessage(activeRoomId, text);
+          }
         }}
       />
 

@@ -330,6 +330,11 @@ export const zhCnMessages: TranslationMessages = {
   inspectorStoppingTurn: '停止中...',
   inspectorClearAll: '清理全部',
   inspectorClearTurn: '删除此记录',
+  splitHorizontal: '左右分栏',
+  splitVertical: '上下分栏',
+  closePane: '关闭此分栏',
+  resizeSplitPane: '拖动调整分栏比例',
+  selectPaneRoom: '切换该分栏的对话',
 };
 
 export const zhCnLocale: LocaleDefinition = {
