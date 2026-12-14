@@ -326,6 +326,10 @@ export const zhCnMessages: TranslationMessages = {
   feishuNoBindings: '暂无固定绑定，可在飞书发送 /rooms 查看并用 /bind <序号> 切换房间。',
   feishuQuickGuide:
     '飞书开放平台开启「机器人」能力，事件订阅选择「使用长连接接收事件」并添加 im.message.receive_v1 即可本地直连。',
+  inspectorStopTurn: '停止此轮',
+  inspectorStoppingTurn: '停止中...',
+  inspectorClearAll: '清理全部',
+  inspectorClearTurn: '删除此记录',
 };
 
 export const zhCnLocale: LocaleDefinition = {

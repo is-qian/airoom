@@ -529,6 +529,29 @@ export const api = {
           `/api/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/traces${qs({ room_id: roomId, limit })}`,
         ),
 
+  cancelAgentTrace: (workspaceId: string, agentId: string, traceId: string) =>
+    isTauriEnv()
+      ? invoke<boolean>('cancel_agent_trace', { workspaceId, traceId })
+      : apiFetch<{ canceled: boolean }>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/traces/${encodeURIComponent(traceId)}/cancel`,
+          {
+            method: 'POST',
+            body: '{}',
+          },
+        ).then((res) => res.canceled),
+
+  clearAgentTraces: (
+    workspaceId: string,
+    agentId: string,
+    traceId: string | null = null,
+  ) =>
+    isTauriEnv()
+      ? invoke<number>('clear_agent_traces', { workspaceId, agentId, traceId })
+      : apiFetch<{ deleted: number }>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/traces${qs({ trace_id: traceId })}`,
+          { method: 'DELETE' },
+        ).then((res) => res.deleted),
+
   listSerialPorts: () =>
     isTauriEnv()
       ? invoke<SerialPortInfo[]>('list_serial_ports')

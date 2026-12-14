@@ -329,6 +329,10 @@ export const enMessages: TranslationMessages = {
   feishuNoBindings: 'No custom chat bindings yet — use /rooms and /bind inside Feishu.',
   feishuQuickGuide:
     'Tip: In Feishu Open Platform enable Bot capability, subscribe im.message.receive_v1, and choose Long Connection (WebSocket) mode.',
+  inspectorStopTurn: 'Stop Turn',
+  inspectorStoppingTurn: 'Stopping...',
+  inspectorClearAll: 'Clear All',
+  inspectorClearTurn: 'Delete turn',
 };
 
 export const enLocale: LocaleDefinition = {

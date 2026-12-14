@@ -742,6 +742,27 @@ async fn dispatch_api(
             let traces = runtime.list_agent_traces(ws_id, agent_id, room_id, limit)?;
             Ok((200, serde_json::to_value(traces)?))
         }
+        ("POST", [a, b, ws_id, d, agent_id, f, trace_id, g])
+            if a == "api"
+                && b == "workspaces"
+                && d == "agents"
+                && f == "traces"
+                && g == "cancel" =>
+        {
+            let _ = agent_id;
+            let canceled = runtime.cancel_agent_trace(ws_id, trace_id)?;
+            Ok((200, json!({ "canceled": canceled })))
+        }
+        ("DELETE", [a, b, ws_id, d, agent_id, f])
+            if a == "api" && b == "workspaces" && d == "agents" && f == "traces" =>
+        {
+            let trace_id = query
+                .get("trace_id")
+                .filter(|s| !s.is_empty())
+                .map(String::as_str);
+            let deleted = runtime.clear_agent_traces(ws_id, agent_id, trace_id)?;
+            Ok((200, json!({ "deleted": deleted })))
+        }
         ("POST", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "rooms" => {
             let input: CreateRoomInput = parse_json_body(body)?;
             let room = runtime.create_room(ws_id, input)?;

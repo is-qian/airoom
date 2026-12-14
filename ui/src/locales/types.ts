@@ -315,6 +315,10 @@ export interface TranslationMessages {
   feishuBindingsTitle: (count: number) => string;
   feishuNoBindings: string;
   feishuQuickGuide: string;
+  inspectorStopTurn: string;
+  inspectorStoppingTurn: string;
+  inspectorClearAll: string;
+  inspectorClearTurn: string;
 }
 
 export interface LocaleDefinition {

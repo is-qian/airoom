@@ -33,6 +33,7 @@ pub struct RoomOrchestrator {
     serial_manager: SerialManager,
     event_tx: broadcast::Sender<RuntimeEvent>,
     active_cancels: Arc<DashMap<String, CancellationToken>>,
+    trace_cancels: Arc<DashMap<String, (String, String, CancellationToken)>>,
     pending_interactions: Arc<DashMap<String, oneshot::Sender<InteractionDecision>>>,
 }
 
@@ -53,6 +54,7 @@ impl RoomOrchestrator {
             serial_manager,
             event_tx,
             active_cancels: Arc::new(DashMap::new()),
+            trace_cancels: Arc::new(DashMap::new()),
             pending_interactions: Arc::new(DashMap::new()),
         }
     }
@@ -64,6 +66,18 @@ impl RoomOrchestrator {
         } else {
             false
         };
+        let matching_traces: Vec<String> = self
+            .trace_cancels
+            .iter()
+            .filter(|entry| entry.value().0 == room_id)
+            .map(|entry| entry.key().clone())
+            .collect();
+        for tid in matching_traces {
+            if let Some((_, (_, _, tok))) = self.trace_cancels.remove(&tid) {
+                tok.cancel();
+            }
+            let _ = self.db.mark_trace_canceled(&tid);
+        }
         if let Ok(pending) = self.db.list_pending_approvals() {
             for req in pending {
                 if req.room_id == room_id {
@@ -72,6 +86,41 @@ impl RoomOrchestrator {
             }
         }
         was_active
+    }
+
+    pub fn cancel_trace(&self, trace_id: &str) -> Result<bool> {
+        let was_active =
+            if let Some((_, (room_id, agent_id, tok))) = self.trace_cancels.remove(trace_id) {
+                tok.cancel();
+                if let Ok(pending) = self.db.list_pending_approvals() {
+                    for req in pending {
+                        if req.room_id == room_id && req.agent_id == agent_id {
+                            let _ = self.resolve_interaction(&req.id, false, None);
+                        }
+                    }
+                }
+                true
+            } else {
+                false
+            };
+        let db_updated = self.db.mark_trace_canceled(trace_id)?;
+        Ok(was_active || db_updated)
+    }
+
+    pub fn cancel_agent_traces(&self, agent_id: &str) -> usize {
+        let matching: Vec<String> = self
+            .trace_cancels
+            .iter()
+            .filter(|entry| entry.value().1 == agent_id)
+            .map(|entry| entry.key().clone())
+            .collect();
+        let mut stopped = 0;
+        for tid in matching {
+            if self.cancel_trace(&tid).unwrap_or(false) {
+                stopped += 1;
+            }
+        }
+        stopped
     }
 
     pub fn resolve_approval(&self, approval_id: &str, approved: bool) -> Result<()> {
@@ -313,6 +362,13 @@ impl RoomOrchestrator {
         agent: &Agent,
         cancel: &CancellationToken,
     ) -> Result<Option<Message>> {
+        let trace_id = Uuid::new_v4().to_string();
+        let turn_cancel = cancel.child_token();
+        self.trace_cancels.insert(
+            trace_id.clone(),
+            (room.id.clone(), agent.id.clone(), turn_cancel.clone()),
+        );
+
         let _ = self.event_tx.send(RuntimeEvent::AgentStatusChanged {
             workspace_id: self.workspace_id.clone(),
             agent_id: agent.id.clone(),
@@ -320,7 +376,11 @@ impl RoomOrchestrator {
             room_id: Some(room.id.clone()),
         });
 
-        let res = self.execute_agent_with_tools(room, agent, cancel).await;
+        let res = self
+            .execute_agent_with_tools(room, agent, &trace_id, &turn_cancel)
+            .await;
+
+        self.trace_cancels.remove(&trace_id);
 
         let _ = self.event_tx.send(RuntimeEvent::AgentStatusChanged {
             workspace_id: self.workspace_id.clone(),
@@ -329,7 +389,7 @@ impl RoomOrchestrator {
             room_id: None,
         });
 
-        if !cancel.is_cancelled() {
+        if !turn_cancel.is_cancelled() {
             if let Ok(Some(ref msg)) = res {
                 let _ = self.event_tx.send(RuntimeEvent::MessageCompleted {
                     workspace_id: self.workspace_id.clone(),
@@ -345,6 +405,7 @@ impl RoomOrchestrator {
         &self,
         room: &Room,
         agent: &Agent,
+        trace_id: &str,
         cancel: &CancellationToken,
     ) -> Result<Option<Message>> {
         let global_cfg = self.config_store.load_global_config()?;
@@ -375,7 +436,7 @@ impl RoomOrchestrator {
             &self.workspace_root,
         );
         let initial_context = build_context_snapshot(&llm_messages);
-        let trace_id = Uuid::new_v4().to_string();
+        let trace_id = trace_id.to_string();
         let turn_started = std::time::Instant::now();
         let effective_model = if agent.model.trim().is_empty() {
             provider.default_model.clone()
@@ -451,6 +512,34 @@ impl RoomOrchestrator {
 
         for _step in 0..6 {
             if cancel.is_cancelled() {
+                trace_steps.push(make_step(
+                    "canceled",
+                    "Execution canceled by user",
+                    "",
+                    "canceled",
+                ));
+                let usage = finalize_token_usage(
+                    last_reported_usage.clone(),
+                    &initial_context,
+                    &cumulative_output,
+                    &provider.kind,
+                    &effective_model,
+                );
+                self.finish_agent_trace(
+                    trace_id,
+                    &room.id,
+                    &agent.id,
+                    placeholder_msg.as_ref().map(|m| m.id.clone()),
+                    provider_label,
+                    effective_model,
+                    None,
+                    "canceled",
+                    turn_started.elapsed().as_millis() as u64,
+                    usage,
+                    initial_context,
+                    trace_steps,
+                    String::new(),
+                );
                 return Ok(placeholder_msg);
             }
 

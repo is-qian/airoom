@@ -791,6 +791,26 @@ impl AppRuntime {
         ws_rt.db.list_agent_traces(agent_id, room_id, limit)
     }
 
+    pub fn cancel_agent_trace(&self, workspace_id: &str, trace_id: &str) -> Result<bool> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        ws_rt.orchestrator.cancel_trace(trace_id)
+    }
+
+    pub fn clear_agent_traces(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+        trace_id: Option<&str>,
+    ) -> Result<usize> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        if let Some(tid) = trace_id {
+            let _ = ws_rt.orchestrator.cancel_trace(tid);
+        } else {
+            ws_rt.orchestrator.cancel_agent_traces(agent_id);
+        }
+        ws_rt.db.clear_agent_traces(agent_id, trace_id)
+    }
+
     pub fn list_messages(
         &self,
         workspace_id: &str,

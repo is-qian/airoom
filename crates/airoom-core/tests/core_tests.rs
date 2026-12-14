@@ -1596,3 +1596,173 @@ async fn feishu_webhook_verifies_routes_group_mentions_and_deduplicates() {
 
     srv.stop_and_wait().await;
 }
+
+#[tokio::test]
+async fn cancel_individual_agent_trace_and_clear_traces() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+
+    let slow_claude = ws1.path().join("fake_slow_claude.py");
+    std::fs::write(
+        &slow_claude,
+        r#"#!/usr/bin/env python3
+import json, sys, time
+
+_ = json.loads(sys.stdin.readline())
+print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "开始长任务..."}}}), flush=True)
+time.sleep(10)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "完成"}), flush=True)
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&slow_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut cfg = rt.get_global_config().unwrap();
+    cfg.providers
+        .iter_mut()
+        .find(|p| p.id == "claude-cli")
+        .unwrap()
+        .base_url = slow_claude.to_string_lossy().to_string();
+    rt.save_global_config(cfg).unwrap();
+
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    let agent = rt
+        .upsert_agent(
+            &snap.workspace.id,
+            UpsertAgentInput {
+                id: None,
+                name: "SlowClaude".to_string(),
+                role: "Worker".to_string(),
+                avatar: "🐢".to_string(),
+                color: "#6366f1".to_string(),
+                system_prompt: "test".to_string(),
+                provider_id: "claude-cli".to_string(),
+                model: "claude-sonnet".to_string(),
+                extra_cli_args: String::new(),
+                can_use_fs: false,
+                can_use_shell: false,
+                can_use_serial: false,
+                require_approval_for_write: true,
+            },
+        )
+        .unwrap();
+
+    // Also add a mock agent turn trace on a second agent? No, create a Mock trace first by temporarily using mock, or run slow turn
+    rt.send_message(&snap.workspace.id, &agent.dm_room_id, "run slow", None)
+        .await
+        .unwrap();
+
+    let running_trace_id = timeout(Duration::from_secs(5), async {
+        loop {
+            let traces = rt
+                .list_agent_traces(&snap.workspace.id, &agent.id, None, 10)
+                .unwrap();
+            if let Some(tr) = traces.iter().find(|t| t.status == "running") {
+                return tr.id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("Expected running trace to be recorded");
+
+    let canceled = rt
+        .cancel_agent_trace(&snap.workspace.id, &running_trace_id)
+        .unwrap();
+    assert!(canceled);
+
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let traces = rt
+                .list_agent_traces(&snap.workspace.id, &agent.id, None, 10)
+                .unwrap();
+            if let Some(tr) = traces.iter().find(|t| t.id == running_trace_id) {
+                if tr.status == "canceled" {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("Expected canceled status on trace");
+
+    // Start a second turn, wait for running, test HTTP endpoints for cancel and clear all
+    let rt_arc = Arc::new(rt);
+    let srv = start_web_server(
+        Arc::clone(&rt_arc),
+        "127.0.0.1:0",
+        "trace-test-token".to_string(),
+        Some(snap.workspace.id.clone()),
+        Arc::new(|_| None),
+    )
+    .await
+    .unwrap();
+    let base_url = srv.status.urls[0].clone();
+    let client = reqwest::Client::new();
+
+    rt_arc
+        .send_message(&snap.workspace.id, &agent.dm_room_id, "run slow 2", None)
+        .await
+        .unwrap();
+
+    let second_trace_id = timeout(Duration::from_secs(5), async {
+        loop {
+            let traces = rt_arc
+                .list_agent_traces(&snap.workspace.id, &agent.id, None, 10)
+                .unwrap();
+            if let Some(tr) = traces.iter().find(|t| t.status == "running") {
+                return tr.id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let cancel_resp: serde_json::Value = client
+        .post(format!(
+            "{base_url}/api/workspaces/{}/agents/{}/traces/{}/cancel",
+            snap.workspace.id, agent.id, second_trace_id
+        ))
+        .header("Authorization", "Bearer trace-test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cancel_resp["canceled"], true);
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        rt_arc
+            .list_agent_traces(&snap.workspace.id, &agent.id, None, 10)
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let clear_resp: serde_json::Value = client
+        .delete(format!(
+            "{base_url}/api/workspaces/{}/agents/{}/traces",
+            snap.workspace.id, agent.id
+        ))
+        .header("Authorization", "Bearer trace-test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(clear_resp["deleted"].as_u64().unwrap_or(0) >= 2);
+    assert!(rt_arc
+        .list_agent_traces(&snap.workspace.id, &agent.id, None, 10)
+        .unwrap()
+        .is_empty());
+
+    srv.stop_and_wait().await;
+}

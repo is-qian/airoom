@@ -1142,6 +1142,31 @@ impl WorkspaceDb {
         Ok(out)
     }
 
+    pub fn mark_trace_canceled(&self, trace_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE agent_traces SET status = 'canceled' WHERE id = ?1 AND status = 'running'",
+            params![trace_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn clear_agent_traces(&self, agent_id: &str, trace_id: Option<&str>) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let deleted = if let Some(tid) = trace_id {
+            conn.execute(
+                "DELETE FROM agent_traces WHERE agent_id = ?1 AND id = ?2",
+                params![agent_id, tid],
+            )?
+        } else {
+            conn.execute(
+                "DELETE FROM agent_traces WHERE agent_id = ?1",
+                params![agent_id],
+            )?
+        };
+        Ok(deleted)
+    }
+
     pub fn record_room_agent_usage(
         &self,
         room_id: &str,

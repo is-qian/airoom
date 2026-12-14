@@ -10,7 +10,9 @@ import {
   Layers,
   RefreshCw,
   ShieldCheck,
+  Square,
   Terminal,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -109,40 +111,107 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
   const [tab, setTab] = useState<'trace' | 'context'>('trace');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [stoppingIds, setStoppingIds] = useState<Record<string, boolean>>({});
+  const [clearingAll, setClearingAll] = useState(false);
 
-  const loadTraces = useCallback(async () => {
-    if (getDemoScene()) {
-      setTraces([]);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
+  const loadTraces = useCallback(
+    async (silent = false) => {
+      if (getDemoScene()) {
+        setTraces([]);
+        setLoading(false);
+        return;
+      }
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const list = await api.listAgentTraces(workspaceId, agent.id, null, 25);
+        setTraces(list);
+        if (list.length > 0) {
+          const byMsg = focusMessageId
+            ? list.find((tr) => tr.message_id === focusMessageId)
+            : undefined;
+          const byRoom = currentRoomId
+            ? list.find((tr) => tr.room_id === currentRoomId)
+            : undefined;
+          const pick = byMsg ?? byRoom ?? list[0];
+          setSelectedId((prev) => (prev && list.some((x) => x.id === prev) ? prev : pick.id));
+        } else {
+          setSelectedId(null);
+        }
+      } catch (err) {
+        if (!silent) {
+          setError(String(err));
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [workspaceId, agent.id, currentRoomId, focusMessageId],
+  );
+
+  useEffect(() => {
+    void loadTraces(false);
+  }, [loadTraces]);
+
+  const hasRunningTrace = traces.some((tr) => tr.status === 'running');
+  useEffect(() => {
+    if (!hasRunningTrace || getDemoScene()) return;
+    const timer = window.setInterval(() => {
+      void loadTraces(true);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [hasRunningTrace, loadTraces]);
+
+  const handleStopTrace = async (traceId: string) => {
+    setStoppingIds((prev) => ({ ...prev, [traceId]: true }));
     setError(null);
     try {
-      const list = await api.listAgentTraces(workspaceId, agent.id, null, 25);
-      setTraces(list);
-      if (list.length > 0) {
-        const byMsg = focusMessageId
-          ? list.find((tr) => tr.message_id === focusMessageId)
-          : undefined;
-        const byRoom = currentRoomId
-          ? list.find((tr) => tr.room_id === currentRoomId)
-          : undefined;
-        const pick = byMsg ?? byRoom ?? list[0];
-        setSelectedId((prev) => (prev && list.some((x) => x.id === prev) ? prev : pick.id));
-      } else {
-        setSelectedId(null);
-      }
+      await api.cancelAgentTrace(workspaceId, agent.id, traceId);
+      await loadTraces(true);
     } catch (err) {
       setError(String(err));
     } finally {
-      setLoading(false);
+      setStoppingIds((prev) => {
+        const next = { ...prev };
+        delete next[traceId];
+        return next;
+      });
     }
-  }, [workspaceId, agent.id, currentRoomId, focusMessageId]);
+  };
 
-  useEffect(() => {
-    void loadTraces();
-  }, [loadTraces]);
+  const handleDeleteTrace = async (traceId: string) => {
+    setError(null);
+    try {
+      await api.clearAgentTraces(workspaceId, agent.id, traceId);
+      setTraces((prev) => {
+        const remaining = prev.filter((tr) => tr.id !== traceId);
+        setSelectedId((cur) =>
+          cur === traceId ? (remaining[0]?.id ?? null) : cur,
+        );
+        return remaining;
+      });
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleClearAllTraces = async () => {
+    setClearingAll(true);
+    setError(null);
+    try {
+      await api.clearAgentTraces(workspaceId, agent.id, null);
+      setTraces([]);
+      setSelectedId(null);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setClearingAll(false);
+    }
+  };
 
   const activeTrace = traces.find((tr) => tr.id === selectedId) ?? traces[0] ?? null;
   const ctxPct =
@@ -197,13 +266,25 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => void loadTraces()}
+              onClick={() => void loadTraces(false)}
               title={t.inspectorRefresh}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>{t.inspectorRefresh}</span>
             </button>
+            {traces.length > 0 && (
+              <button
+                type="button"
+                disabled={clearingAll}
+                onClick={() => void handleClearAllTraces()}
+                title={t.inspectorClearAll}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-xs text-rose-200 disabled:opacity-40 cursor-pointer transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{t.inspectorClearAll}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -221,12 +302,20 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
             {traces.map((tr) => {
               const selected = activeTrace?.id === tr.id;
               const roomName = rooms.find((r) => r.id === tr.room_id)?.name ?? tr.room_id;
+              const isStopping = Boolean(stoppingIds[tr.id]);
               return (
-                <button
+                <div
                   key={tr.id}
-                  type="button"
                   onClick={() => setSelectedId(tr.id)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] border flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedId(tr.id);
+                    }
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[11px] border flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
                     selected
                       ? 'bg-blue-600/25 border-blue-500/60 text-blue-200 font-medium'
                       : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
@@ -234,7 +323,7 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
                 >
                   <span
                     className={`w-1.5 h-1.5 rounded-full ${
-                      tr.status === 'error'
+                      tr.status === 'error' || tr.status === 'canceled'
                         ? 'bg-rose-400'
                         : tr.status === 'running'
                           ? 'bg-amber-400 animate-pulse'
@@ -250,7 +339,33 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
                       second: '2-digit',
                     })}
                   </span>
-                </button>
+                  {tr.status === 'running' && (
+                    <button
+                      type="button"
+                      disabled={isStopping}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleStopTrace(tr.id);
+                      }}
+                      title={t.inspectorStopTurn}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-[10px] text-rose-200 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Square className="w-2.5 h-2.5 fill-current" />
+                      <span>{isStopping ? t.inspectorStoppingTurn : t.inspectorStopTurn}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleDeleteTrace(tr.id);
+                    }}
+                    title={t.inspectorClearTurn}
+                    className="p-0.5 rounded text-slate-400 hover:text-rose-300 hover:bg-slate-800/80 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -334,14 +449,31 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400 gap-2">
                     <span className="flex items-center gap-1">
                       <Clock className="w-3.5 h-3.5 text-amber-400" />
                       {t.inspectorDuration}
                     </span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 font-mono">
-                      {activeTrace.status}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {activeTrace.status === 'running' && (
+                        <button
+                          type="button"
+                          disabled={Boolean(stoppingIds[activeTrace.id])}
+                          onClick={() => void handleStopTrace(activeTrace.id)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/45 text-[10px] font-medium text-rose-200 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Square className="w-2.5 h-2.5 fill-current" />
+                          <span>
+                            {stoppingIds[activeTrace.id]
+                              ? t.inspectorStoppingTurn
+                              : t.inspectorStopTurn}
+                          </span>
+                        </button>
+                      )}
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 font-mono">
+                        {activeTrace.status}
+                      </span>
+                    </div>
                   </div>
                   <div className="text-sm font-semibold font-mono text-white">
                     {(activeTrace.duration_ms / 1000).toFixed(2)}s

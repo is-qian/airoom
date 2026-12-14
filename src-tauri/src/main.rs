@@ -567,6 +567,31 @@ fn list_agent_traces(
 }
 
 #[tauri::command]
+fn cancel_agent_trace(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    trace_id: String,
+) -> Result<bool, String> {
+    state
+        .runtime
+        .cancel_agent_trace(&workspace_id, &trace_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_agent_traces(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    agent_id: String,
+    trace_id: Option<String>,
+) -> Result<usize, String> {
+    state
+        .runtime
+        .clear_agent_traces(&workspace_id, &agent_id, trace_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn list_serial_ports(state: State<'_, DesktopState>) -> Result<Vec<SerialPortInfo>, String> {
     state.runtime.list_serial_ports().map_err(|e| e.to_string())
 }
@@ -1030,6 +1055,8 @@ fn main() {
             resolve_interaction,
             search_messages,
             list_agent_traces,
+            cancel_agent_trace,
+            clear_agent_traces,
             list_serial_ports,
             open_serial_port,
             close_serial_port,
