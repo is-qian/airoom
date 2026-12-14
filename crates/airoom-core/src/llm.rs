@@ -3,6 +3,7 @@ use crate::models::{ContextMessageSnapshot, ProviderConfig, ProviderKind, TokenU
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -674,7 +675,7 @@ async fn codex_cli_complete(
     let args = build_codex_exec_args(provider, model, extra_cli_args, workspace_root, &tmp_out);
     let prompt = format_messages_for_cli(messages);
 
-    let child_path = build_augmented_path();
+    let child_path = build_augmented_path().await;
     let (resolved_bin, managed_pkg_root) = resolve_codex_executable(raw_bin, &child_path);
     let mut extra_env = Vec::new();
     if let Some(root) = managed_pkg_root {
@@ -808,7 +809,7 @@ async fn claude_cli_complete(
     };
     let args = build_claude_exec_args(provider, model, extra_cli_args);
     let prompt = format_messages_for_cli(messages);
-    let child_path = build_augmented_path();
+    let child_path = build_augmented_path().await;
     let resolved_bin = resolve_plain_executable(raw_bin, &child_path);
 
     let (status, out_text, err_text) = run_cli_subprocess(
@@ -859,7 +860,7 @@ async fn agy_cli_complete(
     };
     let args = build_agy_exec_args(provider, model, extra_cli_args, workspace_root);
     let prompt = format_messages_for_cli(messages);
-    let child_path = build_augmented_path();
+    let child_path = build_augmented_path().await;
     let resolved_bin = resolve_plain_executable(raw_bin, &child_path);
 
     let (status, out_text, err_text) = run_cli_subprocess(
@@ -1025,9 +1026,12 @@ pub(crate) fn split_cli_tokens(input: &str) -> Vec<String> {
     tokens
 }
 
-pub(crate) fn build_augmented_path() -> String {
+pub(crate) async fn build_augmented_path() -> String {
     let cur_path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs_list: Vec<PathBuf> = Vec::new();
+    if let Some(terminal_path) = terminal_path().await {
+        extend_path_dirs(&mut dirs_list, &terminal_path);
+    }
     if let Some(home) = dirs::home_dir() {
         dirs_list.push(home.join(".local/bin"));
         dirs_list.push(home.join(".npm-global/bin"));
@@ -1039,14 +1043,101 @@ pub(crate) fn build_augmented_path() -> String {
         dirs_list.push(PathBuf::from("/opt/homebrew/sbin"));
         dirs_list.push(PathBuf::from("/usr/local/bin"));
     }
-    for existing in std::env::split_paths(&cur_path) {
+    extend_path_dirs(&mut dirs_list, &cur_path);
+    std::env::join_paths(&dirs_list)
+        .map(|joined| joined.to_string_lossy().to_string())
+        .unwrap_or_else(|_| cur_path.to_string_lossy().to_string())
+}
+
+fn extend_path_dirs(dirs_list: &mut Vec<PathBuf>, path: &OsString) {
+    for existing in std::env::split_paths(path) {
         if !dirs_list.contains(&existing) {
             dirs_list.push(existing);
         }
     }
-    std::env::join_paths(&dirs_list)
-        .map(|joined| joined.to_string_lossy().to_string())
-        .unwrap_or_else(|_| cur_path.to_string_lossy().to_string())
+}
+
+#[cfg(unix)]
+static TERMINAL_PATH: tokio::sync::OnceCell<Option<OsString>> =
+    tokio::sync::OnceCell::const_new();
+
+#[cfg(unix)]
+async fn terminal_path() -> Option<OsString> {
+    TERMINAL_PATH
+        .get_or_init(|| async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                discover_terminal_path(),
+            )
+            .await
+            .ok()
+            .flatten()
+        })
+        .await
+        .clone()
+}
+
+#[cfg(unix)]
+async fn discover_terminal_path() -> Option<OsString> {
+    let mut shells = Vec::new();
+    if let Some(shell) = std::env::var_os("SHELL") {
+        let shell = PathBuf::from(shell);
+        if matches!(
+            shell.file_name().and_then(|name| name.to_str()),
+            Some("bash" | "zsh" | "sh")
+        ) {
+            shells.push(shell);
+        }
+    }
+    for fallback in ["/bin/bash", "/bin/zsh", "/bin/sh"] {
+        let fallback = PathBuf::from(fallback);
+        if !shells.contains(&fallback) {
+            shells.push(fallback);
+        }
+    }
+    for shell in shells {
+        if let Some(path) = path_from_shell(&shell).await {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[cfg(not(unix))]
+async fn terminal_path() -> Option<OsString> {
+    None
+}
+
+#[cfg(unix)]
+async fn path_from_shell(shell: &Path) -> Option<OsString> {
+    // Interactive mode loads nvm from user rc files, whose commands and side effects are expected.
+    let output = Command::new(shell)
+        .arg("-ic")
+        .arg("printf '\\n__AIROOM_PATH__%s\\n__AIROOM_PATH_END__\\n' \"$PATH\"")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_terminal_path(&output.stdout)
+}
+
+#[cfg(unix)]
+fn parse_terminal_path(stdout: &[u8]) -> Option<OsString> {
+    const START_MARKER: &str = "__AIROOM_PATH__";
+    const END_MARKER: &str = "__AIROOM_PATH_END__";
+
+    let stdout = std::str::from_utf8(stdout).ok()?;
+    let start = stdout.rfind(START_MARKER)? + START_MARKER.len();
+    let end = start + stdout.get(start..)?.find(END_MARKER)?;
+    let path = stdout
+        .get(start..end)?
+        .trim_matches(|ch| matches!(ch, '\r' | '\n'));
+    (!path.is_empty()).then(|| OsString::from(path))
 }
 
 /// Resolves `codex` (or an npm `codex.js` shim) directly to the native platform binary
@@ -1127,4 +1218,68 @@ async fn stream_mock_text(
         tokio::time::sleep(std::time::Duration::from_millis(12)).await;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod path_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn terminal_path_ignores_shell_startup_output() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let shell = temp_dir.path().join("fake-shell");
+        std::fs::write(
+            &shell,
+            "#!/bin/sh\nprintf 'startup noise\\n'\nprintf '\\n__AIROOM_PATH__%s\\n__AIROOM_PATH_END__\\n' '/terminal/bin:/shared/bin'\n",
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(&shell).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&shell, permissions).unwrap();
+
+        assert_eq!(
+            path_from_shell(&shell).await,
+            Some(OsString::from("/terminal/bin:/shared/bin"))
+        );
+    }
+
+    #[tokio::test]
+    async fn shell_discovery_can_time_out_without_leaving_a_running_shell() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let shell = temp_dir.path().join("stuck-shell");
+        std::fs::write(&shell, "#!/bin/sh\nsleep 30\n").unwrap();
+        let mut permissions = std::fs::metadata(&shell).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&shell, permissions).unwrap();
+
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            path_from_shell(&shell),
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn terminal_path_precedes_inherited_path_without_duplicates() {
+        let mut dirs_list = Vec::new();
+        extend_path_dirs(
+            &mut dirs_list,
+            &OsString::from("/terminal/bin:/shared/bin"),
+        );
+        extend_path_dirs(&mut dirs_list, &OsString::from("/app/bin:/shared/bin"));
+
+        assert_eq!(
+            dirs_list,
+            vec![
+                PathBuf::from("/terminal/bin"),
+                PathBuf::from("/shared/bin"),
+                PathBuf::from("/app/bin")
+            ]
+        );
+    }
 }

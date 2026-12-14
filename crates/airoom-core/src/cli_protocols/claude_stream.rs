@@ -57,7 +57,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let effective_m = effective_model(ctx.provider, ctx.model);
     let args = build_claude_stream_args(ctx.provider, ctx.model, ctx.extra_cli_args);
     let cli_command = format!("{raw_bin} {}", args.join(" "));
-    let mut proc = spawn_ndjson_cli(raw_bin, &args, ctx.workspace_root, false)?;
+    let mut proc = spawn_ndjson_cli(raw_bin, &args, ctx.workspace_root, false).await?;
 
     let prompt = build_cli_prompt(ctx.messages);
     let prompt_images = collect_prompt_images(ctx.messages);
