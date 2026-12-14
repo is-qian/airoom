@@ -2,6 +2,7 @@ pub mod cli_protocols;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod git;
 pub mod llm;
 pub mod media;
 pub mod models;

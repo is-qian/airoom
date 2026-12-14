@@ -16,6 +16,7 @@ interface ProjectTerminalProps {
   lang: Lang;
   workspaceId: string;
   workspacePath: string;
+  roomId?: string | null;
   active: boolean;
   status: TerminalStatus | null;
   output: string;
@@ -233,6 +234,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
   lang,
   workspaceId,
   workspacePath,
+  roomId = null,
   active,
   status,
   output,
@@ -264,13 +266,13 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     let cancelled = false;
     const boot = async () => {
       try {
-        const st = await api.getTerminalStatus(workspaceId);
+        const st = await api.getTerminalStatus(workspaceId, roomId);
         if (cancelled) return;
         onStatusUpdate(st);
         if (!st.running && !autoStartedRef.current.has(workspaceId)) {
           autoStartedRef.current.add(workspaceId);
           const { cols, rows } = computeDims();
-          const started = await api.startTerminal(workspaceId, cols, rows);
+          const started = await api.startTerminal(workspaceId, cols, rows, roomId);
           if (!cancelled) onStatusUpdate(started);
         }
       } catch (err) {
@@ -281,7 +283,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [active, workspaceId]);
+  }, [active, workspaceId, roomId]);
 
   useEffect(() => {
     if (!active || !workspaceId || getDemoScene()) return;
@@ -335,7 +337,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     setErrorMsg(null);
     try {
       const { cols, rows } = computeDims();
-      const st = await api.startTerminal(workspaceId, cols, rows);
+      const st = await api.startTerminal(workspaceId, cols, rows, roomId);
       onStatusUpdate(st);
       screenRef.current?.focus();
     } catch (err) {
@@ -350,10 +352,10 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     setBusy(true);
     setErrorMsg(null);
     try {
-      await api.closeTerminal(workspaceId);
+      await api.closeTerminal(workspaceId, roomId);
       onClearOutput();
       const { cols, rows } = computeDims();
-      const st = await api.startTerminal(workspaceId, cols, rows);
+      const st = await api.startTerminal(workspaceId, cols, rows, roomId);
       onStatusUpdate(st);
       screenRef.current?.focus();
     } catch (err) {
@@ -368,7 +370,7 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
     setBusy(true);
     setErrorMsg(null);
     try {
-      const st = await api.closeTerminal(workspaceId);
+      const st = await api.closeTerminal(workspaceId, roomId);
       onStatusUpdate(st);
     } catch (err) {
       setErrorMsg(String(err));
@@ -533,6 +535,22 @@ export const ProjectTerminal: React.FC<ProjectTerminalProps> = ({
           </button>
         </div>
       </div>
+
+      {status?.running && status.cwd !== workspacePath && (
+        <div className="px-3 py-1.5 bg-violet-950/50 border-b border-violet-500/30 flex items-center justify-between gap-2 text-[11px] text-violet-200">
+          <span className="truncate font-mono" title={workspacePath}>
+            {workspacePath}
+          </span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleRestart()}
+            className="px-2 py-0.5 rounded bg-violet-600/40 hover:bg-violet-600/60 text-white text-[10px] shrink-0 cursor-pointer"
+          >
+            {t.worktreeSwitchTerminalDirBtn}
+          </button>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="m-2 text-[11px] text-rose-300 bg-rose-950/60 border border-rose-500/40 rounded-lg px-2 py-1 break-all">

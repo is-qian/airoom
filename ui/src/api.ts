@@ -7,6 +7,9 @@ import type {
   AppUpdateInfo,
   ApplyUpdateResult,
   CreateRoomInput,
+  GitDiffFile,
+  GitMergeResult,
+  GitStatusResponse,
   GlobalConfig,
   Message,
   ProjectDirectory,
@@ -130,27 +133,37 @@ export const api = {
           `/api/workspaces/${encodeURIComponent(workspaceId)}/snapshot`,
         ),
 
-  listProjectDirectory: (workspaceId: string, path = '') =>
+  listProjectDirectory: (workspaceId: string, path = '', roomId?: string | null) =>
     isTauriEnv()
-      ? invoke<ProjectDirectory>('list_project_directory', { workspaceId, path })
+      ? invoke<ProjectDirectory>('list_project_directory', {
+          workspaceId,
+          roomId: roomId ?? null,
+          path,
+        })
       : apiFetch<ProjectDirectory>(
-          `/api/workspaces/${encodeURIComponent(workspaceId)}/project${qs({ path })}`,
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/project${qs({ path, room_id: roomId })}`,
         ),
 
-  readProjectFile: (workspaceId: string, path: string) =>
+  readProjectFile: (workspaceId: string, path: string, roomId?: string | null) =>
     isTauriEnv()
-      ? invoke<ProjectFilePreview>('read_project_file', { workspaceId, path })
+      ? invoke<ProjectFilePreview>('read_project_file', {
+          workspaceId,
+          roomId: roomId ?? null,
+          path,
+        })
       : apiFetch<ProjectFilePreview>(
-          `/api/workspaces/${encodeURIComponent(workspaceId)}/project/file${qs({ path })}`,
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/project/file${qs({ path, room_id: roomId })}`,
         ),
 
   importProjectPaths: (
     workspaceId: string,
     targetDir: string,
     sourcePaths: string[],
+    roomId?: string | null,
   ) =>
     invoke<string[]>('import_project_paths', {
       workspaceId,
+      roomId: roomId ?? null,
       targetDir,
       sourcePaths,
     }),
@@ -159,10 +172,12 @@ export const api = {
     workspaceId: string,
     targetDir: string,
     files: UploadProjectFileInput[],
+    roomId?: string | null,
   ) =>
     isTauriEnv()
       ? invoke<string[]>('upload_project_files', {
           workspaceId,
+          roomId: roomId ?? null,
           targetDir,
           files,
         })
@@ -170,7 +185,11 @@ export const api = {
           `/api/workspaces/${encodeURIComponent(workspaceId)}/project/upload`,
           {
             method: 'POST',
-            body: JSON.stringify({ target_dir: targetDir, files }),
+            body: JSON.stringify({
+              room_id: roomId ?? null,
+              target_dir: targetDir,
+              files,
+            }),
           },
         ),
 
@@ -179,10 +198,12 @@ export const api = {
     parentDir: string,
     name: string,
     isDir: boolean,
+    roomId?: string | null,
   ) =>
     isTauriEnv()
       ? invoke<ProjectEntry>('create_project_entry', {
           workspaceId,
+          roomId: roomId ?? null,
           parentDir,
           name,
           isDir,
@@ -191,14 +212,25 @@ export const api = {
           `/api/workspaces/${encodeURIComponent(workspaceId)}/project/entry`,
           {
             method: 'POST',
-            body: JSON.stringify({ parent_dir: parentDir, name, is_dir: isDir }),
+            body: JSON.stringify({
+              room_id: roomId ?? null,
+              parent_dir: parentDir,
+              name,
+              is_dir: isDir,
+            }),
           },
         ),
 
-  renameProjectEntry: (workspaceId: string, path: string, newName: string) =>
+  renameProjectEntry: (
+    workspaceId: string,
+    path: string,
+    newName: string,
+    roomId?: string | null,
+  ) =>
     isTauriEnv()
       ? invoke<ProjectEntry>('rename_project_entry', {
           workspaceId,
+          roomId: roomId ?? null,
           path,
           newName,
         })
@@ -206,15 +238,23 @@ export const api = {
           `/api/workspaces/${encodeURIComponent(workspaceId)}/project/rename`,
           {
             method: 'POST',
-            body: JSON.stringify({ path, new_name: newName }),
+            body: JSON.stringify({
+              room_id: roomId ?? null,
+              path,
+              new_name: newName,
+            }),
           },
         ),
 
-  deleteProjectEntry: (workspaceId: string, path: string) =>
+  deleteProjectEntry: (workspaceId: string, path: string, roomId?: string | null) =>
     isTauriEnv()
-      ? invoke<void>('delete_project_entry', { workspaceId, path })
+      ? invoke<void>('delete_project_entry', {
+          workspaceId,
+          roomId: roomId ?? null,
+          path,
+        })
       : apiFetch<void>(
-          `/api/workspaces/${encodeURIComponent(workspaceId)}/project/entry${qs({ path })}`,
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/project/entry${qs({ path, room_id: roomId })}`,
           { method: 'DELETE' },
         ),
 
@@ -343,6 +383,101 @@ export const api = {
           },
         ).then((res) => res.canceled),
 
+  bindRoomWorktree: (
+    workspaceId: string,
+    roomId: string,
+    branchName: string | null = null,
+  ) =>
+    isTauriEnv()
+      ? invoke<Room>('bind_room_worktree', { workspaceId, roomId, branchName })
+      : apiFetch<Room>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/worktree/bind`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ branch_name: branchName }),
+          },
+        ),
+
+  unbindRoomWorktree: (
+    workspaceId: string,
+    roomId: string,
+    removeFiles = true,
+    force = false,
+  ) =>
+    isTauriEnv()
+      ? invoke<Room>('unbind_room_worktree', {
+          workspaceId,
+          roomId,
+          removeFiles,
+          force,
+        })
+      : apiFetch<Room>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/worktree/unbind`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ remove_files: removeFiles, force }),
+          },
+        ),
+
+  mergeRoomWorktree: (
+    workspaceId: string,
+    roomId: string,
+    commitMessage: string | null = null,
+  ) =>
+    isTauriEnv()
+      ? invoke<GitMergeResult>('merge_room_worktree', {
+          workspaceId,
+          roomId,
+          commitMessage,
+        })
+      : apiFetch<GitMergeResult>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/worktree/merge`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ commit_message: commitMessage }),
+          },
+        ),
+
+  commitRoomChanges: (
+    workspaceId: string,
+    message: string,
+    roomId?: string | null,
+  ) =>
+    isTauriEnv()
+      ? invoke<string>('commit_room_changes', {
+          workspaceId,
+          roomId: roomId ?? null,
+          message,
+        })
+      : apiFetch<{ output: string }>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/git/commit`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ room_id: roomId ?? null, message }),
+          },
+        ).then((res) => res.output),
+
+  getGitStatus: (workspaceId: string, roomId?: string | null) =>
+    isTauriEnv()
+      ? invoke<GitStatusResponse>('get_git_status', {
+          workspaceId,
+          roomId: roomId ?? null,
+        })
+      : apiFetch<GitStatusResponse>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/git/status${qs({ room_id: roomId })}`,
+        ),
+
+  getGitDiff: (workspaceId: string, path: string, roomId?: string | null) =>
+    isTauriEnv()
+      ? invoke<GitDiffFile>('get_git_diff', {
+          workspaceId,
+          roomId: roomId ?? null,
+          path,
+        })
+      : apiFetch<GitDiffFile>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/git/diff${qs({ path, room_id: roomId })}`,
+        ),
+
   resolveApproval: (workspaceId: string, approvalId: string, approved: boolean) =>
     isTauriEnv()
       ? invoke<void>('resolve_approval', { workspaceId, approvalId, approved })
@@ -440,21 +575,34 @@ export const api = {
           },
         ),
 
-  getTerminalStatus: (workspaceId: string) =>
+  getTerminalStatus: (workspaceId: string, roomId?: string | null) =>
     isTauriEnv()
-      ? invoke<TerminalStatus>('get_terminal_status', { workspaceId })
+      ? invoke<TerminalStatus>('get_terminal_status', {
+          workspaceId,
+          roomId: roomId ?? null,
+        })
       : apiFetch<TerminalStatus>(
-          `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/status`,
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/status${qs({ room_id: roomId })}`,
         ),
 
-  startTerminal: (workspaceId: string, cols = 80, rows = 24) =>
+  startTerminal: (
+    workspaceId: string,
+    cols = 80,
+    rows = 24,
+    roomId?: string | null,
+  ) =>
     isTauriEnv()
-      ? invoke<TerminalStatus>('start_terminal', { workspaceId, cols, rows })
+      ? invoke<TerminalStatus>('start_terminal', {
+          workspaceId,
+          roomId: roomId ?? null,
+          cols,
+          rows,
+        })
       : apiFetch<TerminalStatus>(
           `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/start`,
           {
             method: 'POST',
-            body: JSON.stringify({ cols, rows }),
+            body: JSON.stringify({ room_id: roomId ?? null, cols, rows }),
           },
         ),
 
@@ -480,11 +628,14 @@ export const api = {
           },
         ),
 
-  closeTerminal: (workspaceId: string) =>
+  closeTerminal: (workspaceId: string, roomId?: string | null) =>
     isTauriEnv()
-      ? invoke<TerminalStatus>('close_terminal', { workspaceId })
+      ? invoke<TerminalStatus>('close_terminal', {
+          workspaceId,
+          roomId: roomId ?? null,
+        })
       : apiFetch<TerminalStatus>(
-          `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/close`,
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/terminal/close${qs({ room_id: roomId })}`,
           {
             method: 'POST',
             body: '{}',

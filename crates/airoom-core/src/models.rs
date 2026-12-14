@@ -403,6 +403,10 @@ pub struct Room {
     pub routing_mode: RoutingMode,
     pub max_auto_turns: usize,
     pub is_paused: bool,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
     pub created_at: String,
 }
 
@@ -413,6 +417,10 @@ pub struct CreateRoomInput {
     pub member_ids: Vec<String>,
     pub routing_mode: RoutingMode,
     pub max_auto_turns: Option<usize>,
+    #[serde(default)]
+    pub create_worktree: bool,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -628,6 +636,60 @@ pub struct RoomAgentStats {
     #[serde(default)]
     pub is_estimated: bool,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitRepoInfo {
+    pub is_git_repo: bool,
+    pub repo_root: Option<String>,
+    pub current_branch: Option<String>,
+    pub base_branch: Option<String>,
+    pub effective_path: String,
+    pub is_worktree: bool,
+    pub worktree_branch: Option<String>,
+    pub worktree_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitFileChange {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: String,
+    pub staged: bool,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitStatusResponse {
+    pub repo: GitRepoInfo,
+    pub changes: Vec<GitFileChange>,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitDiffLine {
+    pub kind: String, // "hunk" | "context" | "add" | "del" | "meta"
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitDiffFile {
+    pub path: String,
+    pub status: String,
+    pub is_binary: bool,
+    pub truncated: bool,
+    pub lines: Vec<GitDiffLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitMergeResult {
+    pub ok: bool,
+    pub summary: String,
+    pub conflicts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

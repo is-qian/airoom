@@ -24,7 +24,7 @@ import {
 } from './components/AgentInspectorModal';
 import { ChatArea } from './components/ChatArea';
 import { AgentModal, GroupModal, RemoteDirModal, SettingsModal } from './components/Modals';
-import { RightPanel } from './components/RightPanel';
+import { RightPanel, type RightPanelTab } from './components/RightPanel';
 import { Sidebar } from './components/Sidebar';
 import { WorkspaceRail } from './components/WorkspaceRail';
 import {
@@ -135,6 +135,12 @@ export const App: React.FC = () => {
     text: string;
   } | null>(null);
   const insertSeqRef = useRef(0);
+  const [requestedRightTab, setRequestedRightTab] = useState<{
+    seq: number;
+    tab: RightPanelTab;
+  } | null>(null);
+  const rightTabSeqRef = useRef(0);
+  const [gitRefreshSignal, setGitRefreshSignal] = useState(0);
 
   // Modals
   const [editingAgent, setEditingAgent] = useState<Agent | null | undefined>(undefined); // undefined=closed, null=new
@@ -497,6 +503,7 @@ export const App: React.FC = () => {
             break;
           }
           case 'message_completed': {
+            setGitRefreshSignal((n) => n + 1);
             if (ev.message.room_id === activeRoomRef.current) {
               setMessages((prev) =>
                 prev.some((m) => m.id === ev.message.id)
@@ -585,6 +592,7 @@ export const App: React.FC = () => {
             break;
           }
           case 'room_updated': {
+            setGitRefreshSignal((n) => n + 1);
             setSnapshot((prev) =>
               prev
                 ? {
@@ -1066,6 +1074,12 @@ export const App: React.FC = () => {
         onInspectAgent={(agent, focusMsgId) =>
           setInspecting({ agent, focusMessageId: focusMsgId ?? null })
         }
+        onOpenGitChanges={() => {
+          setRightPanelCollapsed(false);
+          saveStoredValue('airoom_right_panel_open', 'true');
+          rightTabSeqRef.current += 1;
+          setRequestedRightTab({ seq: rightTabSeqRef.current, tab: 'changes' });
+        }}
       />
 
       {!rightPanelCollapsed && (
@@ -1101,6 +1115,8 @@ export const App: React.FC = () => {
             return nextCollapsed;
           })
         }
+        requestedTab={requestedRightTab}
+        gitRefreshSignal={gitRefreshSignal}
         workspaceId={activeWorkspaceId}
         workspaceName={snapshot?.workspace.name ?? ''}
         workspacePath={snapshot?.workspace.path ?? ''}
@@ -1151,6 +1167,20 @@ export const App: React.FC = () => {
           insertSeqRef.current += 1;
           setInsertTextRequest({ seq: insertSeqRef.current, text: relPath });
         }}
+        onRoomUpdated={(updatedRoom) => {
+          setSnapshot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  rooms: prev.rooms.map((r) => (r.id === updatedRoom.id ? updatedRoom : r)),
+                }
+              : prev,
+          );
+          setGitRefreshSignal((n) => n + 1);
+        }}
+        onSendDiffFeedback={async (text) => {
+          await handleSendMessage(text);
+        }}
       />
 
       {editingAgent !== undefined && globalConfig && (
@@ -1167,6 +1197,7 @@ export const App: React.FC = () => {
       {editingGroup !== undefined && snapshot && (
         <GroupModal
           lang={lang}
+          workspaceId={activeWorkspaceId}
           initialRoom={editingGroup}
           agents={snapshot.agents}
           onClose={() => setEditingGroup(undefined)}

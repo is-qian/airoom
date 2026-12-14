@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  GitBranch,
   Hash,
   ImagePlus,
   Pause,
@@ -123,6 +124,7 @@ interface ChatAreaProps {
   ) => void;
   onSelectDmAgent: (agent: Agent) => void;
   onInspectAgent: (agent: Agent, focusMessageId?: string | null) => void;
+  onOpenGitChanges?: () => void;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
@@ -144,6 +146,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onResolveApproval,
   onSelectDmAgent,
   onInspectAgent,
+  onOpenGitChanges,
 }) => {
   const t = getT(lang);
   const [draftsByRoom, setDraftsByRoom] = useState<Record<string, string>>({});
@@ -556,6 +559,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   : t.inspectorTabTrace}
               </button>
             )}
+            {room.worktree_branch && (
+              <button
+                type="button"
+                onClick={onOpenGitChanges}
+                title={room.worktree_path ?? room.worktree_branch}
+                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-200 border border-violet-500/35 hover:bg-violet-500/30 cursor-pointer shrink-0 font-mono"
+              >
+                <GitBranch className="w-3 h-3 text-violet-300" />
+                <span className="max-w-[140px] truncate">{room.worktree_branch}</span>
+              </button>
+            )}
             {room.is_paused && (
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
                 {t.pausedBadge}
@@ -566,6 +580,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {onOpenGitChanges && (
+            <button
+              type="button"
+              onClick={onOpenGitChanges}
+              title={t.worktreeSectionTitle}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-violet-300 hover:text-white hover:border-violet-500/50 transition-colors cursor-pointer"
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              <span>{t.worktreeHeaderBtn}</span>
+            </button>
+          )}
           {room.kind === 'group' && (
             <select
               value={

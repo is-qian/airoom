@@ -4,6 +4,7 @@ use crate::cli_protocols::{
 use crate::config::ConfigStore;
 use crate::db::WorkspaceDb;
 use crate::error::Result;
+use crate::git::resolve_room_effective_path;
 use crate::llm::{build_context_snapshot, complete_chat, finalize_token_usage, LlmImage, LlmMessage};
 use crate::media::{load_attachment_base64, save_image_attachment};
 use crate::models::{
@@ -364,12 +365,14 @@ impl RoomOrchestrator {
 
         let all_agents = self.db.list_agents()?;
         let history = self.db.list_messages(&room.id, 40)?;
+        let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
         let mut llm_messages = build_llm_messages(
             room,
             agent,
             &all_agents,
             &history,
-            &self.workspace_root.to_string_lossy(),
+            &effective_root.to_string_lossy(),
+            &self.workspace_root,
         );
         let initial_context = build_context_snapshot(&llm_messages);
         let trace_id = Uuid::new_v4().to_string();
@@ -506,7 +509,7 @@ impl RoomOrchestrator {
                 &provider,
                 &agent.model,
                 &agent.extra_cli_args,
-                &self.workspace_root,
+                &effective_root,
                 &llm_messages,
                 &tool_defs,
                 delta_tx,
@@ -786,7 +789,7 @@ impl RoomOrchestrator {
                 } else {
                     match tools::execute_tool(
                         &self.workspace_id,
-                        &self.workspace_root,
+                        &effective_root,
                         agent,
                         &self.serial_manager,
                         &tc.function.name,
@@ -1068,11 +1071,12 @@ impl RoomOrchestrator {
             (created, msg)
         });
 
+        let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
         let cli_res = run_bidirectional_cli_turn(CliTurnContext {
             provider,
             model: &agent.model,
             extra_cli_args: &agent.extra_cli_args,
-            workspace_root: &self.workspace_root,
+            workspace_root: &effective_root,
             messages: llm_messages,
             delta_tx,
             tool_tx,
@@ -1316,6 +1320,7 @@ fn build_llm_messages(
     all_agents: &[Agent],
     history: &[Message],
     workspace_path: &str,
+    attachment_root: &std::path::Path,
 ) -> Vec<LlmMessage> {
     let member_summary = room
         .member_ids
@@ -1336,9 +1341,16 @@ fn build_llm_messages(
         ),
     };
 
+    let worktree_note = match room.worktree_branch.as_deref() {
+        Some(branch) if room.worktree_path.is_some() => {
+            format!("\nGit Worktree 隔离分支: {}（你的文件读写与命令都在该独立分支目录执行）", branch)
+        }
+        _ => String::new(),
+    };
+
     let sys_content = format!(
-        "{}\n\n[工作区信息]\n当前项目目录: {}\n{}\n注意：不要冒充其他成员发言，直接输出你的内容即可，不要在开头加 [{}]: 前缀。",
-        agent.system_prompt, workspace_path, room_context, agent.name
+        "{}\n\n[工作区信息]\n当前项目目录: {}{}\n{}\n注意：不要冒充其他成员发言，直接输出你的内容即可，不要在开头加 [{}]: 前缀。",
+        agent.system_prompt, workspace_path, worktree_note, room_context, agent.name
     );
 
     let mut messages = vec![LlmMessage {
@@ -1361,7 +1373,6 @@ fn build_llm_messages(
         image_msg_indices = image_msg_indices.split_off(image_msg_indices.len() - 3);
     }
     let attach_set: HashSet<usize> = image_msg_indices.into_iter().collect();
-    let ws_root_path = std::path::Path::new(workspace_path);
     let mut total_attached_images = 0usize;
 
     for (idx, msg) in history.iter().enumerate() {
@@ -1374,7 +1385,7 @@ fn build_llm_messages(
             if att.kind == "image" {
                 att_notes.push(format!("[Attached image: {} ({})]", att.rel_path, att.name));
                 if attach_set.contains(&idx) && total_attached_images < 6 {
-                    if let Some((abs_path, data_base64)) = load_attachment_base64(ws_root_path, att) {
+                    if let Some((abs_path, data_base64)) = load_attachment_base64(attachment_root, att) {
                         msg_images.push(LlmImage {
                             name: att.name.clone(),
                             mime_type: att.mime_type.clone(),

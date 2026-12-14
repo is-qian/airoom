@@ -1,10 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use airoom_core::models::{
-    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, GlobalConfig,
-    Message, ProjectDirectory, ProjectEntry, ProjectFilePreview, RemoteServerStatus, Room,
-    SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus,
-    UpdateCheckResult, UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, GitDiffFile,
+    GitMergeResult, GitStatusResponse, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
+    ProjectFilePreview, RemoteServerStatus, Room, SearchHit, SendImageInput, SerialPortInfo,
+    SerialSessionStatus, TerminalStatus, UpdateCheckResult, UploadProjectFileInput,
+    UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
 use airoom_core::web::{
@@ -169,11 +170,12 @@ fn get_workspace_snapshot(
 fn list_project_directory(
     state: State<'_, DesktopState>,
     workspace_id: String,
+    room_id: Option<String>,
     path: String,
 ) -> Result<ProjectDirectory, String> {
     state
         .runtime
-        .list_project_directory(&workspace_id, Some(&path))
+        .list_project_directory_in_room(&workspace_id, room_id.as_deref(), Some(&path))
         .map_err(|e| e.to_string())
 }
 
@@ -181,11 +183,12 @@ fn list_project_directory(
 fn read_project_file(
     state: State<'_, DesktopState>,
     workspace_id: String,
+    room_id: Option<String>,
     path: String,
 ) -> Result<ProjectFilePreview, String> {
     state
         .runtime
-        .read_project_file(&workspace_id, &path)
+        .read_project_file_in_room(&workspace_id, room_id.as_deref(), &path)
         .map_err(|e| e.to_string())
 }
 
@@ -193,12 +196,13 @@ fn read_project_file(
 fn import_project_paths(
     state: State<'_, DesktopState>,
     workspace_id: String,
+    room_id: Option<String>,
     target_dir: String,
     source_paths: Vec<String>,
 ) -> Result<Vec<String>, String> {
     state
         .runtime
-        .import_project_paths(&workspace_id, &target_dir, source_paths)
+        .import_project_paths_in_room(&workspace_id, room_id.as_deref(), &target_dir, source_paths)
         .map_err(|e| e.to_string())
 }
 
@@ -206,12 +210,13 @@ fn import_project_paths(
 fn upload_project_files(
     state: State<'_, DesktopState>,
     workspace_id: String,
+    room_id: Option<String>,
     target_dir: String,
     files: Vec<UploadProjectFileInput>,
 ) -> Result<Vec<String>, String> {
     state
         .runtime
-        .save_uploaded_project_files(&workspace_id, &target_dir, files)
+        .save_uploaded_project_files_in_room(&workspace_id, room_id.as_deref(), &target_dir, files)
         .map_err(|e| e.to_string())
 }
 
@@ -219,13 +224,14 @@ fn upload_project_files(
 fn create_project_entry(
     state: State<'_, DesktopState>,
     workspace_id: String,
+    room_id: Option<String>,
     parent_dir: String,
     name: String,
     is_dir: bool,
 ) -> Result<ProjectEntry, String> {
     state
         .runtime
-        .create_project_entry(&workspace_id, &parent_dir, &name, is_dir)
+        .create_project_entry_in_room(&workspace_id, room_id.as_deref(), &parent_dir, &name, is_dir)
         .map_err(|e| e.to_string())
 }
 
@@ -233,12 +239,13 @@ fn create_project_entry(
 fn rename_project_entry(
     state: State<'_, DesktopState>,
     workspace_id: String,
+    room_id: Option<String>,
     path: String,
     new_name: String,
 ) -> Result<ProjectEntry, String> {
     state
         .runtime
-        .rename_project_entry(&workspace_id, &path, &new_name)
+        .rename_project_entry_in_room(&workspace_id, room_id.as_deref(), &path, &new_name)
         .map_err(|e| e.to_string())
 }
 
@@ -246,11 +253,12 @@ fn rename_project_entry(
 fn delete_project_entry(
     state: State<'_, DesktopState>,
     workspace_id: String,
+    room_id: Option<String>,
     path: String,
 ) -> Result<(), String> {
     state
         .runtime
-        .delete_project_entry(&workspace_id, &path)
+        .delete_project_entry_in_room(&workspace_id, room_id.as_deref(), &path)
         .map_err(|e| e.to_string())
 }
 
@@ -291,7 +299,7 @@ fn get_global_config(state: State<'_, DesktopState>) -> Result<GlobalConfig, Str
 }
 
 #[tauri::command]
-fn save_global_config(
+async fn save_global_config(
     state: State<'_, DesktopState>,
     config: GlobalConfig,
 ) -> Result<(), String> {
@@ -422,6 +430,84 @@ async fn cancel_room(
 }
 
 #[tauri::command]
+fn bind_room_worktree(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: String,
+    branch_name: Option<String>,
+) -> Result<Room, String> {
+    state
+        .runtime
+        .bind_room_worktree(&workspace_id, &room_id, branch_name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn unbind_room_worktree(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: String,
+    remove_files: bool,
+    force: bool,
+) -> Result<Room, String> {
+    state
+        .runtime
+        .unbind_room_worktree(&workspace_id, &room_id, remove_files, force)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn merge_room_worktree(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: String,
+    commit_message: Option<String>,
+) -> Result<GitMergeResult, String> {
+    state
+        .runtime
+        .merge_room_worktree(&workspace_id, &room_id, commit_message)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn commit_room_changes(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: Option<String>,
+    message: String,
+) -> Result<String, String> {
+    state
+        .runtime
+        .commit_room_changes(&workspace_id, room_id.as_deref(), &message)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_git_status(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: Option<String>,
+) -> Result<GitStatusResponse, String> {
+    state
+        .runtime
+        .get_git_status(&workspace_id, room_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_git_diff(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: Option<String>,
+    path: String,
+) -> Result<GitDiffFile, String> {
+    state
+        .runtime
+        .get_git_diff(&workspace_id, room_id.as_deref(), &path)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn resolve_approval(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -489,10 +575,11 @@ fn list_serial_ports(state: State<'_, DesktopState>) -> Result<Vec<SerialPortInf
 fn get_terminal_status(
     state: State<'_, DesktopState>,
     workspace_id: String,
+    room_id: Option<String>,
 ) -> Result<TerminalStatus, String> {
     state
         .runtime
-        .get_terminal_status(&workspace_id)
+        .get_terminal_status_in_room(&workspace_id, room_id.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -500,12 +587,13 @@ fn get_terminal_status(
 fn start_terminal(
     state: State<'_, DesktopState>,
     workspace_id: String,
+    room_id: Option<String>,
     cols: u16,
     rows: u16,
 ) -> Result<TerminalStatus, String> {
     state
         .runtime
-        .start_terminal(&workspace_id, cols, rows)
+        .start_terminal_in_room(&workspace_id, room_id.as_deref(), cols, rows)
         .map_err(|e| e.to_string())
 }
 
@@ -538,10 +626,11 @@ fn resize_terminal(
 fn close_terminal(
     state: State<'_, DesktopState>,
     workspace_id: String,
+    room_id: Option<String>,
 ) -> Result<TerminalStatus, String> {
     state
         .runtime
-        .close_terminal(&workspace_id)
+        .close_terminal_in_room(&workspace_id, room_id.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -913,6 +1002,12 @@ fn main() {
             delete_room,
             set_room_paused,
             cancel_room,
+            bind_room_worktree,
+            unbind_room_worktree,
+            merge_room_worktree,
+            commit_room_changes,
+            get_git_status,
+            get_git_diff,
             resolve_approval,
             resolve_interaction,
             search_messages,

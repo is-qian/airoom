@@ -213,6 +213,8 @@ async fn dm_and_group_creation_and_pause_control() {
                 member_ids: vec![custom_agent.id.clone()],
                 routing_mode: RoutingMode::MentionsOnly,
                 max_auto_turns: Some(3),
+                create_worktree: false,
+                worktree_branch: None,
             },
         )
         .unwrap();
@@ -1336,4 +1338,140 @@ else:
     .await
     .unwrap();
     assert!(got_reply);
+}
+
+#[tokio::test]
+async fn room_worktree_isolates_directory_and_exposes_git_diff_and_web_api() {
+    use airoom_core::models::{GitDiffFile, GitStatusResponse};
+    use std::fs;
+    use std::process::Command;
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let ws_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    assert!(Command::new("git").arg("init").current_dir(&ws_dir).status().unwrap().success());
+    assert!(Command::new("git")
+        .args(["config", "user.email", "test@airoom.local"])
+        .current_dir(&ws_dir)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("git")
+        .args(["config", "user.name", "AiRoom Test"])
+        .current_dir(&ws_dir)
+        .status()
+        .unwrap()
+        .success());
+    fs::write(ws_dir.join("app.rs"), "fn main() {\n    println!(\"v1\");\n}\n").unwrap();
+    assert!(Command::new("git")
+        .args(["add", "app.rs"])
+        .current_dir(&ws_dir)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("git")
+        .args(["commit", "-m", "init"])
+        .current_dir(&ws_dir)
+        .status()
+        .unwrap()
+        .success());
+
+    let store = ConfigStore::with_global_dir(cfg_dir).unwrap();
+    let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+    let snap = rt.open_workspace(&ws_dir).unwrap();
+    let agent_id = snap.agents[0].id.clone();
+
+    let wt_room = rt
+        .create_room(
+            &snap.workspace.id,
+            CreateRoomInput {
+                name: "Worktree Feature".to_string(),
+                topic: "Isolated branch".to_string(),
+                member_ids: vec![agent_id],
+                routing_mode: RoutingMode::MentionsOnly,
+                max_auto_turns: Some(4),
+                create_worktree: true,
+                worktree_branch: Some("feat/wt-test".to_string()),
+            },
+        )
+        .unwrap();
+    let wt_path = wt_room.worktree_path.clone().expect("worktree_path set");
+    assert_eq!(wt_room.worktree_branch.as_deref(), Some("feat/wt-test"));
+    assert!(std::path::Path::new(&wt_path).is_dir());
+
+    // Edit file inside room worktree only
+    fs::write(
+        std::path::Path::new(&wt_path).join("app.rs"),
+        "fn main() {\n    println!(\"v2\");\n}\n",
+    )
+    .unwrap();
+    fs::write(std::path::Path::new(&wt_path).join("only_in_wt.txt"), "hello\n").unwrap();
+
+    // Main workspace stays clean; worktree listing & status show changes
+    let main_list = rt.list_project_directory_in_room(&snap.workspace.id, None, Some("")).unwrap();
+    assert!(!main_list.entries.iter().any(|e| e.name == "only_in_wt.txt"));
+    let wt_list = rt
+        .list_project_directory_in_room(&snap.workspace.id, Some(&wt_room.id), Some(""))
+        .unwrap();
+    assert!(wt_list.entries.iter().any(|e| e.name == "only_in_wt.txt"));
+
+    let st = rt
+        .get_git_status(&snap.workspace.id, Some(&wt_room.id))
+        .unwrap();
+    assert!(st.repo.is_worktree);
+    assert_eq!(st.changes.len(), 2);
+
+    // Verify HTTP web server endpoints
+    let assets: airoom_core::web::AssetLookup = Arc::new(|_| None);
+    let srv = airoom_core::web::start_web_server(
+        Arc::clone(&rt),
+        "127.0.0.1:0",
+        "wt-token".to_string(),
+        Some(snap.workspace.id.clone()),
+        assets,
+    )
+    .await
+    .unwrap();
+
+    let base_url = srv.status.urls[0].clone();
+    let client = reqwest::Client::new();
+    let status_resp: GitStatusResponse = client
+        .get(format!(
+            "{base_url}/api/workspaces/{}/git/status?room_id={}",
+            snap.workspace.id, wt_room.id
+        ))
+        .bearer_auth("wt-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(status_resp.repo.is_worktree);
+    assert_eq!(status_resp.changes.len(), 2);
+
+    let diff_resp: GitDiffFile = client
+        .get(format!(
+            "{base_url}/api/workspaces/{}/git/diff?room_id={}&path=app.rs",
+            snap.workspace.id, wt_room.id
+        ))
+        .bearer_auth("wt-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(diff_resp
+        .lines
+        .iter()
+        .any(|l| l.kind == "add" && l.content.contains("v2")));
+
+    srv.stop_and_wait().await;
+
+    // Deleting room cleans up its worktree directory
+    rt.delete_room(&snap.workspace.id, &wt_room.id).unwrap();
+    assert!(!std::path::Path::new(&wt_path).exists());
 }

@@ -1,16 +1,17 @@
 use crate::config::ConfigStore;
 use crate::db::WorkspaceDb;
 use crate::error::{AiRoomError, Result};
+use crate::git;
 use crate::llm::{estimate_text_tokens, infer_context_window};
 use crate::media::{
     decode_base64, encode_base64, hydrate_message_attachments, strip_data_url_prefix,
 };
 use crate::models::{
-    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, GlobalConfig,
-    Message, ProjectDirectory, ProjectEntry, ProjectFilePreview, ProviderKind, Room,
-    RoomAgentStats, RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus,
-    TerminalStatus, UpdateCheckResult, UpdateConfig, UploadProjectFileInput, UpsertAgentInput,
-    WorkspaceInfo, WorkspaceSnapshot,
+    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, GitDiffFile,
+    GitMergeResult, GitStatusResponse, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
+    ProjectFilePreview, ProviderKind, Room, RoomAgentStats, RuntimeEvent, SearchHit,
+    SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus, UpdateCheckResult,
+    UpdateConfig, UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use crate::orchestrator::RoomOrchestrator;
 use crate::terminal::TerminalManager;
@@ -168,13 +169,28 @@ impl AppRuntime {
         self.snapshot_from_runtime(&ws_rt)
     }
 
-    fn resolve_workspace_path(
+    fn resolve_effective_root(
         &self,
         workspace_id: &str,
+        room_id: Option<&str>,
+    ) -> Result<(Arc<WorkspaceRuntime>, PathBuf)> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        let room = match room_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(rid) => ws_rt.db.get_room(rid)?,
+            None => None,
+        };
+        let effective = git::resolve_room_effective_path(Path::new(&ws_rt.info.path), room.as_ref());
+        Ok((ws_rt, effective))
+    }
+
+    fn resolve_workspace_path_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
         path: Option<&str>,
     ) -> Result<(PathBuf, PathBuf, PathBuf)> {
-        let ws_rt = self.get_or_load_workspace(workspace_id)?;
-        let root = std::fs::canonicalize(&ws_rt.info.path)?;
+        let (_ws_rt, effective) = self.resolve_effective_root(workspace_id, room_id)?;
+        let root = std::fs::canonicalize(&effective)?;
         let mut relative = PathBuf::new();
         for component in Path::new(path.unwrap_or("")).components() {
             match component {
@@ -202,7 +218,17 @@ impl AppRuntime {
         workspace_id: &str,
         path: Option<&str>,
     ) -> Result<ProjectDirectory> {
-        let (_root, relative, target) = self.resolve_workspace_path(workspace_id, path)?;
+        self.list_project_directory_in_room(workspace_id, None, path)
+    }
+
+    pub fn list_project_directory_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<ProjectDirectory> {
+        let (_root, relative, target) =
+            self.resolve_workspace_path_in_room(workspace_id, room_id, path)?;
         if !target.is_dir() {
             return Err(AiRoomError::InvalidInput(format!(
                 "Not a directory: {}",
@@ -249,10 +275,20 @@ impl AppRuntime {
         workspace_id: &str,
         path: &str,
     ) -> Result<ProjectFilePreview> {
+        self.read_project_file_in_room(workspace_id, None, path)
+    }
+
+    pub fn read_project_file_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        path: &str,
+    ) -> Result<ProjectFilePreview> {
         const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
         const MAX_IMAGE_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
 
-        let (_root, relative, target) = self.resolve_workspace_path(workspace_id, Some(path))?;
+        let (_root, relative, target) =
+            self.resolve_workspace_path_in_room(workspace_id, room_id, Some(path))?;
         if !target.is_file() {
             return Err(AiRoomError::InvalidInput(format!(
                 "Not a file: {}",
@@ -361,7 +397,18 @@ impl AppRuntime {
         target_dir: &str,
         source_paths: Vec<String>,
     ) -> Result<Vec<String>> {
-        let (root, rel_dir, dest_dir) = self.resolve_workspace_path(workspace_id, Some(target_dir))?;
+        self.import_project_paths_in_room(workspace_id, None, target_dir, source_paths)
+    }
+
+    pub fn import_project_paths_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        target_dir: &str,
+        source_paths: Vec<String>,
+    ) -> Result<Vec<String>> {
+        let (root, rel_dir, dest_dir) =
+            self.resolve_workspace_path_in_room(workspace_id, room_id, Some(target_dir))?;
         if !dest_dir.is_dir() {
             return Err(AiRoomError::InvalidInput(format!(
                 "Target is not a directory: {}",
@@ -408,8 +455,19 @@ impl AppRuntime {
         target_dir: &str,
         files: Vec<UploadProjectFileInput>,
     ) -> Result<Vec<String>> {
+        self.save_uploaded_project_files_in_room(workspace_id, None, target_dir, files)
+    }
+
+    pub fn save_uploaded_project_files_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        target_dir: &str,
+        files: Vec<UploadProjectFileInput>,
+    ) -> Result<Vec<String>> {
         const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
-        let (root, rel_dir, dest_dir) = self.resolve_workspace_path(workspace_id, Some(target_dir))?;
+        let (root, rel_dir, dest_dir) =
+            self.resolve_workspace_path_in_room(workspace_id, room_id, Some(target_dir))?;
         if !dest_dir.is_dir() {
             return Err(AiRoomError::InvalidInput(format!(
                 "Target is not a directory: {}",
@@ -444,8 +502,19 @@ impl AppRuntime {
         name: &str,
         is_dir: bool,
     ) -> Result<ProjectEntry> {
+        self.create_project_entry_in_room(workspace_id, None, parent_dir, name, is_dir)
+    }
+
+    pub fn create_project_entry_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        parent_dir: &str,
+        name: &str,
+        is_dir: bool,
+    ) -> Result<ProjectEntry> {
         let (root, rel_parent, parent_abs) =
-            self.resolve_workspace_path(workspace_id, Some(parent_dir))?;
+            self.resolve_workspace_path_in_room(workspace_id, room_id, Some(parent_dir))?;
         if !parent_abs.is_dir() {
             return Err(AiRoomError::InvalidInput(format!(
                 "Not a directory: {}",
@@ -480,7 +549,18 @@ impl AppRuntime {
         path: &str,
         new_name: &str,
     ) -> Result<ProjectEntry> {
-        let (root, rel, target) = self.resolve_workspace_path(workspace_id, Some(path))?;
+        self.rename_project_entry_in_room(workspace_id, None, path, new_name)
+    }
+
+    pub fn rename_project_entry_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        path: &str,
+        new_name: &str,
+    ) -> Result<ProjectEntry> {
+        let (root, rel, target) =
+            self.resolve_workspace_path_in_room(workspace_id, room_id, Some(path))?;
         if rel.as_os_str().is_empty() || target == root {
             return Err(AiRoomError::InvalidInput(
                 "Cannot rename workspace root directory".into(),
@@ -511,7 +591,17 @@ impl AppRuntime {
     }
 
     pub fn delete_project_entry(&self, workspace_id: &str, path: &str) -> Result<()> {
-        let (root, rel, target) = self.resolve_workspace_path(workspace_id, Some(path))?;
+        self.delete_project_entry_in_room(workspace_id, None, path)
+    }
+
+    pub fn delete_project_entry_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        path: &str,
+    ) -> Result<()> {
+        let (root, rel, target) =
+            self.resolve_workspace_path_in_room(workspace_id, room_id, Some(path))?;
         if rel.as_os_str().is_empty() || target == root {
             return Err(AiRoomError::InvalidInput(
                 "Cannot delete workspace root directory".into(),
@@ -720,12 +810,44 @@ impl AppRuntime {
 
     pub fn delete_agent(&self, workspace_id: &str, agent_id: &str) -> Result<()> {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        if let Ok(rooms) = ws_rt.db.list_rooms() {
+            for r in rooms {
+                if r.member_ids.len() == 1 && r.member_ids[0] == agent_id && r.kind == crate::models::RoomKind::Dm {
+                    if let Some(ref wt_path) = r.worktree_path {
+                        let _ = git::remove_room_worktree(Path::new(&ws_rt.info.path), wt_path, true);
+                    }
+                }
+            }
+        }
         ws_rt.db.delete_agent(agent_id)
     }
 
     pub fn create_room(&self, workspace_id: &str, input: CreateRoomInput) -> Result<Room> {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
-        let room = ws_rt.db.create_room(input)?;
+        let create_wt = input.create_worktree;
+        let requested_branch = input.worktree_branch.clone();
+        let mut room = ws_rt.db.create_room(input)?;
+        if create_wt {
+            let worktrees_root = self.config_store.global_dir().join("worktrees");
+            match git::create_room_worktree(
+                Path::new(&ws_rt.info.path),
+                &worktrees_root,
+                workspace_id,
+                &room.id,
+                &room.name,
+                requested_branch.as_deref(),
+            ) {
+                Ok((wt_path, wt_branch)) => {
+                    room.worktree_path = Some(wt_path);
+                    room.worktree_branch = Some(wt_branch);
+                    ws_rt.db.update_room(&room)?;
+                }
+                Err(e) => {
+                    let _ = ws_rt.db.delete_room(&room.id);
+                    return Err(e);
+                }
+            }
+        }
         let _ = self.event_tx.send(RuntimeEvent::RoomUpdated {
             workspace_id: workspace_id.to_string(),
             room: room.clone(),
@@ -733,8 +855,16 @@ impl AppRuntime {
         Ok(room)
     }
 
-    pub fn update_room(&self, workspace_id: &str, room: Room) -> Result<Room> {
+    pub fn update_room(&self, workspace_id: &str, mut room: Room) -> Result<Room> {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        if let Ok(Some(existing)) = ws_rt.db.get_room(&room.id) {
+            if room.worktree_path.is_none() && existing.worktree_path.is_some() {
+                room.worktree_path = existing.worktree_path;
+            }
+            if room.worktree_branch.is_none() && existing.worktree_branch.is_some() {
+                room.worktree_branch = existing.worktree_branch;
+            }
+        }
         ws_rt.db.update_room(&room)?;
         let _ = self.event_tx.send(RuntimeEvent::RoomUpdated {
             workspace_id: workspace_id.to_string(),
@@ -746,7 +876,142 @@ impl AppRuntime {
     pub fn delete_room(&self, workspace_id: &str, room_id: &str) -> Result<()> {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
         ws_rt.orchestrator.cancel_room(room_id);
+        if let Ok(Some(existing)) = ws_rt.db.get_room(room_id) {
+            if let Some(ref wt_path) = existing.worktree_path {
+                let _ = git::remove_room_worktree(Path::new(&ws_rt.info.path), wt_path, true);
+            }
+        }
         ws_rt.db.delete_room(room_id)
+    }
+
+    pub fn bind_room_worktree(
+        &self,
+        workspace_id: &str,
+        room_id: &str,
+        branch_name: Option<String>,
+    ) -> Result<Room> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        let mut room = ws_rt
+            .db
+            .get_room(room_id)?
+            .ok_or_else(|| AiRoomError::NotFound(format!("Room {room_id}")))?;
+        if let Some(ref existing_path) = room.worktree_path {
+            if Path::new(existing_path).is_dir() {
+                return Err(AiRoomError::InvalidInput(
+                    "Room already has an active Git worktree".into(),
+                ));
+            }
+        }
+        let worktrees_root = self.config_store.global_dir().join("worktrees");
+        let (wt_path, wt_branch) = git::create_room_worktree(
+            Path::new(&ws_rt.info.path),
+            &worktrees_root,
+            workspace_id,
+            &room.id,
+            &room.name,
+            branch_name.as_deref(),
+        )?;
+        room.worktree_path = Some(wt_path);
+        room.worktree_branch = Some(wt_branch);
+        ws_rt.db.update_room(&room)?;
+        let _ = self.event_tx.send(RuntimeEvent::RoomUpdated {
+            workspace_id: workspace_id.to_string(),
+            room: room.clone(),
+        });
+        Ok(room)
+    }
+
+    pub fn unbind_room_worktree(
+        &self,
+        workspace_id: &str,
+        room_id: &str,
+        remove_files: bool,
+        force: bool,
+    ) -> Result<Room> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        let mut room = ws_rt
+            .db
+            .get_room(room_id)?
+            .ok_or_else(|| AiRoomError::NotFound(format!("Room {room_id}")))?;
+        if remove_files {
+            if let Some(ref wt_path) = room.worktree_path {
+                git::remove_room_worktree(Path::new(&ws_rt.info.path), wt_path, force)?;
+            }
+        }
+        room.worktree_path = None;
+        room.worktree_branch = None;
+        ws_rt.db.update_room(&room)?;
+        let _ = self.event_tx.send(RuntimeEvent::RoomUpdated {
+            workspace_id: workspace_id.to_string(),
+            room: room.clone(),
+        });
+        Ok(room)
+    }
+
+    pub fn merge_room_worktree(
+        &self,
+        workspace_id: &str,
+        room_id: &str,
+        commit_message: Option<String>,
+    ) -> Result<GitMergeResult> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        let room = ws_rt
+            .db
+            .get_room(room_id)?
+            .ok_or_else(|| AiRoomError::NotFound(format!("Room {room_id}")))?;
+        let wt_path = room
+            .worktree_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| AiRoomError::InvalidInput("Room does not have a Git worktree".into()))?;
+        let branch = room
+            .worktree_branch
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| AiRoomError::InvalidInput("Room worktree has no branch".into()))?;
+        git::merge_room_worktree(
+            Path::new(&ws_rt.info.path),
+            wt_path,
+            branch,
+            commit_message.as_deref(),
+        )
+    }
+
+    pub fn commit_room_changes(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        message: &str,
+    ) -> Result<String> {
+        let (_ws_rt, effective) = self.resolve_effective_root(workspace_id, room_id)?;
+        git::commit_room_changes(&effective, message)
+    }
+
+    pub fn get_git_status(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+    ) -> Result<GitStatusResponse> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        let room = match room_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(rid) => ws_rt.db.get_room(rid)?,
+            None => None,
+        };
+        git::get_git_status(Path::new(&ws_rt.info.path), room.as_ref())
+    }
+
+    pub fn get_git_diff(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        file_path: &str,
+    ) -> Result<GitDiffFile> {
+        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        let room = match room_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(rid) => ws_rt.db.get_room(rid)?,
+            None => None,
+        };
+        git::get_git_diff(Path::new(&ws_rt.info.path), room.as_ref(), file_path)
     }
 
     pub fn cancel_room(&self, workspace_id: &str, room_id: &str) -> Result<bool> {
@@ -879,10 +1144,18 @@ impl AppRuntime {
     }
 
     pub fn get_terminal_status(&self, workspace_id: &str) -> Result<TerminalStatus> {
-        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        self.get_terminal_status_in_room(workspace_id, None)
+    }
+
+    pub fn get_terminal_status_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+    ) -> Result<TerminalStatus> {
+        let (_ws_rt, effective) = self.resolve_effective_root(workspace_id, room_id)?;
         Ok(self
             .terminal_manager
-            .status_for_workspace(workspace_id, Path::new(&ws_rt.info.path)))
+            .status_for_workspace(workspace_id, &effective))
     }
 
     pub fn start_terminal(
@@ -891,9 +1164,19 @@ impl AppRuntime {
         cols: u16,
         rows: u16,
     ) -> Result<TerminalStatus> {
-        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        self.start_terminal_in_room(workspace_id, None, cols, rows)
+    }
+
+    pub fn start_terminal_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalStatus> {
+        let (_ws_rt, effective) = self.resolve_effective_root(workspace_id, room_id)?;
         self.terminal_manager
-            .start_session(workspace_id, Path::new(&ws_rt.info.path), cols, rows)
+            .start_session(workspace_id, &effective, cols, rows)
     }
 
     pub fn write_terminal(&self, workspace_id: &str, data: &str) -> Result<()> {
@@ -906,10 +1189,18 @@ impl AppRuntime {
     }
 
     pub fn close_terminal(&self, workspace_id: &str) -> Result<TerminalStatus> {
-        let ws_rt = self.get_or_load_workspace(workspace_id)?;
+        self.close_terminal_in_room(workspace_id, None)
+    }
+
+    pub fn close_terminal_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+    ) -> Result<TerminalStatus> {
+        let (_ws_rt, effective) = self.resolve_effective_root(workspace_id, room_id)?;
         Ok(self
             .terminal_manager
-            .close_session(workspace_id, Path::new(&ws_rt.info.path)))
+            .close_session(workspace_id, &effective))
     }
 }
 

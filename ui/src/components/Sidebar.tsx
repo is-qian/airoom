@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   FolderOpen,
+  GitBranch,
   Hash,
   MessageSquarePlus,
   PauseCircle,
@@ -181,6 +182,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <span className="flex items-center gap-1.5 min-w-0 flex-1 text-left">
                       <Hash className="w-3.5 h-3.5 shrink-0 text-slate-400" />
                       <span className="truncate">{room.name}</span>
+                      {room.worktree_branch && (
+                        <span
+                          title={`Worktree: ${room.worktree_branch}`}
+                          className="shrink-0 text-violet-400"
+                        >
+                          <GitBranch className="w-3 h-3" />
+                        </span>
+                      )}
                     </span>
                     <span className="flex items-center gap-1.5 shrink-0">
                       {room.is_paused && (

@@ -266,6 +266,33 @@ export interface TranslationMessages {
   wrapLinesBtn: string;
   stopBtn: string;
   stopBtnTitle: string;
+  gitChangesTab: string;
+  worktreeSectionTitle: string;
+  worktreeCreateOnNewGroup: string;
+  worktreeBranchLabel: string;
+  worktreeBranchPlaceholder: string;
+  worktreeEnableBtn: string;
+  worktreeMergeBtn: string;
+  worktreeCommitBtn: string;
+  worktreeCommitPlaceholder: string;
+  worktreeUnbindBtn: string;
+  worktreeForceUnbindBtn: string;
+  worktreeNotGitRepo: string;
+  worktreeCleanState: string;
+  worktreeChangedFiles: (count: number) => string;
+  worktreeBinaryDiffHint: string;
+  worktreeTruncatedDiffHint: string;
+  worktreeAddAnnotationTitle: string;
+  worktreeAnnotationPlaceholder: string;
+  worktreeSaveAnnotationBtn: string;
+  worktreeDraftAnnotationsTitle: (count: number) => string;
+  worktreeTargetAgentLabel: string;
+  worktreeTargetAll: string;
+  worktreeSendReviewBtn: string;
+  worktreeInsertReviewBtn: string;
+  worktreeClearAnnotationsBtn: string;
+  worktreeSwitchTerminalDirBtn: string;
+  worktreeHeaderBtn: string;
 }
 
 export interface LocaleDefinition {

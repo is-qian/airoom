@@ -473,11 +473,12 @@ export const AgentModal: React.FC<{
 
 export const GroupModal: React.FC<{
   lang: Lang;
+  workspaceId: string | null;
   initialRoom?: Room | null;
   agents: Agent[];
   onClose: () => void;
   onSave: (input: CreateRoomInput, existingRoom?: Room | null) => Promise<void>;
-}> = ({ lang, initialRoom, agents, onClose, onSave }) => {
+}> = ({ lang, workspaceId, initialRoom, agents, onClose, onSave }) => {
   const t = getT(lang);
   const [name, setName] = useState(initialRoom?.name ?? '');
   const [topic, setTopic] = useState(initialRoom?.topic ?? '');
@@ -488,7 +489,33 @@ export const GroupModal: React.FC<{
     initialRoom?.routing_mode ?? 'auto_respond',
   );
   const [maxTurns, setMaxTurns] = useState(initialRoom?.max_auto_turns ?? 4);
+  const [createWorktree, setCreateWorktree] = useState(false);
+  const [worktreeBranch, setWorktreeBranch] = useState('');
+  const [isGitRepo, setIsGitRepo] = useState<boolean | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (initialRoom || !workspaceId || getDemoScene()) {
+      setIsGitRepo(null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .getGitStatus(workspaceId, null)
+      .then((res) => {
+        if (!cancelled) {
+          setIsGitRepo(res.repo.is_git_repo);
+          if (!res.repo.is_git_repo) setCreateWorktree(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setIsGitRepo(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialRoom, workspaceId]);
 
   const toggleId = (id: string) => {
     setSelectedIds((prev) =>
@@ -500,6 +527,7 @@ export const GroupModal: React.FC<{
     e.preventDefault();
     if (!name.trim() || selectedIds.length === 0) return;
     setSaving(true);
+    setErrorMsg(null);
     try {
       await onSave(
         {
@@ -508,10 +536,17 @@ export const GroupModal: React.FC<{
           member_ids: selectedIds,
           routing_mode: routingMode,
           max_auto_turns: maxTurns,
+          create_worktree: !initialRoom ? createWorktree : false,
+          worktree_branch:
+            !initialRoom && createWorktree && worktreeBranch.trim()
+              ? worktreeBranch.trim()
+              : null,
         },
         initialRoom,
       );
       onClose();
+    } catch (err) {
+      setErrorMsg(String(err));
     } finally {
       setSaving(false);
     }
@@ -603,6 +638,48 @@ export const GroupModal: React.FC<{
             ))}
           </div>
         </div>
+        {!initialRoom ? (
+          <div className="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 space-y-2">
+            <label
+              className={`flex items-center gap-2 ${
+                isGitRepo === false ? 'cursor-not-allowed text-slate-500' : 'cursor-pointer text-slate-200'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={createWorktree}
+                disabled={isGitRepo === false}
+                onChange={(e) => setCreateWorktree(e.target.checked)}
+              />
+              <span>{t.worktreeCreateOnNewGroup}</span>
+            </label>
+            {isGitRepo === false && (
+              <div className="text-[11px] text-amber-300/90">{t.worktreeNotGitRepo}</div>
+            )}
+            {createWorktree && isGitRepo !== false && (
+              <div>
+                <label className="block text-slate-400 mb-1 text-[11px]">
+                  {t.worktreeBranchLabel}
+                </label>
+                <input
+                  value={worktreeBranch}
+                  onChange={(e) => setWorktreeBranch(e.target.value)}
+                  placeholder={t.worktreeBranchPlaceholder}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
+                />
+              </div>
+            )}
+          </div>
+        ) : initialRoom.worktree_branch ? (
+          <div className="px-2.5 py-1.5 rounded-lg bg-violet-950/40 border border-violet-500/30 text-[11px] text-violet-200 font-mono">
+            Worktree: {initialRoom.worktree_branch}
+          </div>
+        ) : null}
+        {errorMsg && (
+          <div className="px-2.5 py-2 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs break-all">
+            {errorMsg}
+          </div>
+        )}
         <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"

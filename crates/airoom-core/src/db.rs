@@ -120,6 +120,8 @@ impl WorkspaceDb {
                 routing_mode TEXT NOT NULL,
                 max_auto_turns INTEGER NOT NULL,
                 is_paused INTEGER NOT NULL DEFAULT 0,
+                worktree_path TEXT,
+                worktree_branch TEXT,
                 created_at TEXT NOT NULL
             );
 
@@ -224,6 +226,14 @@ impl WorkspaceDb {
             "ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE rooms ADD COLUMN worktree_path TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE rooms ADD COLUMN worktree_branch TEXT",
+            [],
+        );
 
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -289,6 +299,8 @@ impl WorkspaceDb {
                 member_ids: agent_ids,
                 routing_mode: RoutingMode::AutoRespond,
                 max_auto_turns: Some(default_max_auto_turns),
+                create_worktree: false,
+                worktree_branch: None,
             })?;
 
             let welcome = Message {
@@ -525,7 +537,7 @@ impl WorkspaceDb {
     pub fn list_rooms(&self) -> Result<Vec<Room>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, kind, name, topic, member_ids_json, routing_mode, max_auto_turns, is_paused, created_at
+            "SELECT id, kind, name, topic, member_ids_json, routing_mode, max_auto_turns, is_paused, worktree_path, worktree_branch, created_at
              FROM rooms ORDER BY CASE WHEN kind='group' THEN 0 ELSE 1 END, created_at ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -541,14 +553,27 @@ impl WorkspaceDb {
                 routing_str,
                 row.get::<_, i64>(6)?,
                 row.get::<_, i64>(7)?,
-                row.get::<_, String>(8)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, String>(10)?,
             ))
         })?;
 
         let mut rooms = Vec::new();
         for row in rows {
-            let (id, kind_str, name, topic, member_ids_json, routing_str, max_turns, is_paused, created_at) =
-                row?;
+            let (
+                id,
+                kind_str,
+                name,
+                topic,
+                member_ids_json,
+                routing_str,
+                max_turns,
+                is_paused,
+                worktree_path,
+                worktree_branch,
+                created_at,
+            ) = row?;
             let kind = match kind_str.as_str() {
                 "dm" => RoomKind::Dm,
                 _ => RoomKind::Group,
@@ -568,6 +593,8 @@ impl WorkspaceDb {
                 routing_mode,
                 max_auto_turns: max_turns.max(1) as usize,
                 is_paused: is_paused != 0,
+                worktree_path,
+                worktree_branch,
                 created_at,
             });
         }
@@ -589,6 +616,8 @@ impl WorkspaceDb {
             routing_mode: input.routing_mode,
             max_auto_turns: input.max_auto_turns.unwrap_or(4).max(1),
             is_paused: false,
+            worktree_path: None,
+            worktree_branch: None,
             created_at: now,
         };
         let routing_str = match room.routing_mode {
@@ -598,8 +627,8 @@ impl WorkspaceDb {
         };
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO rooms (id, kind, name, topic, member_ids_json, routing_mode, max_auto_turns, is_paused, created_at)
-             VALUES (?1, 'group', ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+            "INSERT INTO rooms (id, kind, name, topic, member_ids_json, routing_mode, max_auto_turns, is_paused, worktree_path, worktree_branch, created_at)
+             VALUES (?1, 'group', ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9)",
             params![
                 room.id,
                 room.name,
@@ -607,6 +636,8 @@ impl WorkspaceDb {
                 serde_json::to_string(&room.member_ids)?,
                 routing_str,
                 room.max_auto_turns as i64,
+                room.worktree_path,
+                room.worktree_branch,
                 room.created_at,
             ],
         )?;
@@ -622,7 +653,7 @@ impl WorkspaceDb {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "UPDATE rooms
-             SET name = ?2, topic = ?3, member_ids_json = ?4, routing_mode = ?5, max_auto_turns = ?6, is_paused = ?7
+             SET name = ?2, topic = ?3, member_ids_json = ?4, routing_mode = ?5, max_auto_turns = ?6, is_paused = ?7, worktree_path = ?8, worktree_branch = ?9
              WHERE id = ?1",
             params![
                 room.id,
@@ -632,6 +663,8 @@ impl WorkspaceDb {
                 routing_str,
                 room.max_auto_turns as i64,
                 room.is_paused as i64,
+                room.worktree_path,
+                room.worktree_branch,
             ],
         )?;
         Ok(())

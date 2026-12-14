@@ -25,6 +25,8 @@ interface ProjectTreeProps {
   lang: Lang;
   workspaceId: string;
   workspaceName: string;
+  roomId?: string | null;
+  worktreeBranch?: string | null;
   active: boolean;
   onInsertPath: (relPath: string) => void;
 }
@@ -39,6 +41,8 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
   lang,
   workspaceId,
   workspaceName,
+  roomId = null,
+  worktreeBranch = null,
   active,
   onInsertPath,
 }) => {
@@ -92,7 +96,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
       setError(null);
       setLoadingPaths((previous) => new Set(previous).add(path));
       try {
-        const listing = await api.listProjectDirectory(workspaceId, path);
+        const listing = await api.listProjectDirectory(workspaceId, path, roomId);
         if (generation !== generationRef.current) return;
         setListings((previous) => ({ ...previous, [listing.path]: listing.entries }));
       } catch (reason) {
@@ -107,7 +111,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
         }
       }
     },
-    [workspaceId],
+    [workspaceId, roomId],
   );
 
   useEffect(() => {
@@ -122,7 +126,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
     setPreviewError(null);
     setNameDialog(null);
     setDeleteTarget(null);
-  }, [workspaceId]);
+  }, [workspaceId, roomId, worktreeBranch]);
 
   useEffect(() => {
     if (active) void loadDirectory('');
@@ -195,7 +199,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
           setImporting(true);
           setError(null);
           void api
-            .importProjectPaths(workspaceId, targetDir, ev.paths)
+            .importProjectPaths(workspaceId, targetDir, ev.paths, roomId)
             .then(() => refreshTargetDirs(targetDir))
             .catch((reason) => setError(String(reason)))
             .finally(() => setImporting(false));
@@ -207,7 +211,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
     return () => {
       unlisten?.();
     };
-  }, [active, workspaceId, refreshTargetDirs, resolveDropDirAtPoint]);
+  }, [active, workspaceId, roomId, refreshTargetDirs, resolveDropDirAtPoint]);
 
   useEffect(() => {
     if (nameDialog) {
@@ -272,7 +276,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
     setPreviewError(null);
     setPreviewLoading(true);
     try {
-      const res = await api.readProjectFile(workspaceId, entry.path);
+      const res = await api.readProjectFile(workspaceId, entry.path, roomId);
       if (reqId !== previewReqRef.current) return;
       setPreviewData(res);
     } catch (reason) {
@@ -328,7 +332,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
     try {
       if (nameDialog.mode === 'rename' && nameDialog.entry) {
         const oldEntry = nameDialog.entry;
-        const renamed = await api.renameProjectEntry(workspaceId, oldEntry.path, trimmed);
+        const renamed = await api.renameProjectEntry(workspaceId, oldEntry.path, trimmed, roomId);
         if (previewEntry?.path === oldEntry.path) {
           setPreviewEntry(renamed);
           if (!renamed.is_dir) {
@@ -343,6 +347,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
           nameDialog.parentDir,
           trimmed,
           isDir,
+          roomId,
         );
         await refreshTargetDirs(nameDialog.parentDir);
         if (!isDir) {
@@ -363,7 +368,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
     setDialogBusy(true);
     setError(null);
     try {
-      await api.deleteProjectEntry(workspaceId, target.path);
+      await api.deleteProjectEntry(workspaceId, target.path, roomId);
       if (
         previewEntry &&
         (previewEntry.path === target.path ||
@@ -410,7 +415,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
             }),
         ),
       );
-      await api.uploadProjectFiles(workspaceId, targetDir, payloads);
+      await api.uploadProjectFiles(workspaceId, targetDir, payloads, roomId);
       await refreshTargetDirs(targetDir);
     } catch (reason) {
       setError(String(reason));

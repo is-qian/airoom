@@ -184,6 +184,8 @@ export interface Room {
   routing_mode: RoutingMode;
   max_auto_turns: number;
   is_paused: boolean;
+  worktree_path?: string | null;
+  worktree_branch?: string | null;
   created_at: string;
 }
 
@@ -193,6 +195,65 @@ export interface CreateRoomInput {
   member_ids: string[];
   routing_mode: RoutingMode;
   max_auto_turns?: number;
+  create_worktree?: boolean;
+  worktree_branch?: string | null;
+}
+
+export interface GitRepoInfo {
+  is_git_repo: boolean;
+  repo_root: string | null;
+  current_branch: string | null;
+  base_branch: string | null;
+  effective_path: string;
+  is_worktree: boolean;
+  worktree_branch: string | null;
+  worktree_exists: boolean;
+}
+
+export interface GitFileChange {
+  path: string;
+  old_path: string | null;
+  status: string;
+  staged: boolean;
+  additions: number;
+  deletions: number;
+}
+
+export interface GitStatusResponse {
+  repo: GitRepoInfo;
+  changes: GitFileChange[];
+  ahead: number;
+  behind: number;
+}
+
+export interface GitDiffLine {
+  kind: 'hunk' | 'context' | 'add' | 'del' | 'meta';
+  old_line: number | null;
+  new_line: number | null;
+  content: string;
+}
+
+export interface GitDiffFile {
+  path: string;
+  status: string;
+  is_binary: boolean;
+  truncated: boolean;
+  lines: GitDiffLine[];
+}
+
+export interface GitMergeResult {
+  ok: boolean;
+  summary: string;
+  conflicts: string[];
+}
+
+export interface DiffAnnotation {
+  id: string;
+  filePath: string;
+  lineNumber: number | null;
+  lineKind: string;
+  codeSnippet: string;
+  comment: string;
 }
 
 export type SenderKind = 'user' | 'agent' | 'system';

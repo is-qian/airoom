@@ -565,8 +565,10 @@ async fn dispatch_api(
             Ok((200, serde_json::to_value(snap)?))
         }
         ("GET", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "project" => {
-            let listing = runtime.list_project_directory(
+            let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);
+            let listing = runtime.list_project_directory_in_room(
                 ws_id,
+                room_id,
                 query.get("path").map(String::as_str),
             )?;
             Ok((200, serde_json::to_value(listing)?))
@@ -574,8 +576,10 @@ async fn dispatch_api(
         ("GET", [a, b, ws_id, d, e])
             if a == "api" && b == "workspaces" && d == "project" && e == "file" =>
         {
-            let preview = runtime.read_project_file(
+            let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);
+            let preview = runtime.read_project_file_in_room(
                 ws_id,
+                room_id,
                 query.get("path").map(String::as_str).unwrap_or(""),
             )?;
             Ok((200, serde_json::to_value(preview)?))
@@ -585,11 +589,18 @@ async fn dispatch_api(
         {
             #[derive(Deserialize)]
             struct Body {
+                #[serde(default)]
+                room_id: Option<String>,
                 target_dir: String,
                 files: Vec<UploadProjectFileInput>,
             }
             let req: Body = parse_json_body(body)?;
-            let saved = runtime.save_uploaded_project_files(ws_id, &req.target_dir, req.files)?;
+            let saved = runtime.save_uploaded_project_files_in_room(
+                ws_id,
+                req.room_id.as_deref(),
+                &req.target_dir,
+                req.files,
+            )?;
             Ok((200, serde_json::to_value(saved)?))
         }
         ("POST", [a, b, ws_id, d, e])
@@ -597,12 +608,20 @@ async fn dispatch_api(
         {
             #[derive(Deserialize)]
             struct Body {
+                #[serde(default)]
+                room_id: Option<String>,
                 parent_dir: String,
                 name: String,
                 is_dir: bool,
             }
             let req: Body = parse_json_body(body)?;
-            let entry = runtime.create_project_entry(ws_id, &req.parent_dir, &req.name, req.is_dir)?;
+            let entry = runtime.create_project_entry_in_room(
+                ws_id,
+                req.room_id.as_deref(),
+                &req.parent_dir,
+                &req.name,
+                req.is_dir,
+            )?;
             Ok((200, serde_json::to_value(entry)?))
         }
         ("POST", [a, b, ws_id, d, e])
@@ -610,18 +629,26 @@ async fn dispatch_api(
         {
             #[derive(Deserialize)]
             struct Body {
+                #[serde(default)]
+                room_id: Option<String>,
                 path: String,
                 new_name: String,
             }
             let req: Body = parse_json_body(body)?;
-            let entry = runtime.rename_project_entry(ws_id, &req.path, &req.new_name)?;
+            let entry = runtime.rename_project_entry_in_room(
+                ws_id,
+                req.room_id.as_deref(),
+                &req.path,
+                &req.new_name,
+            )?;
             Ok((200, serde_json::to_value(entry)?))
         }
         ("DELETE", [a, b, ws_id, d, e])
             if a == "api" && b == "workspaces" && d == "project" && e == "entry" =>
         {
+            let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);
             let path = query.get("path").map(String::as_str).unwrap_or("");
-            runtime.delete_project_entry(ws_id, path)?;
+            runtime.delete_project_entry_in_room(ws_id, room_id, path)?;
             Ok((200, json!({ "ok": true })))
         }
         ("DELETE", [a, b, ws_id]) if a == "api" && b == "workspaces" => {
@@ -728,6 +755,80 @@ async fn dispatch_api(
             let canceled = runtime.cancel_room(ws_id, room_id)?;
             Ok((200, json!({ "canceled": canceled })))
         }
+        ("POST", [a, b, ws_id, d, room_id, f, g])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "worktree" && g == "bind" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                #[serde(default)]
+                branch_name: Option<String>,
+            }
+            let req: Body = if body.is_empty() {
+                Body { branch_name: None }
+            } else {
+                parse_json_body(body)?
+            };
+            let room = runtime.bind_room_worktree(ws_id, room_id, req.branch_name)?;
+            Ok((200, serde_json::to_value(room)?))
+        }
+        ("POST", [a, b, ws_id, d, room_id, f, g])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "worktree" && g == "unbind" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                #[serde(default)]
+                remove_files: bool,
+                #[serde(default)]
+                force: bool,
+            }
+            let req: Body = parse_json_body(body)?;
+            let room = runtime.unbind_room_worktree(ws_id, room_id, req.remove_files, req.force)?;
+            Ok((200, serde_json::to_value(room)?))
+        }
+        ("POST", [a, b, ws_id, d, room_id, f, g])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "worktree" && g == "merge" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                #[serde(default)]
+                commit_message: Option<String>,
+            }
+            let req: Body = if body.is_empty() {
+                Body { commit_message: None }
+            } else {
+                parse_json_body(body)?
+            };
+            let res = runtime.merge_room_worktree(ws_id, room_id, req.commit_message)?;
+            Ok((200, serde_json::to_value(res)?))
+        }
+        ("GET", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "git" && e == "status" =>
+        {
+            let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);
+            let st = runtime.get_git_status(ws_id, room_id)?;
+            Ok((200, serde_json::to_value(st)?))
+        }
+        ("GET", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "git" && e == "diff" =>
+        {
+            let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);
+            let path = query.get("path").map(String::as_str).unwrap_or("");
+            let diff = runtime.get_git_diff(ws_id, room_id, path)?;
+            Ok((200, serde_json::to_value(diff)?))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "git" && e == "commit" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                #[serde(default)]
+                room_id: Option<String>,
+                message: String,
+            }
+            let req: Body = parse_json_body(body)?;
+            let out = runtime.commit_room_changes(ws_id, req.room_id.as_deref(), &req.message)?;
+            Ok((200, json!({ "output": out })))
+        }
         ("POST", [a, b, ws_id, d, approval_id])
             if a == "api" && b == "workspaces" && d == "interactions" =>
         {
@@ -796,7 +897,8 @@ async fn dispatch_api(
         ("GET", [a, b, ws_id, d, e])
             if a == "api" && b == "workspaces" && d == "terminal" && e == "status" =>
         {
-            let st = runtime.get_terminal_status(ws_id)?;
+            let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);
+            let st = runtime.get_terminal_status_in_room(ws_id, room_id)?;
             Ok((200, serde_json::to_value(st)?))
         }
         ("POST", [a, b, ws_id, d, e])
@@ -804,12 +906,18 @@ async fn dispatch_api(
         {
             #[derive(Deserialize)]
             struct Body {
+                #[serde(default)]
+                room_id: Option<String>,
                 cols: Option<u16>,
                 rows: Option<u16>,
             }
             let req: Body = parse_json_body(body)?;
-            let st =
-                runtime.start_terminal(ws_id, req.cols.unwrap_or(80), req.rows.unwrap_or(24))?;
+            let st = runtime.start_terminal_in_room(
+                ws_id,
+                req.room_id.as_deref(),
+                req.cols.unwrap_or(80),
+                req.rows.unwrap_or(24),
+            )?;
             Ok((200, serde_json::to_value(st)?))
         }
         ("POST", [a, b, ws_id, d, e])
@@ -838,7 +946,8 @@ async fn dispatch_api(
         ("POST", [a, b, ws_id, d, e])
             if a == "api" && b == "workspaces" && d == "terminal" && e == "close" =>
         {
-            let st = runtime.close_terminal(ws_id)?;
+            let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);
+            let st = runtime.close_terminal_in_room(ws_id, room_id)?;
             Ok((200, serde_json::to_value(st)?))
         }
         ("POST", [a, b, ws_id, d, e])
