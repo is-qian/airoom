@@ -261,12 +261,13 @@ fn spawn_unix_pty_session(
 
     let mut master_fd: RawFd = -1;
     let mut slave_fd: RawFd = -1;
-    let ws = libc::winsize {
+    let mut ws = libc::winsize {
         ws_row: rows.max(4),
         ws_col: cols.max(10),
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
+    let ws_ptr: *mut libc::winsize = &mut ws;
 
     let rc = unsafe {
         libc::openpty(
@@ -274,7 +275,7 @@ fn spawn_unix_pty_session(
             &mut slave_fd,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &ws,
+            ws_ptr as _,
         )
     };
     if rc != 0 || master_fd < 0 || slave_fd < 0 {
