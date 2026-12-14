@@ -19,6 +19,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod desktop_notify;
+mod window_state;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
 
@@ -912,6 +913,7 @@ fn main() {
         .map(|snap| snap.workspace.id);
 
     let remote_server = Arc::new(tokio::sync::Mutex::new(None));
+    let rt_for_window = Arc::clone(&runtime);
     let rt_for_single = Arc::clone(&runtime);
     let rt_for_events = Arc::clone(&runtime);
     let rt_for_remote = Arc::clone(&runtime);
@@ -941,6 +943,8 @@ fn main() {
                 if let Some(icon) = desktop_notify::render_window_icon(0) {
                     let _ = win.set_icon(icon);
                 }
+                let win_state_path = rt_for_window.global_dir().join("window_state.json");
+                window_state::init_window_persistence(&win, win_state_path);
             }
 
             if let (Ok(show_item), Ok(quit_item)) = (

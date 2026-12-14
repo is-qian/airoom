@@ -74,6 +74,10 @@ impl AppRuntime {
         Ok(runtime)
     }
 
+    pub fn global_dir(&self) -> &Path {
+        self.config_store.global_dir()
+    }
+
     pub fn feishu_manager(&self) -> &Arc<FeishuManager> {
         &self.feishu_manager
     }
