@@ -184,6 +184,87 @@ pub struct ApplyUpdateResult {
     pub sha256_verified: bool,
 }
 
+fn default_feishu_domain() -> String {
+    "https://open.feishu.cn".to_string()
+}
+
+fn default_feishu_mode() -> String {
+    "websocket".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeishuChatBinding {
+    pub chat_id: String,
+    pub workspace_id: String,
+    pub room_id: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeishuConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_feishu_domain")]
+    pub domain: String,
+    #[serde(default = "default_feishu_mode")]
+    pub mode: String, // "websocket" | "webhook"
+    #[serde(default)]
+    pub app_id: String,
+    #[serde(default)]
+    pub app_secret: String,
+    #[serde(default)]
+    pub verification_token: String,
+    #[serde(default)]
+    pub encrypt_key: String,
+    #[serde(default)]
+    pub default_workspace_id: Option<String>,
+    #[serde(default)]
+    pub default_room_id: Option<String>,
+    #[serde(default)]
+    pub bindings: Vec<FeishuChatBinding>,
+    #[serde(default = "default_true")]
+    pub forward_approvals: bool,
+    #[serde(default = "default_true")]
+    pub auto_reply_group_mentions_only: bool,
+}
+
+impl Default for FeishuConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            domain: default_feishu_domain(),
+            mode: default_feishu_mode(),
+            app_id: String::new(),
+            app_secret: String::new(),
+            verification_token: String::new(),
+            encrypt_key: String::new(),
+            default_workspace_id: None,
+            default_room_id: None,
+            bindings: Vec::new(),
+            forward_approvals: true,
+            auto_reply_group_mentions_only: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeishuStatus {
+    pub enabled: bool,
+    pub mode: String,
+    pub connected: bool,
+    pub domain: String,
+    pub bot_name: Option<String>,
+    pub bot_open_id: Option<String>,
+    pub last_error: Option<String>,
+    pub last_event_at: Option<String>,
+    pub active_bindings: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalConfig {
     #[serde(default = "default_language")]
@@ -192,6 +273,8 @@ pub struct GlobalConfig {
     pub remote_access: RemoteAccessConfig,
     #[serde(default)]
     pub update: UpdateConfig,
+    #[serde(default)]
+    pub feishu: FeishuConfig,
     pub providers: Vec<ProviderConfig>,
     pub agent_templates: Vec<AgentTemplate>,
     pub default_max_auto_turns: usize,
@@ -203,6 +286,7 @@ impl Default for GlobalConfig {
             language: default_language(),
             remote_access: RemoteAccessConfig::default(),
             update: UpdateConfig::default(),
+            feishu: FeishuConfig::default(),
             providers: vec![
                 ProviderConfig {
                     id: "mock".to_string(),

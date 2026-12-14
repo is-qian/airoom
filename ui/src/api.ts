@@ -7,6 +7,8 @@ import type {
   AppUpdateInfo,
   ApplyUpdateResult,
   CreateRoomInput,
+  FeishuConfig,
+  FeishuStatus,
   GitDiffFile,
   GitMergeResult,
   GitStatusResponse,
@@ -641,6 +643,20 @@ export const api = {
             body: '{}',
           },
         ),
+
+  // Feishu / Lark connector management
+  getFeishuStatus: () =>
+    isTauriEnv()
+      ? invoke<FeishuStatus>('get_feishu_status')
+      : apiFetch<FeishuStatus>('/api/connectors/feishu/status'),
+
+  testFeishuConnection: (config: FeishuConfig) =>
+    isTauriEnv()
+      ? invoke<FeishuStatus>('test_feishu_connection', { config })
+      : apiFetch<FeishuStatus>('/api/connectors/feishu/test', {
+          method: 'POST',
+          body: JSON.stringify(config),
+        }),
 
   // Desktop remote access management
   getRemoteStatus: () => invoke<RemoteServerStatus>('get_remote_status'),

@@ -1475,3 +1475,124 @@ async fn room_worktree_isolates_directory_and_exposes_git_diff_and_web_api() {
     rt.delete_room(&snap.workspace.id, &wt_room.id).unwrap();
     assert!(!std::path::Path::new(&wt_path).exists());
 }
+
+#[tokio::test]
+async fn feishu_webhook_verifies_routes_group_mentions_and_deduplicates() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let ws_dir = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let store = ConfigStore::with_global_dir(cfg_dir).unwrap();
+    let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+    let snap = rt.open_workspace(&ws_dir).unwrap();
+    let group_room = snap
+        .rooms
+        .iter()
+        .find(|r| r.kind == airoom_core::models::RoomKind::Group)
+        .unwrap()
+        .clone();
+
+    let mut cfg = rt.get_global_config().unwrap();
+    cfg.feishu.enabled = true;
+    cfg.feishu.mode = "webhook".to_string();
+    cfg.feishu.verification_token = "verify-secret-123".to_string();
+    cfg.feishu.default_workspace_id = Some(snap.workspace.id.clone());
+    cfg.feishu.default_room_id = Some(group_room.id.clone());
+    rt.save_global_config(cfg).unwrap();
+
+    let assets: airoom_core::web::AssetLookup = Arc::new(|_| None);
+    let srv = airoom_core::web::start_web_server(
+        Arc::clone(&rt),
+        "127.0.0.1:0",
+        "web-tok".to_string(),
+        Some(snap.workspace.id.clone()),
+        assets,
+    )
+    .await
+    .unwrap();
+    let base_url = srv.status.urls[0].clone();
+    let client = reqwest::Client::new();
+
+    // 1. url_verification challenge succeeds with valid token and fails with wrong token
+    let bad_resp = client
+        .post(format!("{base_url}/api/connectors/feishu/webhook"))
+        .json(&serde_json::json!({
+            "type": "url_verification",
+            "token": "wrong",
+            "challenge": "abc"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status().as_u16(), 403);
+
+    let challenge_resp: serde_json::Value = client
+        .post(format!("{base_url}/api/connectors/feishu/webhook"))
+        .json(&serde_json::json!({
+            "type": "url_verification",
+            "token": "verify-secret-123",
+            "challenge": "challenge-xyz"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(challenge_resp["challenge"], "challenge-xyz");
+
+    // 2. im.message.receive_v1 event routes into airoom group and strips @_user_1 mention
+    let event_body = serde_json::json!({
+        "schema": "2.0",
+        "header": {
+            "event_id": "evt-feishu-001",
+            "event_type": "im.message.receive_v1",
+            "token": "verify-secret-123"
+        },
+        "event": {
+            "sender": { "sender_type": "user" },
+            "message": {
+                "message_id": "om_1",
+                "chat_id": "oc_group_1",
+                "chat_type": "group",
+                "message_type": "text",
+                "content": "{\"text\":\"@_user_1 @Alice 请检查串口超时\"}",
+                "mentions": [
+                    { "key": "@_user_1", "id": { "open_id": "ou_bot" }, "name": "airoom" }
+                ]
+            }
+        }
+    });
+
+    let ev_resp = client
+        .post(format!("{base_url}/api/connectors/feishu/webhook"))
+        .json(&event_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ev_resp.status().as_u16(), 200);
+
+    // 3. Duplicate event_id is ignored cleanly
+    let dup_resp: serde_json::Value = client
+        .post(format!("{base_url}/api/connectors/feishu/webhook"))
+        .json(&event_body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(dup_resp["dedup"], true);
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let msgs = rt
+        .list_messages(&snap.workspace.id, &group_room.id, 50)
+        .unwrap();
+    assert!(msgs
+        .iter()
+        .any(|m| m.sender_kind == SenderKind::User && m.content == "[飞书] @Alice 请检查串口超时"));
+    assert!(msgs.iter().any(|m| m.sender_kind == SenderKind::Agent));
+
+    srv.stop_and_wait().await;
+}

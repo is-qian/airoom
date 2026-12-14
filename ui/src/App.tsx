@@ -1209,6 +1209,9 @@ export const App: React.FC = () => {
         <SettingsModal
           lang={lang}
           config={globalConfig}
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          activeRooms={snapshot?.rooms ?? []}
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}
         />

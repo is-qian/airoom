@@ -118,10 +118,45 @@ export interface ApplyUpdateResult {
   sha256_verified: boolean;
 }
 
+export interface FeishuChatBinding {
+  chat_id: string;
+  workspace_id: string;
+  room_id: string;
+  label: string;
+}
+
+export interface FeishuConfig {
+  enabled: boolean;
+  domain: string;
+  mode: 'websocket' | 'webhook';
+  app_id: string;
+  app_secret: string;
+  verification_token: string;
+  encrypt_key: string;
+  default_workspace_id: string | null;
+  default_room_id: string | null;
+  bindings: FeishuChatBinding[];
+  forward_approvals: boolean;
+  auto_reply_group_mentions_only: boolean;
+}
+
+export interface FeishuStatus {
+  enabled: boolean;
+  mode: string;
+  connected: boolean;
+  domain: string;
+  bot_name: string | null;
+  bot_open_id: string | null;
+  last_error: string | null;
+  last_event_at: string | null;
+  active_bindings: number;
+}
+
 export interface GlobalConfig {
   language?: string;
   remote_access?: RemoteAccessConfig;
   update?: UpdateConfig;
+  feishu?: FeishuConfig;
   providers: ProviderConfig[];
   agent_templates: AgentTemplate[];
   default_max_auto_turns: number;

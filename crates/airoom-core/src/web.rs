@@ -1,6 +1,6 @@
 use crate::error::{AiRoomError, Result};
 use crate::models::{
-    CreateRoomInput, GlobalConfig, RemoteServerStatus, Room, SendImageInput,
+    CreateRoomInput, FeishuConfig, GlobalConfig, RemoteServerStatus, Room, SendImageInput,
     UploadProjectFileInput, UpsertAgentInput,
 };
 use crate::runtime::AppRuntime;
@@ -153,6 +153,7 @@ pub fn run_headless_serve(
 
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
+        runtime.start_connectors();
         let handle = start_web_server(
             runtime,
             listen,
@@ -447,6 +448,25 @@ async fn handle_connection(
             .await;
         }
         return write_json(&mut stream, 404, &json!({ "error": "Asset not found" })).await;
+    }
+
+    if req.method == "POST" && raw_path == "/api/connectors/feishu/webhook" {
+        let payload: Value = match parse_json_body(&req.body) {
+            Ok(v) => v,
+            Err(err) => {
+                return write_json(&mut stream, 400, &json!({ "error": err.to_string() })).await;
+            }
+        };
+        return match runtime.handle_feishu_webhook(payload).await {
+            Ok(val) => write_json(&mut stream, 200, &val).await,
+            Err(AiRoomError::Permission(msg)) => {
+                write_json(&mut stream, 403, &json!({ "error": msg })).await
+            }
+            Err(AiRoomError::InvalidInput(msg)) => {
+                write_json(&mut stream, 400, &json!({ "error": msg })).await
+            }
+            Err(err) => write_json(&mut stream, 500, &json!({ "error": err.to_string() })).await,
+        };
     }
 
     // All other /api/* endpoints require valid Bearer or X-Airoom-Token
@@ -967,6 +987,19 @@ async fn dispatch_api(
         ("GET", [a, b, c]) if a == "api" && b == "update" && c == "info" => {
             let info = runtime.get_update_info()?;
             Ok((200, serde_json::to_value(info)?))
+        }
+        ("GET", [a, b, c, d])
+            if a == "api" && b == "connectors" && c == "feishu" && d == "status" =>
+        {
+            let st = runtime.get_feishu_status();
+            Ok((200, serde_json::to_value(st)?))
+        }
+        ("POST", [a, b, c, d])
+            if a == "api" && b == "connectors" && c == "feishu" && d == "test" =>
+        {
+            let cfg: FeishuConfig = parse_json_body(body)?;
+            let st = runtime.test_feishu_connection(cfg).await?;
+            Ok((200, serde_json::to_value(st)?))
         }
         ("POST", [a, b, c]) if a == "api" && b == "update" && c == "check" => {
             #[derive(Deserialize, Default)]

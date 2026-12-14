@@ -293,6 +293,28 @@ export interface TranslationMessages {
   worktreeClearAnnotationsBtn: string;
   worktreeSwitchTerminalDirBtn: string;
   worktreeHeaderBtn: string;
+  feishuSectionTitle: string;
+  feishuEnableToggle: string;
+  feishuStatusConnected: string;
+  feishuStatusDisconnected: string;
+  feishuModeLabel: string;
+  feishuModeWs: string;
+  feishuModeWebhook: string;
+  feishuDomainLabel: string;
+  feishuAppIdLabel: string;
+  feishuAppSecretLabel: string;
+  feishuVerificationTokenLabel: string;
+  feishuDefaultRoomLabel: string;
+  feishuDefaultRoomAuto: string;
+  feishuForwardApprovals: string;
+  feishuMentionsOnly: string;
+  feishuTestBtn: string;
+  feishuTestingBtn: string;
+  feishuTestOk: (name: string) => string;
+  feishuWebhookPathHint: string;
+  feishuBindingsTitle: (count: number) => string;
+  feishuNoBindings: string;
+  feishuQuickGuide: string;
 }
 
 export interface LocaleDefinition {

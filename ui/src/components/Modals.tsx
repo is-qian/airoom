@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Folder,
   Globe,
+  MessageSquare,
   Plus,
   RefreshCw,
   Trash2,
@@ -20,6 +21,8 @@ import type {
   AppUpdateInfo,
   ApplyUpdateResult,
   CreateRoomInput,
+  FeishuConfig,
+  FeishuStatus,
   GlobalConfig,
   ProviderConfig,
   RemoteServerStatus,
@@ -27,6 +30,7 @@ import type {
   RoutingMode,
   UpdateCheckResult,
   UpsertAgentInput,
+  WorkspaceInfo,
 } from '../types';
 
 const AVATAR_PRESETS: { emoji: string; defaultColor: string }[] = [
@@ -704,12 +708,44 @@ export const GroupModal: React.FC<{
 export const SettingsModal: React.FC<{
   lang: Lang;
   config: GlobalConfig;
+  workspaces?: WorkspaceInfo[];
+  activeWorkspaceId?: string | null;
+  activeRooms?: Room[];
   onClose: () => void;
   onSave: (config: GlobalConfig) => Promise<void>;
-}> = ({ lang, config, onClose, onSave }) => {
+}> = ({
+  lang,
+  config,
+  workspaces = [],
+  activeWorkspaceId = null,
+  activeRooms = [],
+  onClose,
+  onSave,
+}) => {
   const [language, setLanguage] = useState<Lang>(normalizeLang(config.language ?? lang));
   const t = getT(language);
   const [providers, setProviders] = useState<ProviderConfig[]>(config.providers);
+  const [feishu, setFeishu] = useState<FeishuConfig>(() => ({
+    enabled: config.feishu?.enabled ?? false,
+    domain: config.feishu?.domain || 'https://open.feishu.cn',
+    mode: config.feishu?.mode ?? 'websocket',
+    app_id: config.feishu?.app_id ?? '',
+    app_secret: config.feishu?.app_secret ?? '',
+    verification_token: config.feishu?.verification_token ?? '',
+    encrypt_key: config.feishu?.encrypt_key ?? '',
+    default_workspace_id: config.feishu?.default_workspace_id ?? null,
+    default_room_id: config.feishu?.default_room_id ?? null,
+    bindings: config.feishu?.bindings ?? [],
+    forward_approvals: config.feishu?.forward_approvals ?? true,
+    auto_reply_group_mentions_only: config.feishu?.auto_reply_group_mentions_only ?? true,
+  }));
+  const [feishuStatus, setFeishuStatus] = useState<FeishuStatus | null>(null);
+  const [feishuTesting, setFeishuTesting] = useState(false);
+  const [feishuTestMsg, setFeishuTestMsg] = useState<string | null>(null);
+  const [feishuError, setFeishuError] = useState<string | null>(null);
+  const [feishuRoomsByWs, setFeishuRoomsByWs] = useState<Record<string, Room[]>>(() =>
+    activeWorkspaceId ? { [activeWorkspaceId]: activeRooms } : {},
+  );
   const [remoteEnabled, setRemoteEnabled] = useState<boolean>(
     config.remote_access?.enabled ?? false,
   );
@@ -753,6 +789,10 @@ export const SettingsModal: React.FC<{
           }
         })
         .catch(() => {});
+      void api
+        .getFeishuStatus()
+        .then((st) => setFeishuStatus(st))
+        .catch(() => {});
     }
     if (!isTauriEnv()) return;
     void api
@@ -765,6 +805,38 @@ export const SettingsModal: React.FC<{
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const wsId = feishu.default_workspace_id;
+    if (!wsId || feishuRoomsByWs[wsId] || getDemoScene()) return;
+    let cancelled = false;
+    void api
+      .getWorkspaceSnapshot(wsId)
+      .then((snap) => {
+        if (!cancelled) {
+          setFeishuRoomsByWs((prev) => ({ ...prev, [wsId]: snap.rooms }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [feishu.default_workspace_id, feishuRoomsByWs]);
+
+  const handleTestFeishu = async () => {
+    setFeishuTesting(true);
+    setFeishuTestMsg(null);
+    setFeishuError(null);
+    try {
+      const st = await api.testFeishuConnection(feishu);
+      setFeishuStatus((prev) => ({ ...(prev ?? st), ...st }));
+      setFeishuTestMsg(t.feishuTestOk(st.bot_name || st.bot_open_id || feishu.app_id));
+    } catch (err) {
+      setFeishuError(String(err));
+    } finally {
+      setFeishuTesting(false);
+    }
+  };
 
   const handleCheckUpdates = async () => {
     setCheckingUpdates(true);
@@ -911,6 +983,7 @@ export const SettingsModal: React.FC<{
           mirror_prefix: updateMirror.trim(),
           include_prereleases: includePrereleases,
         },
+        feishu,
         providers,
       });
       onClose();
@@ -1307,6 +1380,241 @@ export const SettingsModal: React.FC<{
                   </button>
                 </div>
               )}
+            </div>
+          )}
+        </div>
+
+        <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+              <MessageSquare className="w-3.5 h-3.5 text-sky-400" />
+              <span>{t.feishuSectionTitle}</span>
+              <span
+                className={`ml-1 px-1.5 py-0.5 rounded text-[10px] border ${
+                  feishuStatus?.connected
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                {feishuStatus?.connected ? t.feishuStatusConnected : t.feishuStatusDisconnected}
+                {feishuStatus?.bot_name ? ` · ${feishuStatus.bot_name}` : ''}
+              </span>
+            </div>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-200">
+              <input
+                type="checkbox"
+                checked={feishu.enabled}
+                onChange={(e) => setFeishu((prev) => ({ ...prev, enabled: e.target.checked }))}
+              />
+              <span>{t.feishuEnableToggle}</span>
+            </label>
+          </div>
+
+          <div className="text-[11px] text-slate-400 leading-relaxed">{t.feishuQuickGuide}</div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <label className="block text-slate-300 mb-1">{t.feishuModeLabel}</label>
+              <select
+                value={feishu.mode}
+                onChange={(e) =>
+                  setFeishu((prev) => ({
+                    ...prev,
+                    mode: e.target.value as 'websocket' | 'webhook',
+                  }))
+                }
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none"
+              >
+                <option value="websocket">{t.feishuModeWs}</option>
+                <option value="webhook">{t.feishuModeWebhook}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-slate-300 mb-1">{t.feishuDomainLabel}</label>
+              <select
+                value={feishu.domain}
+                onChange={(e) => setFeishu((prev) => ({ ...prev, domain: e.target.value }))}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none"
+              >
+                <option value="https://open.feishu.cn">飞书国内 (open.feishu.cn)</option>
+                <option value="https://open.larksuite.com">Lark 国际 (open.larksuite.com)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <label className="block text-slate-300 mb-1">{t.feishuAppIdLabel}</label>
+              <input
+                value={feishu.app_id}
+                onChange={(e) => setFeishu((prev) => ({ ...prev, app_id: e.target.value }))}
+                placeholder="cli_xxxxxxxxxxxx"
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-300 mb-1">{t.feishuAppSecretLabel}</label>
+              <input
+                type="password"
+                value={feishu.app_secret}
+                onChange={(e) => setFeishu((prev) => ({ ...prev, app_secret: e.target.value }))}
+                placeholder="••••••••••••"
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono outline-none"
+              />
+            </div>
+          </div>
+
+          {feishu.mode === 'webhook' && (
+            <div className="space-y-1.5">
+              <div>
+                <label className="block text-slate-300 mb-1">
+                  {t.feishuVerificationTokenLabel}
+                </label>
+                <input
+                  value={feishu.verification_token}
+                  onChange={(e) =>
+                    setFeishu((prev) => ({ ...prev, verification_token: e.target.value }))
+                  }
+                  className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono outline-none"
+                />
+              </div>
+              <div className="text-[11px] font-mono text-slate-400">{t.feishuWebhookPathHint}</div>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-slate-300 mb-1">{t.feishuDefaultRoomLabel}</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <select
+                value={feishu.default_workspace_id ?? ''}
+                onChange={(e) => {
+                  const wsId = e.target.value || null;
+                  setFeishu((prev) => ({
+                    ...prev,
+                    default_workspace_id: wsId,
+                    default_room_id: null,
+                  }));
+                }}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none"
+              >
+                <option value="">{t.feishuDefaultRoomAuto}</option>
+                {workspaces.map((ws) => (
+                  <option key={ws.id} value={ws.id}>
+                    {ws.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                disabled={!feishu.default_workspace_id}
+                value={feishu.default_room_id ?? ''}
+                onChange={(e) =>
+                  setFeishu((prev) => ({
+                    ...prev,
+                    default_room_id: e.target.value || null,
+                  }))
+                }
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none disabled:opacity-50"
+              >
+                <option value="">{t.feishuDefaultRoomAuto}</option>
+                {(feishu.default_workspace_id
+                  ? (feishuRoomsByWs[feishu.default_workspace_id] ?? [])
+                  : []
+                ).map((rm) => (
+                  <option key={rm.id} value={rm.id}>
+                    {rm.name}
+                    {rm.worktree_branch ? ` [${rm.worktree_branch}]` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="flex items-center gap-1.5 cursor-pointer text-slate-300">
+              <input
+                type="checkbox"
+                checked={feishu.forward_approvals}
+                onChange={(e) =>
+                  setFeishu((prev) => ({ ...prev, forward_approvals: e.target.checked }))
+                }
+              />
+              <span>{t.feishuForwardApprovals}</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer text-slate-300">
+              <input
+                type="checkbox"
+                checked={feishu.auto_reply_group_mentions_only}
+                onChange={(e) =>
+                  setFeishu((prev) => ({
+                    ...prev,
+                    auto_reply_group_mentions_only: e.target.checked,
+                  }))
+                }
+              />
+              <span>{t.feishuMentionsOnly}</span>
+            </label>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[11px] font-medium text-slate-300">
+              {t.feishuBindingsTitle(feishu.bindings.length)}
+            </div>
+            {feishu.bindings.length === 0 ? (
+              <div className="text-[11px] text-slate-500">{t.feishuNoBindings}</div>
+            ) : (
+              <div className="space-y-1 max-h-24 overflow-y-auto">
+                {feishu.bindings.map((b) => (
+                  <div
+                    key={b.chat_id}
+                    className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[11px]"
+                  >
+                    <span className="truncate text-slate-200">
+                      <span className="font-mono text-sky-300">{b.chat_id}</span> →{' '}
+                      {b.label || `${b.workspace_id}/${b.room_id}`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFeishu((prev) => ({
+                          ...prev,
+                          bindings: prev.bindings.filter((x) => x.chat_id !== b.chat_id),
+                        }))
+                      }
+                      className="text-slate-400 hover:text-rose-300 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={feishuTesting || !feishu.app_id.trim() || !feishu.app_secret.trim()}
+              onClick={() => void handleTestFeishu()}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white font-medium cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${feishuTesting ? 'animate-spin' : ''}`} />
+              <span>{feishuTesting ? t.feishuTestingBtn : t.feishuTestBtn}</span>
+            </button>
+            {feishuStatus?.last_event_at && (
+              <span className="text-[10px] text-slate-500 font-mono truncate">
+                last event: {feishuStatus.last_event_at}
+              </span>
+            )}
+          </div>
+
+          {feishuTestMsg && (
+            <div className="px-2.5 py-1.5 rounded bg-emerald-950/50 border border-emerald-500/35 text-emerald-200 text-[11px]">
+              {feishuTestMsg}
+            </div>
+          )}
+          {(feishuError || feishuStatus?.last_error) && (
+            <div className="px-2.5 py-1.5 rounded bg-rose-950/50 border border-rose-500/35 text-rose-200 text-[11px] break-all">
+              {feishuError || feishuStatus?.last_error}
             </div>
           )}
         </div>

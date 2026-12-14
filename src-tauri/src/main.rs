@@ -1,11 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use airoom_core::models::{
-    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, GitDiffFile,
-    GitMergeResult, GitStatusResponse, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
-    ProjectFilePreview, RemoteServerStatus, Room, SearchHit, SendImageInput, SerialPortInfo,
-    SerialSessionStatus, TerminalStatus, UpdateCheckResult, UploadProjectFileInput,
-    UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, FeishuConfig,
+    FeishuStatus, GitDiffFile, GitMergeResult, GitStatusResponse, GlobalConfig, Message,
+    ProjectDirectory, ProjectEntry, ProjectFilePreview, RemoteServerStatus, Room, SearchHit,
+    SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus, UpdateCheckResult,
+    UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
 use airoom_core::web::{
@@ -787,6 +787,23 @@ async fn configure_remote_access(
 }
 
 #[tauri::command]
+fn get_feishu_status(state: State<'_, DesktopState>) -> FeishuStatus {
+    state.runtime.get_feishu_status()
+}
+
+#[tauri::command]
+async fn test_feishu_connection(
+    state: State<'_, DesktopState>,
+    config: FeishuConfig,
+) -> Result<FeishuStatus, String> {
+    state
+        .runtime
+        .test_feishu_connection(config)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn set_unread_badge(app: AppHandle, count: u32) {
     desktop_notify::apply_unread_badge(&app, count);
 }
@@ -954,6 +971,7 @@ fn main() {
             });
 
             tauri::async_runtime::spawn(async move {
+                rt_for_remote.start_connectors();
                 if let Ok(mut cfg) = rt_for_remote.get_global_config() {
                     if cfg.remote_access.enabled {
                         if cfg.remote_access.token.trim().is_empty() {
@@ -1024,6 +1042,8 @@ fn main() {
             close_terminal,
             get_remote_status,
             configure_remote_access,
+            get_feishu_status,
+            test_feishu_connection,
             set_unread_badge,
             send_system_notification,
             get_update_info,

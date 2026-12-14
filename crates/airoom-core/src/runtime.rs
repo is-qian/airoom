@@ -1,17 +1,19 @@
 use crate::config::ConfigStore;
 use crate::db::WorkspaceDb;
 use crate::error::{AiRoomError, Result};
+use crate::feishu::FeishuManager;
 use crate::git;
 use crate::llm::{estimate_text_tokens, infer_context_window};
 use crate::media::{
     decode_base64, encode_base64, hydrate_message_attachments, strip_data_url_prefix,
 };
 use crate::models::{
-    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, GitDiffFile,
-    GitMergeResult, GitStatusResponse, GlobalConfig, Message, ProjectDirectory, ProjectEntry,
-    ProjectFilePreview, ProviderKind, Room, RoomAgentStats, RuntimeEvent, SearchHit,
-    SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus, UpdateCheckResult,
-    UpdateConfig, UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, FeishuConfig,
+    FeishuStatus, GitDiffFile, GitMergeResult, GitStatusResponse, GlobalConfig, Message,
+    ProjectDirectory, ProjectEntry, ProjectFilePreview, ProviderKind, Room, RoomAgentStats,
+    RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus,
+    UpdateCheckResult, UpdateConfig, UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo,
+    WorkspaceSnapshot,
 };
 use crate::orchestrator::RoomOrchestrator;
 use crate::terminal::TerminalManager;
@@ -33,6 +35,7 @@ pub struct AppRuntime {
     config_store: ConfigStore,
     serial_manager: SerialManager,
     terminal_manager: TerminalManager,
+    feishu_manager: Arc<FeishuManager>,
     workspaces: DashMap<String, Arc<WorkspaceRuntime>>,
     unread_counts: DashMap<String, usize>,
     event_tx: broadcast::Sender<RuntimeEvent>,
@@ -50,12 +53,18 @@ impl AppRuntime {
         let (event_tx, _) = broadcast::channel(512);
         let serial_manager = SerialManager::new(event_tx.clone());
         let terminal_manager = TerminalManager::new(event_tx.clone());
+        let initial_feishu = config_store
+            .load_global_config()
+            .map(|c| c.feishu)
+            .unwrap_or_default();
+        let feishu_manager = Arc::new(FeishuManager::new(initial_feishu));
         let detected_kind =
             updater::detect_binary_kind(std::env::current_exe().ok().as_deref()).to_string();
         let runtime = Self {
             config_store,
             serial_manager,
             terminal_manager,
+            feishu_manager,
             workspaces: DashMap::new(),
             unread_counts: DashMap::new(),
             event_tx,
@@ -63,6 +72,35 @@ impl AppRuntime {
             restart_handler: RwLock::new(None),
         };
         Ok(runtime)
+    }
+
+    pub fn feishu_manager(&self) -> &Arc<FeishuManager> {
+        &self.feishu_manager
+    }
+
+    pub fn start_connectors(self: &Arc<Self>) {
+        self.feishu_manager.bind_runtime(self);
+        if let Ok(cfg) = self.config_store.load_global_config() {
+            self.feishu_manager.reconcile_with_config(cfg.feishu);
+        }
+    }
+
+    pub fn get_feishu_status(&self) -> FeishuStatus {
+        self.feishu_manager.get_status()
+    }
+
+    pub async fn test_feishu_connection(&self, cfg: FeishuConfig) -> Result<FeishuStatus> {
+        self.feishu_manager.test_connection(&cfg).await
+    }
+
+    pub async fn handle_feishu_webhook(
+        self: &Arc<Self>,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        self.feishu_manager.bind_runtime(self);
+        self.feishu_manager
+            .handle_webhook_payload(self, payload)
+            .await
     }
 
     pub fn with_binary_kind(mut self, binary_kind: impl Into<String>) -> Self {
@@ -147,6 +185,13 @@ impl AppRuntime {
     }
 
     pub fn save_global_config(&self, cfg: GlobalConfig) -> Result<()> {
+        let feishu_cfg = cfg.feishu.clone();
+        self.config_store.save_global_config(&cfg)?;
+        self.feishu_manager.reconcile_with_config(feishu_cfg);
+        Ok(())
+    }
+
+    pub fn save_global_config_internal_only(&self, cfg: GlobalConfig) -> Result<()> {
         self.config_store.save_global_config(&cfg)
     }
 
