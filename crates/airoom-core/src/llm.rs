@@ -1033,15 +1033,15 @@ pub(crate) async fn build_augmented_path() -> String {
         extend_path_dirs(&mut dirs_list, &terminal_path);
     }
     if let Some(home) = dirs::home_dir() {
-        dirs_list.push(home.join(".local/bin"));
-        dirs_list.push(home.join(".npm-global/bin"));
-        dirs_list.push(home.join(".bun/bin"));
+        push_unique_dir(&mut dirs_list, home.join(".local/bin"));
+        push_unique_dir(&mut dirs_list, home.join(".npm-global/bin"));
+        push_unique_dir(&mut dirs_list, home.join(".bun/bin"));
     }
     #[cfg(target_os = "macos")]
     {
-        dirs_list.push(PathBuf::from("/opt/homebrew/bin"));
-        dirs_list.push(PathBuf::from("/opt/homebrew/sbin"));
-        dirs_list.push(PathBuf::from("/usr/local/bin"));
+        push_unique_dir(&mut dirs_list, PathBuf::from("/opt/homebrew/bin"));
+        push_unique_dir(&mut dirs_list, PathBuf::from("/opt/homebrew/sbin"));
+        push_unique_dir(&mut dirs_list, PathBuf::from("/usr/local/bin"));
     }
     extend_path_dirs(&mut dirs_list, &cur_path);
     std::env::join_paths(&dirs_list)
@@ -1049,11 +1049,15 @@ pub(crate) async fn build_augmented_path() -> String {
         .unwrap_or_else(|_| cur_path.to_string_lossy().to_string())
 }
 
+fn push_unique_dir(dirs_list: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !dirs_list.contains(&dir) {
+        dirs_list.push(dir);
+    }
+}
+
 fn extend_path_dirs(dirs_list: &mut Vec<PathBuf>, path: &OsString) {
     for existing in std::env::split_paths(path) {
-        if !dirs_list.contains(&existing) {
-            dirs_list.push(existing);
-        }
+        push_unique_dir(dirs_list, existing);
     }
 }
 

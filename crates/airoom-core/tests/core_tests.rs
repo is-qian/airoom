@@ -612,10 +612,12 @@ for raw in sys.stdin:
     std::fs::write(
         &claude_script,
         r#"#!/usr/bin/env python3
-import json, sys
+import json, sys, time
 
 first = json.loads(sys.stdin.readline())
 assert first["type"] == "user"
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "claude_tc_1", "name": "Read", "input": {"path": "Cargo.toml"}}]}}), flush=True)
+time.sleep(0.05)
 print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Claude流式："}}}), flush=True)
 print(json.dumps({"type": "control_request", "request_id": "req_c1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [{"question": "选择框架", "options": [{"label": "Rust", "description": "高性能"}, {"label": "Go", "description": "简洁"}]}]}}}), flush=True)
 ctrl = json.loads(sys.stdin.readline())
@@ -734,17 +736,28 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
     .await
     .unwrap();
 
+    let mut saw_streamed_tool = false;
     let claude_choice = timeout(Duration::from_secs(5), async {
         loop {
-            if let Ok(RuntimeEvent::ApprovalRequested { approval }) = rx.recv().await {
-                if approval.agent_id == claude_agent.id {
+            match rx.recv().await {
+                Ok(RuntimeEvent::MessageUpdated { message, .. })
+                    if message.sender_id.as_deref() == Some(claude_agent.id.as_str())
+                        && message.tool_calls.iter().any(|tc| tc.id == "claude_tc_1" && tc.name == "Read") =>
+                {
+                    saw_streamed_tool = true;
+                }
+                Ok(RuntimeEvent::ApprovalRequested { approval })
+                    if approval.agent_id == claude_agent.id =>
+                {
                     return approval;
                 }
+                _ => {}
             }
         }
     })
     .await
     .unwrap();
+    assert!(saw_streamed_tool, "expected Claude tool_use to stream before turn completes");
     assert_eq!(claude_choice.kind, "choice");
     rt.resolve_interaction(
         &snap.workspace.id,
