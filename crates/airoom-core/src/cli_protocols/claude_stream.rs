@@ -182,7 +182,8 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                                 status: "completed".to_string(),
                             };
                             if !tool_calls.iter().any(|t| t.id == id) {
-                                tool_calls.push(rec);
+                                tool_calls.push(rec.clone());
+                                let _ = ctx.tool_tx.send(rec);
                             }
                         }
                     }
