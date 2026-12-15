@@ -115,6 +115,8 @@ interface ChatAreaProps {
   pendingApprovals: ApprovalRequest[];
   roomAgentStats: RoomAgentStats[];
   highlightedMessageId: string | null;
+  draft: string;
+  onDraftChange: (roomId: string, value: string) => void;
   insertTextRequest?: {
     seq: number;
     text: string;
@@ -155,6 +157,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   pendingApprovals,
   roomAgentStats,
   highlightedMessageId,
+  draft,
+  onDraftChange,
   insertTextRequest,
   onInsertTextHandled,
   isRunning = false,
@@ -174,7 +178,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onOpenGitChanges,
 }) => {
   const t = getT(lang);
-  const [draftsByRoom, setDraftsByRoom] = useState<Record<string, string>>({});
   const [imagesByRoom, setImagesByRoom] = useState<Record<string, PendingImage[]>>({});
   const [imageError, setImageError] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -196,23 +199,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const copyToastTimerRef = useRef<number | null>(null);
 
   const currentRoomId = room?.id ?? '';
-  const draft = currentRoomId ? (draftsByRoom[currentRoomId] ?? '') : '';
   const pendingImages = currentRoomId ? (imagesByRoom[currentRoomId] ?? []) : [];
   const draftRef = useRef(draft);
   draftRef.current = draft;
-
-  const setRoomDraft = (roomId: string, value: string) => {
-    if (!roomId) return;
-    setDraftsByRoom((prev) => {
-      if (!value) {
-        if (!(roomId in prev)) return prev;
-        const next = { ...prev };
-        delete next[roomId];
-        return next;
-      }
-      return { ...prev, [roomId]: value };
-    });
-  };
 
   const updateRoomImages = (
     roomId: string,
@@ -249,7 +238,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [messages.length, room?.id, highlightedMessageId]);
 
   const handleDraftChange = (value: string) => {
-    setRoomDraft(currentRoomId, value);
+    onDraftChange(currentRoomId, value);
     const cursor = inputRef.current?.selectionStart ?? value.length;
     const before = value.slice(0, cursor);
     const match = before.match(/@([A-Za-z0-9_\u4e00-\u9fa5-]*)$/);
@@ -262,7 +251,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const before = draft.slice(0, cursor);
     const after = draft.slice(cursor);
     const replaced = before.replace(/@([A-Za-z0-9_\u4e00-\u9fa5-]*)$/, `@${agentName} `);
-    setRoomDraft(currentRoomId, replaced + after);
+    onDraftChange(currentRoomId, replaced + after);
     setMentionFilter(null);
     setMentionIndex(0);
     requestAnimationFrame(() => {
@@ -329,14 +318,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       data_base64: img.dataUrl,
     }));
     setSending(true);
-    setRoomDraft(targetRoomId, '');
+    onDraftChange(targetRoomId, '');
     updateRoomImages(targetRoomId, () => []);
     setImageError(null);
     setMentionFilter(null);
     try {
       await onSendMessage(trimmed, imagesToSend);
     } catch (err) {
-      setRoomDraft(targetRoomId, rawDraft);
+      onDraftChange(targetRoomId, rawDraft);
       updateRoomImages(targetRoomId, () => rawImages);
       setImageError(String(err));
     } finally {
@@ -423,7 +412,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       nextCursor = before.length + snippet.length;
     }
 
-    setRoomDraft(currentRoomId, nextDraft);
+    onDraftChange(currentRoomId, nextDraft);
     requestAnimationFrame(() => {
       if (!inputRef.current) return;
       inputRef.current.focus();
@@ -490,7 +479,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const nextDraft = `${before}${inserted}${after}`;
     const nextCursor = before.length + inserted.length;
 
-    setRoomDraft(currentRoomId, nextDraft);
+    onDraftChange(currentRoomId, nextDraft);
     onInsertTextHandled?.(insertTextRequest.seq);
     requestAnimationFrame(() => {
       if (!inputRef.current) return;

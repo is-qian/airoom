@@ -182,6 +182,7 @@ export const App: React.FC = () => {
   const [chatLayout, setChatLayout] = useState<ChatLayoutNode>(initialPane);
   const [focusedPaneId, setFocusedPaneId] = useState<string>(initialPane.paneId);
   const [messagesByRoom, setMessagesByRoom] = useState<Record<string, Message[]>>({});
+  const [draftsByPaneRoom, setDraftsByPaneRoom] = useState<Record<string, string>>({});
   const [globalConfig, setGlobalConfig] = useState<GlobalConfig | null>(null);
   const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
   const [serialStatus, setSerialStatus] = useState<SerialSessionStatus | null>(null);
@@ -1200,6 +1201,9 @@ export const App: React.FC = () => {
     const paneRoom =
       (node.roomId ? allRooms.find((r) => r.id === node.roomId) : undefined) ?? null;
     const paneRoomId = paneRoom?.id ?? '';
+    const paneDraftKey = activeWorkspaceId
+      ? `${activeWorkspaceId}:${node.paneId}:${paneRoomId}`
+      : '';
     const isFocusedPane = node.paneId === focusedPaneId || paneCount === 1;
     const paneMessages = paneRoomId ? (messagesByRoom[paneRoomId] ?? []) : [];
     const paneRunning = Boolean(
@@ -1225,6 +1229,20 @@ export const App: React.FC = () => {
         pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
         roomAgentStats={snapshot?.room_agent_stats ?? []}
         highlightedMessageId={isFocusedPane ? highlightedMessageId : null}
+        draft={paneDraftKey ? (draftsByPaneRoom[paneDraftKey] ?? '') : ''}
+        onDraftChange={(roomId, value) => {
+          if (!activeWorkspaceId || !roomId) return;
+          const key = `${activeWorkspaceId}:${node.paneId}:${roomId}`;
+          setDraftsByPaneRoom((prev) => {
+            if (!value) {
+              if (!(key in prev)) return prev;
+              const next = { ...prev };
+              delete next[key];
+              return next;
+            }
+            return { ...prev, [key]: value };
+          });
+        }}
         insertTextRequest={insertTextRequest}
         onInsertTextHandled={(seq) =>
           setInsertTextRequest((prev) => (prev?.seq === seq ? null : prev))
