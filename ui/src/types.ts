@@ -476,6 +476,12 @@ export interface TerminalStatus {
   recent_output: string;
 }
 
+export interface AgentActivity {
+  agent_id: string;
+  room_id: string;
+  status: string;
+}
+
 export interface WorkspaceSnapshot {
   workspace: WorkspaceInfo;
   agents: Agent[];
@@ -483,6 +489,7 @@ export interface WorkspaceSnapshot {
   available_skills?: SkillDefinition[];
   rooms: Room[];
   pending_approvals: ApprovalRequest[];
+  agent_activity?: AgentActivity[];
   serial_status: SerialSessionStatus | null;
   room_agent_stats?: RoomAgentStats[];
 }

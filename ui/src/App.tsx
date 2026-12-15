@@ -191,7 +191,6 @@ export const App: React.FC = () => {
   >({});
   const [terminalOutputByWs, setTerminalOutputByWs] = useState<Record<string, string>>({});
 
-  const [agentStatuses, setAgentStatuses] = useState<Record<string, string>>({});
   const [runningAgentsByRoom, setRunningAgentsByRoom] = useState<Record<string, string[]>>({});
   const [unreadByWsAndRoom, setUnreadByWsAndRoom] = useState<
     Record<string, Record<string, number>>
@@ -313,6 +312,37 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const restoreAgentActivity = useCallback((wsId: string, snap: WorkspaceSnapshot) => {
+    setRunningAgentsByRoom((prev) => {
+      const prefix = `${wsId}:`;
+      const next = Object.fromEntries(
+        Object.entries(prev).filter(([key]) => !key.startsWith(prefix)),
+      );
+      for (const activity of snap.agent_activity ?? []) {
+        if (activity.status === 'idle' || activity.status === 'error') continue;
+        const key = `${wsId}:${activity.room_id}`;
+        const agents = next[key] ?? [];
+        if (!agents.includes(activity.agent_id)) {
+          next[key] = [...agents, activity.agent_id];
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const refreshAgentActivity = useCallback(async () => {
+    const wsId = activeWsRef.current;
+    if (!wsId || getDemoScene()) return;
+    try {
+      const snap = await api.getWorkspaceSnapshot(wsId);
+      if (activeWsRef.current !== wsId) return;
+      setSnapshot(snap);
+      restoreAgentActivity(wsId, snap);
+    } catch {
+      // The next event-stream reconnect will retry.
+    }
+  }, [restoreAgentActivity]);
+
   useEffect(() => {
     if (!activeWorkspaceId || getDemoScene()) return;
     saveWorkspaceLayout(activeWorkspaceId, chatLayout, focusedPaneId);
@@ -327,6 +357,7 @@ export const App: React.FC = () => {
     setSnapshot(snap);
     setActiveWorkspaceId(wsId);
     setSerialStatus(snap.serial_status);
+    restoreAgentActivity(wsId, snap);
     saveStoredValue(LAST_WORKSPACE_STORAGE_KEY, wsId);
 
     const savedRoomId = lastRoomByWsRef.current[wsId];
@@ -385,7 +416,7 @@ export const App: React.FC = () => {
     } else {
       setMessagesByRoom({});
     }
-  }, [clearRoomUnread, rememberWorkspaceRoom]);
+  }, [clearRoomUnread, rememberWorkspaceRoom, restoreAgentActivity]);
 
   const refreshPorts = useCallback(async () => {
     try {
@@ -434,12 +465,6 @@ export const App: React.FC = () => {
       setActiveWorkspaceId(DEMO_WORKSPACES[0].id);
       setSerialPorts(DEMO_SERIAL_PORTS);
       setSerialStatus(DEMO_SERIAL_STATUS);
-      setAgentStatuses({
-        'ag-alice': 'idle',
-        'ag-bob': 'waiting_approval',
-        'ag-codex': 'waiting_approval',
-        'ag-carol': 'idle',
-      });
       setUnreadByWsAndRoom({
         'ws-esp32': demoScene === 'dm' ? { 'rm-group-all': 3, 'rm-group-uart': 1 } : { 'rm-group-uart': 2 },
         'ws-motor': { 'rm-motor-1': 4 },
@@ -594,6 +619,28 @@ export const App: React.FC = () => {
           );
         };
 
+        if (ev.type === 'agent_status_changed') {
+          setRunningAgentsByRoom((prev) => {
+            const next = { ...prev };
+            const targetKey = ev.room_id ? `${ev.workspace_id}:${ev.room_id}` : null;
+            for (const [key, list] of Object.entries(prev)) {
+              if (!key.startsWith(`${ev.workspace_id}:`)) continue;
+              if (targetKey && key !== targetKey) continue;
+              const filtered = list.filter((id) => id !== ev.agent_id);
+              if (filtered.length > 0) {
+                next[key] = filtered;
+              } else {
+                delete next[key];
+              }
+            }
+            if (ev.status !== 'idle' && ev.status !== 'error' && targetKey) {
+              next[targetKey] = [...(next[targetKey] ?? []), ev.agent_id];
+            }
+            return next;
+          });
+          return;
+        }
+
         // Workspace-scoped unread handling for inactive workspaces
         if (ev.type === 'approval_requested' && ev.approval.workspace_id !== activeWsRef.current) {
           bumpRoomUnread(ev.approval.workspace_id, ev.approval.room_id);
@@ -683,34 +730,6 @@ export const App: React.FC = () => {
             }
             break;
           }
-          case 'agent_status_changed': {
-            if (ev.workspace_id === activeWsRef.current) {
-              setAgentStatuses((prev) => ({ ...prev, [ev.agent_id]: ev.status }));
-            }
-            setRunningAgentsByRoom((prev) => {
-              const wsPrefix = `${ev.workspace_id}:`;
-              const next: Record<string, string[]> = {};
-              for (const [key, list] of Object.entries(prev)) {
-                if (!key.startsWith(wsPrefix)) {
-                  next[key] = list;
-                } else {
-                  const filtered = list.filter((id) => id !== ev.agent_id);
-                  if (filtered.length > 0) {
-                    next[key] = filtered;
-                  }
-                }
-              }
-              if (ev.status !== 'idle' && ev.status !== 'error' && ev.room_id) {
-                const roomKey = `${ev.workspace_id}:${ev.room_id}`;
-                const cur = next[roomKey] ?? [];
-                if (!cur.includes(ev.agent_id)) {
-                  next[roomKey] = [...cur, ev.agent_id];
-                }
-              }
-              return next;
-            });
-            break;
-          }
           case 'approval_requested': {
             if (ev.approval.workspace_id === activeWsRef.current) {
               setSnapshot((prev) =>
@@ -784,7 +803,7 @@ export const App: React.FC = () => {
             break;
           }
         }
-      })
+      }, () => void refreshAgentActivity())
       .then((fn) => {
         unlistenEvents = fn;
       });
@@ -806,7 +825,7 @@ export const App: React.FC = () => {
       unlistenEvents?.();
       unlistenSwitch?.();
     };
-  }, [loadWorkspace, refreshPorts, bumpRoomUnread, remoteAuthRequired]);
+  }, [loadWorkspace, refreshPorts, bumpRoomUnread, refreshAgentActivity, remoteAuthRequired]);
 
   // Search debounce
   useEffect(() => {
@@ -1148,6 +1167,25 @@ export const App: React.FC = () => {
       setRemoteConnecting(false);
     }
   };
+
+  const agentStatuses = useMemo(() => {
+    const statuses: Record<string, string> = {};
+    const prefix = `${activeWorkspaceId}:`;
+    for (const agent of snapshot?.agents ?? []) {
+      const active = Object.entries(runningAgentsByRoom).some(
+        ([key, agents]) => key.startsWith(prefix) && agents.includes(agent.id),
+      );
+      const waiting = (snapshot?.pending_approvals ?? []).some(
+        (approval) => approval.agent_id === agent.id && approval.status === 'pending',
+      );
+      statuses[agent.id] = waiting
+        ? 'waiting_approval'
+        : active
+          ? 'thinking'
+          : 'idle';
+    }
+    return statuses;
+  }, [activeWorkspaceId, runningAgentsByRoom, snapshot?.agents, snapshot?.pending_approvals]);
 
   const pendingApprovalRoomIds = useMemo(() => {
     const map: Record<string, number> = {};

@@ -765,7 +765,10 @@ export const api = {
     return typeof selected === 'string' ? selected : null;
   },
 
-  listenEvents: async (handler: (ev: RuntimeEvent) => void): Promise<UnlistenFn> => {
+  listenEvents: async (
+    handler: (ev: RuntimeEvent) => void,
+    onConnected?: () => void,
+  ): Promise<UnlistenFn> => {
     if (isTauriEnv()) {
       return listen<RuntimeEvent>('airoom://event', (event) => {
         handler(event.payload);
@@ -796,6 +799,7 @@ export const api = {
             await new Promise((r) => setTimeout(r, 1500));
             continue;
           }
+          onConnected?.();
           const reader = resp.body.getReader();
           const decoder = new TextDecoder();
           let buf = '';
