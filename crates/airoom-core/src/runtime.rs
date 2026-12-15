@@ -732,6 +732,7 @@ impl AppRuntime {
         let available_skills = SkillCatalog::load(self.config_store.global_dir()).into_skills();
         let rooms = ws_rt.db.list_rooms()?;
         let pending_approvals = ws_rt.db.list_pending_approvals()?;
+        let agent_activity = ws_rt.orchestrator.agent_activity();
         let serial_status = self.serial_manager.status_for_workspace(&ws_rt.info.id);
         let mut room_agent_stats = ws_rt.db.list_room_agent_stats()?;
         let global_cfg = self.config_store.load_global_config()?;
@@ -784,6 +785,7 @@ impl AppRuntime {
             available_skills,
             rooms,
             pending_approvals,
+            agent_activity,
             serial_status,
             room_agent_stats,
         })

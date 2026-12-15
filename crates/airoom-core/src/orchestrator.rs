@@ -10,9 +10,9 @@ use crate::llm::{
 };
 use crate::media::{load_attachment_base64, save_image_attachment};
 use crate::models::{
-    Agent, AgentTurnTrace, ApprovalRequest, ApprovalStatus, ContextMessageSnapshot, Message,
-    ProviderConfig, ProviderKind, Room, RoomKind, RoutingMode, RuntimeEvent, SendImageInput,
-    SenderKind, TokenUsage, ToolCallRecord, TraceStep,
+    Agent, AgentActivity, AgentTurnTrace, ApprovalRequest, ApprovalStatus, ContextMessageSnapshot,
+    Message, ProviderConfig, ProviderKind, Room, RoomKind, RoutingMode, RuntimeEvent,
+    SendImageInput, SenderKind, TokenUsage, ToolCallRecord, TraceStep,
 };
 use crate::skills::SkillCatalog;
 use crate::tools;
@@ -124,6 +124,36 @@ impl RoomOrchestrator {
             }
         }
         stopped
+    }
+
+    pub fn agent_activity(&self) -> Vec<AgentActivity> {
+        let pending: HashSet<(String, String)> = self
+            .db
+            .list_pending_approvals()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|approval| (approval.agent_id, approval.room_id))
+            .collect();
+        let mut activity: Vec<AgentActivity> = self
+            .trace_cancels
+            .iter()
+            .filter(|entry| !entry.value().2.is_cancelled())
+            .map(|entry| {
+                let (room_id, agent_id, _) = entry.value();
+                AgentActivity {
+                    agent_id: agent_id.clone(),
+                    room_id: room_id.clone(),
+                    status: if pending.contains(&(agent_id.clone(), room_id.clone())) {
+                        "waiting_approval".to_string()
+                    } else {
+                        "thinking".to_string()
+                    },
+                }
+            })
+            .collect();
+        activity.sort_by(|a, b| (&a.agent_id, &a.room_id).cmp(&(&b.agent_id, &b.room_id)));
+        activity.dedup_by(|a, b| a.agent_id == b.agent_id && a.room_id == b.room_id);
+        activity
     }
 
     pub fn resolve_approval(&self, approval_id: &str, approved: bool) -> Result<()> {
@@ -389,7 +419,7 @@ impl RoomOrchestrator {
             workspace_id: self.workspace_id.clone(),
             agent_id: agent.id.clone(),
             status: "idle".to_string(),
-            room_id: None,
+            room_id: Some(room.id.clone()),
         });
 
         if !turn_cancel.is_cancelled() {

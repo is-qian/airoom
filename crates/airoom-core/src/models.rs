@@ -931,6 +931,13 @@ pub struct GitMergeResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentActivity {
+    pub agent_id: String,
+    pub room_id: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceSnapshot {
     pub workspace: WorkspaceInfo,
     pub agents: Vec<Agent>,
@@ -940,6 +947,8 @@ pub struct WorkspaceSnapshot {
     pub available_skills: Vec<SkillDefinition>,
     pub rooms: Vec<Room>,
     pub pending_approvals: Vec<ApprovalRequest>,
+    #[serde(default)]
+    pub agent_activity: Vec<AgentActivity>,
     pub serial_status: Option<SerialSessionStatus>,
     #[serde(default)]
     pub room_agent_stats: Vec<RoomAgentStats>,

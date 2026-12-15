@@ -2198,6 +2198,13 @@ else:
     .await
     .unwrap();
 
+    let active_snap = rt.get_workspace_snapshot(&snap.workspace.id).unwrap();
+    assert!(active_snap.agent_activity.iter().any(|activity| {
+        activity.agent_id == agent.id
+            && activity.room_id == agent.dm_room_id
+            && activity.status == "thinking"
+    }));
+
     assert!(rt.cancel_room(&snap.workspace.id, &agent.dm_room_id).unwrap());
 
     // Ensure agent returns to idle without emitting RuntimeEvent::Error
@@ -2208,8 +2215,14 @@ else:
                     panic!("unexpected RuntimeEvent::Error on manual cancel: {message}");
                 }
                 Ok(RuntimeEvent::AgentStatusChanged {
-                    agent_id, status, ..
-                }) if agent_id == agent.id && status == "idle" => {
+                    agent_id,
+                    status,
+                    room_id,
+                    ..
+                }) if agent_id == agent.id
+                    && status == "idle"
+                    && room_id.as_deref() == Some(agent.dm_room_id.as_str()) =>
+                {
                     return true;
                 }
                 _ => {}
@@ -2222,6 +2235,7 @@ else:
 
     // Room must remain unpaused so a follow-up message works immediately
     let snap_after = rt.get_workspace_snapshot(&snap.workspace.id).unwrap();
+    assert!(snap_after.agent_activity.is_empty());
     let dm_room = snap_after
         .rooms
         .into_iter()
