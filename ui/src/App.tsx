@@ -216,6 +216,7 @@ export const App: React.FC = () => {
     seq: number;
     text: string;
     paneId: string | null;
+    roomId: string | null;
   } | null>(null);
   const insertSeqRef = useRef(0);
   const [requestedRightTab, setRequestedRightTab] = useState<{
@@ -318,6 +319,7 @@ export const App: React.FC = () => {
 
   const loadWorkspace = useCallback(async (wsId: string, preferredRoomId?: string) => {
     const seq = ++loadSeqRef.current;
+    setInsertTextRequest(null);
     const snap = await api.getWorkspaceSnapshot(wsId);
     if (seq !== loadSeqRef.current) return;
 
@@ -1224,6 +1226,9 @@ export const App: React.FC = () => {
         roomAgentStats={snapshot?.room_agent_stats ?? []}
         highlightedMessageId={isFocusedPane ? highlightedMessageId : null}
         insertTextRequest={insertTextRequest}
+        onInsertTextHandled={(seq) =>
+          setInsertTextRequest((prev) => (prev?.seq === seq ? null : prev))
+        }
         isRunning={paneRunning}
         onFocusPane={() => {
           if (focusedPaneId !== node.paneId) {
@@ -1418,6 +1423,7 @@ export const App: React.FC = () => {
             seq: insertSeqRef.current,
             text: relPath,
             paneId: focusedPaneId,
+            roomId: activeRoomId,
           });
         }}
         onRoomUpdated={(updatedRoom) => {

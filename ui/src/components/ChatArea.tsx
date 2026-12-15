@@ -115,7 +115,13 @@ interface ChatAreaProps {
   pendingApprovals: ApprovalRequest[];
   roomAgentStats: RoomAgentStats[];
   highlightedMessageId: string | null;
-  insertTextRequest?: { seq: number; text: string; paneId?: string | null } | null;
+  insertTextRequest?: {
+    seq: number;
+    text: string;
+    paneId?: string | null;
+    roomId?: string | null;
+  } | null;
+  onInsertTextHandled?: (seq: number) => void;
   isRunning?: boolean;
   onFocusPane?: () => void;
   onSelectPaneRoom?: (roomId: string) => void;
@@ -150,6 +156,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   roomAgentStats,
   highlightedMessageId,
   insertTextRequest,
+  onInsertTextHandled,
   isRunning = false,
   onFocusPane,
   onSelectPaneRoom,
@@ -465,6 +472,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     if (insertTextRequest.paneId && paneId && insertTextRequest.paneId !== paneId) {
       return;
     }
+    if (insertTextRequest.roomId && insertTextRequest.roomId !== currentRoomId) {
+      return;
+    }
     if (!currentRoomId) return;
     lastInsertSeqRef.current = insertTextRequest.seq;
 
@@ -481,6 +491,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const nextCursor = before.length + inserted.length;
 
     setRoomDraft(currentRoomId, nextDraft);
+    onInsertTextHandled?.(insertTextRequest.seq);
     requestAnimationFrame(() => {
       if (!inputRef.current) return;
       inputRef.current.focus();
