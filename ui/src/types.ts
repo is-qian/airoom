@@ -17,6 +17,7 @@ export interface AgentTemplate {
   avatar: string;
   color: string;
   system_prompt: string;
+  skill_ids: string[];
   provider_id: string;
   model: string;
   extra_cli_args: string;
@@ -24,6 +25,15 @@ export interface AgentTemplate {
   can_use_shell: boolean;
   can_use_serial: boolean;
   require_approval_for_write: boolean;
+}
+
+export type SkillSource = 'built_in' | 'global';
+
+export interface SkillDefinition {
+  id: string;
+  description: string;
+  source: SkillSource;
+  error: string | null;
 }
 
 export interface RemoteAccessConfig {
@@ -180,6 +190,7 @@ export interface Agent {
   avatar: string;
   color: string;
   system_prompt: string;
+  skill_ids: string[];
   provider_id: string;
   model: string;
   extra_cli_args: string;
@@ -206,6 +217,7 @@ export interface UpsertAgentInput {
   avatar: string;
   color: string;
   system_prompt: string;
+  skill_ids: string[];
   provider_id: string;
   model: string;
   extra_cli_args: string;
@@ -464,6 +476,7 @@ export interface WorkspaceSnapshot {
   workspace: WorkspaceInfo;
   agents: Agent[];
   agent_groups?: AgentGroup[];
+  available_skills?: SkillDefinition[];
   rooms: Room[];
   pending_approvals: ApprovalRequest[];
   serial_status: SerialSessionStatus | null;

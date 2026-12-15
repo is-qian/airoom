@@ -12,6 +12,7 @@ use crate::models::{
     ProviderConfig, ProviderKind, Room, RoomKind, RoutingMode, RuntimeEvent, SendImageInput,
     SenderKind, TokenUsage, ToolCallRecord, TraceStep,
 };
+use crate::skills::SkillCatalog;
 use crate::tools;
 use crate::tools::serial::SerialManager;
 use chrono::Utc;
@@ -427,6 +428,8 @@ impl RoomOrchestrator {
         let all_agents = self.db.list_agents()?;
         let history = self.db.list_messages(&room.id, 40)?;
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
+        let skill_prompt =
+            SkillCatalog::load(self.config_store.global_dir()).render_for(&agent.skill_ids);
         let mut llm_messages = build_llm_messages(
             room,
             agent,
@@ -434,6 +437,7 @@ impl RoomOrchestrator {
             &history,
             &effective_root.to_string_lossy(),
             &self.workspace_root,
+            &skill_prompt,
         );
         let initial_context = build_context_snapshot(&llm_messages);
         let trace_id = trace_id.to_string();
@@ -1410,6 +1414,7 @@ fn build_llm_messages(
     history: &[Message],
     workspace_path: &str,
     attachment_root: &std::path::Path,
+    skill_prompt: &str,
 ) -> Vec<LlmMessage> {
     let member_summary = room
         .member_ids
@@ -1432,14 +1437,22 @@ fn build_llm_messages(
 
     let worktree_note = match room.worktree_branch.as_deref() {
         Some(branch) if room.worktree_path.is_some() => {
-            format!("\nGit Worktree 隔离分支: {}（你的文件读写与命令都在该独立分支目录执行）", branch)
+            format!(
+                "\nGit Worktree 隔离分支: {}（你的文件读写与命令都在该独立分支目录执行）",
+                branch
+            )
         }
         _ => String::new(),
     };
 
+    let skill_section = if skill_prompt.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n{skill_prompt}")
+    };
     let sys_content = format!(
-        "{}\n\n[工作区信息]\n当前项目目录: {}{}\n{}\n注意：不要冒充其他成员发言，直接输出你的内容即可，不要在开头加 [{}]: 前缀。",
-        agent.system_prompt, workspace_path, worktree_note, room_context, agent.name
+        "{}{}\n\n[工作区信息]\n当前项目目录: {}{}\n{}\n注意：不要冒充其他成员发言，直接输出你的内容即可，不要在开头加 [{}]: 前缀。",
+        agent.system_prompt, skill_section, workspace_path, worktree_note, room_context, agent.name
     );
 
     let mut messages = vec![LlmMessage {

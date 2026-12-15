@@ -18,6 +18,7 @@ import { getDemoScene } from '../demoData';
 import { getT, normalizeLang, SUPPORTED_LOCALES, type Lang } from '../i18n';
 import type {
   Agent,
+  AgentTemplate,
   AppUpdateInfo,
   ApplyUpdateResult,
   CreateRoomInput,
@@ -28,6 +29,7 @@ import type {
   RemoteServerStatus,
   Room,
   RoutingMode,
+  SkillDefinition,
   UpdateCheckResult,
   UpsertAgentInput,
   WorkspaceInfo,
@@ -75,20 +77,79 @@ const COLOR_PRESETS = [
   '#6366f1',
 ];
 
+type RoleDraft = Partial<Pick<AgentTemplate,
+  | 'role'
+  | 'avatar'
+  | 'color'
+  | 'system_prompt'
+  | 'skill_ids'
+  | 'can_use_fs'
+  | 'can_use_shell'
+  | 'can_use_serial'
+  | 'require_approval_for_write'
+>> & { promptName?: string };
+
+function personalizePrompt(template: AgentTemplate, draft: RoleDraft, name: string) {
+  const prompt = draft.system_prompt ?? template.system_prompt;
+  const [prefix, suffix] = template.system_prompt.split(template.name);
+  const original = prefix + (draft.promptName || template.name);
+  // Only update the template's opening identity if the user kept it intact.
+  if (!suffix || !prompt.startsWith(original + suffix[0])) return prompt;
+  return prefix + (name.trim() || template.name) + prompt.slice(original.length);
+}
+
+function suggestName(base: string, existingNames: string[]) {
+  const taken = new Set(existingNames.map((name) => name.trim().toLowerCase()));
+  let name = base;
+  for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${base}${i}`;
+  return name;
+}
+
 export const AgentModal: React.FC<{
   lang: Lang;
   initialAgent: Agent | null;
+  existingNames: string[];
   providers: ProviderConfig[];
+  availableSkills: SkillDefinition[];
   onClose: () => void;
   onSave: (input: UpsertAgentInput) => Promise<void>;
   onDelete?: (agentId: string) => Promise<void>;
-}> = ({ lang, initialAgent, providers, onClose, onSave, onDelete }) => {
+}> = ({ lang, initialAgent, existingNames, providers, availableSkills, onClose, onSave, onDelete }) => {
   const t = getT(lang);
   const defaultProvider = providers[0]?.id ?? 'mock';
-  const [name, setName] = useState(initialAgent?.name ?? '');
-  const [role, setRole] = useState(initialAgent?.role ?? t.defaultAgentRole);
-  const [avatar, setAvatar] = useState(initialAgent?.avatar ?? '🤖');
-  const [color, setColor] = useState(initialAgent?.color ?? '#3b82f6');
+  const [templates, setTemplates] = useState<AgentTemplate[] | null>(null);
+  const [templateId, setTemplateId] = useState('');
+  const [typedName, setTypedName] = useState(initialAgent?.name);
+  const [drafts, setDrafts] = useState<Record<string, RoleDraft>>({});
+  const showTemplates = !initialAgent && !getDemoScene();
+  useEffect(() => {
+    if (!showTemplates) return;
+    let active = true;
+    api.getAgentTemplates(lang).then(
+      (items) => { if (active) setTemplates(items); },
+      () => { if (active) setTemplates([]); },
+    );
+    return () => { active = false; };
+  }, [showTemplates, lang]);
+
+  const template = templates?.find((item) => item.id === templateId);
+  const name = typedName ?? (template ? suggestName(template.name, existingNames) : '');
+  const draft = drafts[templateId] ?? {};
+  const patchDraft = (patch: RoleDraft) =>
+    setDrafts((prev) => ({ ...prev, [templateId]: { ...prev[templateId], ...patch } }));
+  const {
+    role = t.defaultAgentRole,
+    avatar = '🤖',
+    color = '#3b82f6',
+    skill_ids: skillIds = [],
+    can_use_fs: canFs = true,
+    can_use_shell: canShell = false,
+    can_use_serial: canSerial = false,
+    require_approval_for_write: requireApproval = true,
+  } = { ...(initialAgent ?? template), ...draft };
+  const systemPrompt = template
+    ? personalizePrompt(template, draft, name)
+    : draft.system_prompt ?? initialAgent?.system_prompt ?? t.defaultAgentPrompt;
   const [providerId, setProviderId] = useState(initialAgent?.provider_id ?? defaultProvider);
   const [model, setModel] = useState(
     initialAgent?.model ??
@@ -99,15 +160,6 @@ export const AgentModal: React.FC<{
     initialAgent?.extra_cli_args ??
       providers.find((p) => p.id === (initialAgent?.provider_id ?? defaultProvider))?.cli_args ??
       '',
-  );
-  const [systemPrompt, setSystemPrompt] = useState(
-    initialAgent?.system_prompt ?? t.defaultAgentPrompt,
-  );
-  const [canFs, setCanFs] = useState(initialAgent?.can_use_fs ?? true);
-  const [canShell, setCanShell] = useState(initialAgent?.can_use_shell ?? false);
-  const [canSerial, setCanSerial] = useState(initialAgent?.can_use_serial ?? false);
-  const [requireApproval, setRequireApproval] = useState(
-    initialAgent?.require_approval_for_write ?? true,
   );
   const [saving, setSaving] = useState(false);
 
@@ -132,6 +184,7 @@ export const AgentModal: React.FC<{
         avatar: avatar.trim() || '🤖',
         color,
         system_prompt: systemPrompt,
+        skill_ids: skillIds,
         provider_id: providerId,
         model: model.trim(),
         extra_cli_args: extraCliArgs.trim(),
@@ -152,13 +205,39 @@ export const AgentModal: React.FC<{
       onClose={onClose}
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-xs">
+        {showTemplates && (
+          <div>
+            <label htmlFor="agent-template" className="block text-slate-300 mb-1">
+              {t.roleTemplateLabel}
+            </label>
+            <select
+              id="agent-template"
+              value={templateId}
+              disabled={!templates?.length}
+              onChange={(e) => setTemplateId(e.target.value)}
+              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none focus:border-blue-500"
+            >
+              <option value="">{t.customRole}</option>
+              {templates?.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.avatar} {item.role} · {item.name}
+                </option>
+              ))}
+            </select>
+            {templates?.length === 0 ? (
+              <p className="mt-1 text-[11px] text-amber-300">{t.roleTemplateError}</p>
+            ) : (
+              <p className="mt-1 text-[11px] text-slate-400">{t.roleTemplateHint}</p>
+            )}
+          </div>
+        )}
         <div className="grid grid-cols-4 gap-2 items-end">
           <div className="col-span-2">
             <label className="block text-slate-300 mb-1">{t.nameLabel}</label>
             <input
               required
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => setTypedName(e.target.value)}
               placeholder={t.namePlaceholder}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
             />
@@ -174,7 +253,7 @@ export const AgentModal: React.FC<{
               </span>
               <input
                 value={avatar}
-                onChange={(e) => setAvatar(e.target.value)}
+                onChange={(e) => patchDraft({ avatar: e.target.value })}
                 className="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-1.5 py-1.5 text-slate-100 outline-none text-center"
               />
             </div>
@@ -184,7 +263,7 @@ export const AgentModal: React.FC<{
             <input
               type="color"
               value={color}
-              onChange={(e) => setColor(e.target.value)}
+              onChange={(e) => patchDraft({ color: e.target.value })}
               className="w-full h-8 bg-slate-950 border border-slate-700 rounded-lg p-0.5 cursor-pointer"
             />
           </div>
@@ -203,12 +282,7 @@ export const AgentModal: React.FC<{
                 <button
                   key={item.emoji}
                   type="button"
-                  onClick={() => {
-                    setAvatar(item.emoji);
-                    if (!initialAgent) {
-                      setColor(item.defaultColor);
-                    }
-                  }}
+                  onClick={() => patchDraft({ avatar: item.emoji, color: initialAgent ? color : item.defaultColor })}
                   style={
                     selected
                       ? {
@@ -238,7 +312,7 @@ export const AgentModal: React.FC<{
                   <button
                     key={c}
                     type="button"
-                    onClick={() => setColor(c)}
+                    onClick={() => patchDraft({ color: c })}
                     title={c}
                     style={{ backgroundColor: c }}
                     className={`w-4 h-4 rounded-full transition-transform cursor-pointer ${
@@ -257,7 +331,7 @@ export const AgentModal: React.FC<{
           <label className="block text-slate-300 mb-1">{t.roleLabel}</label>
           <input
             value={role}
-            onChange={(e) => setRole(e.target.value)}
+            onChange={(e) => patchDraft({ role: e.target.value })}
             placeholder={t.rolePlaceholder}
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
           />
@@ -396,9 +470,72 @@ export const AgentModal: React.FC<{
           <textarea
             rows={4}
             value={systemPrompt}
-            onChange={(e) => setSystemPrompt(e.target.value)}
+            onChange={(e) => patchDraft({ system_prompt: e.target.value, promptName: name.trim() })}
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
           />
+        </div>
+
+        <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2">
+          <div className="text-slate-300 font-medium">{t.skillsLabel}</div>
+          {availableSkills.length === 0 ? (
+            <p className="text-[11px] text-slate-500">{t.noSkillsAvailable}</p>
+          ) : (
+            <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+              {availableSkills.map((skill) => {
+                const checked = skillIds.includes(skill.id);
+                return (
+                  <label
+                    key={skill.id}
+                    className={`flex items-start gap-2 rounded border px-2 py-1.5 ${
+                      checked ? 'border-blue-500/50 bg-blue-950/20' : 'border-slate-800'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={Boolean(skill.error) && !checked}
+                      onChange={() =>
+                        patchDraft({
+                          skill_ids: checked
+                            ? skillIds.filter((id) => id !== skill.id)
+                            : [...skillIds, skill.id],
+                        })
+                      }
+                      className="mt-0.5 accent-blue-500"
+                    />
+                    <span className="min-w-0">
+                      <span className="flex flex-wrap items-center gap-1.5 text-slate-200">
+                        <code>{skill.id}</code>
+                        <span className="text-[10px] text-slate-500">
+                          {skill.source === 'built_in' ? t.skillSourceBuiltIn : t.skillSourceGlobal}
+                        </span>
+                      </span>
+                      {skill.error ? (
+                        <span className="block text-[11px] text-amber-300">
+                          {t.skillLoadError} {skill.error}
+                        </span>
+                      ) : (
+                        <span className="block text-[11px] text-slate-400">{skill.description}</span>
+                      )}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          {skillIds
+            .filter((id) => !availableSkills.some((skill) => skill.id === id))
+            .map((id) => (
+              <label key={id} className="flex items-center gap-2 text-[11px] text-amber-300">
+                <input
+                  type="checkbox"
+                  checked
+                  onChange={() => patchDraft({ skill_ids: skillIds.filter((item) => item !== id) })}
+                  className="accent-blue-500"
+                />
+                <span>{t.skillMissing} <code>{id}</code></span>
+              </label>
+            ))}
         </div>
 
         <div className={`p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2 ${isLocalCli ? 'opacity-60' : ''}`}>
@@ -410,14 +547,14 @@ export const AgentModal: React.FC<{
           </div>
           <div className="grid grid-cols-2 gap-2">
             <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={canFs} onChange={(e) => setCanFs(e.target.checked)} />
+              <input type="checkbox" checked={canFs} onChange={(e) => patchDraft({ can_use_fs: e.target.checked })} />
               <span>{t.permReadWriteFs}</span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
                 checked={canShell}
-                onChange={(e) => setCanShell(e.target.checked)}
+                onChange={(e) => patchDraft({ can_use_shell: e.target.checked })}
               />
               <span>{t.permExecShell}</span>
             </label>
@@ -425,7 +562,7 @@ export const AgentModal: React.FC<{
               <input
                 type="checkbox"
                 checked={canSerial}
-                onChange={(e) => setCanSerial(e.target.checked)}
+                onChange={(e) => patchDraft({ can_use_serial: e.target.checked })}
               />
               <span>{t.permOperateSerial}</span>
             </label>
@@ -433,7 +570,7 @@ export const AgentModal: React.FC<{
               <input
                 type="checkbox"
                 checked={requireApproval}
-                onChange={(e) => setRequireApproval(e.target.checked)}
+                onChange={(e) => patchDraft({ require_approval_for_write: e.target.checked })}
               />
               <span>{t.permRequireWriteApproval}</span>
             </label>

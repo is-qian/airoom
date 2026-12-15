@@ -4,6 +4,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import type {
   Agent,
   AgentGroup,
+  AgentTemplate,
   AgentTurnTrace,
   AppUpdateInfo,
   ApplyUpdateResult,
@@ -286,6 +287,11 @@ export const api = {
           method: 'POST',
           body: JSON.stringify({ ordered_ids: orderedIds }),
         }),
+
+  getAgentTemplates: (language: string) =>
+    isTauriEnv()
+      ? invoke<AgentTemplate[]>('get_agent_templates', { language })
+      : apiFetch<AgentTemplate[]>(`/api/agent-templates${qs({ language })}`),
 
   getGlobalConfig: () =>
     isTauriEnv()

@@ -452,16 +452,20 @@ async fn mock_complete(
         .first()
         .and_then(|m| m.content.as_deref())
         .unwrap_or("");
+    let is_architect = sys_prompt.contains("Alice") || sys_prompt.contains("Winston");
+    let is_serial_tester = sys_prompt.contains("Bob") || sys_prompt.contains("Amelia");
     let last_msg = messages.last();
 
     // If we just received a tool result, summarize it clearly
     if let Some(msg) = last_msg {
         if msg.role == "tool" {
             let tool_out = msg.content.as_deref().unwrap_or("");
-            let reply = if sys_prompt.contains("Bob") {
+            let reply = if is_serial_tester {
+                let architect = if sys_prompt.contains("Amelia") { "@Winston" } else { "@Alice" };
                 format!(
-                    "已通过主机工具拿到结果：\n```text\n{}\n```\n@Alice 请结合这个输出继续分析下一步。",
-                    tool_out.chars().take(500).collect::<String>()
+                    "已通过主机工具拿到结果：\n```text\n{}\n```\n{} 请结合这个输出继续分析下一步。",
+                    tool_out.chars().take(500).collect::<String>(),
+                    architect
                 )
             } else {
                 format!(
@@ -516,8 +520,9 @@ async fn mock_complete(
 
     // Simulate realistic tool calls in Mock mode when user asks about serial / files / write
     if (user_text.contains("串口") || user_text.contains("serial"))
-        && sys_prompt.contains("Bob")
+        && is_serial_tester
         && !user_text.contains("[Bob]:")
+        && !user_text.contains("[Amelia]:")
     {
         if user_text.contains("发送") && has_tool("serial_write") {
             return Ok(LlmCompletion {
@@ -557,9 +562,10 @@ async fn mock_complete(
     }
 
     if (user_text.contains("目录") || user_text.contains("文件"))
-        && sys_prompt.contains("Alice")
+        && is_architect
         && has_tool("list_dir")
         && !user_text.contains("[Alice]:")
+        && !user_text.contains("[Winston]:")
     {
         return Ok(LlmCompletion {
             content: "我先查看当前项目工作区的文件列表：".to_string(),
@@ -590,8 +596,16 @@ async fn mock_complete(
         } else {
             "明白，硬件与串口这边我随时待命。如果需要枚举主机串口或发送指令，可以直接告诉我或点右侧串口面板连接。".to_string()
         }
+    } else if sys_prompt.contains("Winston") {
+        "收到！从架构角度，我建议先确认当前工作区代码结构，再由 @Amelia 检查主机串口设备连接情况。".to_string()
+    } else if sys_prompt.contains("Amelia") {
+        "明白，硬件与串口这边我随时待命。如果需要枚举主机串口或发送指令，可以直接告诉我或点右侧串口面板连接。".to_string()
     } else if sys_prompt.contains("Carol") {
-        if last_line.starts_with("[Alice]:") || last_line.starts_with("[Bob]:") {
+        if last_line.starts_with("[Alice]:")
+            || last_line.starts_with("[Bob]:")
+            || last_line.starts_with("[Winston]:")
+            || last_line.starts_with("[Amelia]:")
+        {
             "我已记录当前进展：1) 已明确分工；2) 下一步确认代码与串口状态。请在右上角「模型设置」中配置你的真实 API Key（或本地 Ollama）以启用完整大模型能力。".to_string()
         } else {
             "[PASS]".to_string()

@@ -16,6 +16,7 @@ use crate::models::{
     WorkspaceSnapshot,
 };
 use crate::orchestrator::RoomOrchestrator;
+use crate::skills::SkillCatalog;
 use crate::terminal::TerminalManager;
 use crate::tools::serial::SerialManager;
 use crate::updater;
@@ -728,6 +729,7 @@ impl AppRuntime {
             .unwrap_or_else(|| ws_rt.info.clone());
         let agents = ws_rt.db.list_agents()?;
         let agent_groups = ws_rt.db.list_agent_groups()?;
+        let available_skills = SkillCatalog::load(self.config_store.global_dir()).into_skills();
         let rooms = ws_rt.db.list_rooms()?;
         let pending_approvals = ws_rt.db.list_pending_approvals()?;
         let serial_status = self.serial_manager.status_for_workspace(&ws_rt.info.id);
@@ -779,6 +781,7 @@ impl AppRuntime {
             workspace: latest_info,
             agents,
             agent_groups,
+            available_skills,
             rooms,
             pending_approvals,
             serial_status,

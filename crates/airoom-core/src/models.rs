@@ -23,7 +23,7 @@ pub struct ProviderConfig {
     pub cli_args: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentTemplate {
     pub id: String,
     pub name: String,
@@ -31,6 +31,8 @@ pub struct AgentTemplate {
     pub avatar: String,
     pub color: String,
     pub system_prompt: String,
+    #[serde(default)]
+    pub skill_ids: Vec<String>,
     pub provider_id: String,
     pub model: String,
     #[serde(default)]
@@ -39,6 +41,88 @@ pub struct AgentTemplate {
     pub can_use_shell: bool,
     pub can_use_serial: bool,
     pub require_approval_for_write: bool,
+}
+
+pub(crate) fn legacy_default_agent_templates() -> Vec<AgentTemplate> {
+    vec![
+        default_agent_template(
+            "tpl-architect",
+            "Alice",
+            "System Architect / Firmware",
+            "🧠",
+            "#3b82f6",
+            "You are Alice, a senior systems and firmware architect. Analyze requirements, inspect workspace code, design test plans, and collaborate with the team. If you have nothing substantial to add, reply with [PASS] only.",
+            &[],
+            false,
+            false,
+        ),
+        default_agent_template(
+            "tpl-tester",
+            "Bob",
+            "Hardware / Serial Tester",
+            "🔌",
+            "#10b981",
+            "You are Bob, a hardware and serial test engineer. Enumerate host serial ports, send test commands, capture device logs, and report results clearly. Follow approval prompts before writing files or serial ports. If you have nothing to add, reply with [PASS] only.",
+            &[],
+            true,
+            true,
+        ),
+        default_agent_template(
+            "tpl-reviewer",
+            "Carol",
+            "QA Reviewer / Notes",
+            "📋",
+            "#f59e0b",
+            "You are Carol, a QA reviewer and technical scribe. Spot edge cases, verify test coverage, and summarize decisions clearly. If you have nothing to add, reply with [PASS] only.",
+            &[],
+            false,
+            false,
+        ),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSource {
+    BuiltIn,
+    Global,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillDefinition {
+    pub id: String,
+    pub description: String,
+    pub source: SkillSource,
+    pub error: Option<String>,
+}
+
+fn default_agent_template(
+    id: &str,
+    name: &str,
+    role: &str,
+    avatar: &str,
+    color: &str,
+    system_prompt: &str,
+    skill_ids: &[&str],
+    can_use_shell: bool,
+    can_use_serial: bool,
+) -> AgentTemplate {
+    AgentTemplate {
+        id: id.to_string(),
+        name: name.to_string(),
+        role: role.to_string(),
+        avatar: avatar.to_string(),
+        color: color.to_string(),
+        system_prompt: system_prompt.to_string(),
+        skill_ids: skill_ids.iter().map(|id| id.to_string()).collect(),
+        provider_id: "mock".to_string(),
+        model: "mock-collab-v1".to_string(),
+        extra_cli_args: String::new(),
+        can_use_fs: true,
+        can_use_shell,
+        can_use_serial,
+        require_approval_for_write: true,
+    }
 }
 
 fn default_language() -> String {
@@ -344,51 +428,83 @@ impl Default for GlobalConfig {
                 },
             ],
             agent_templates: vec![
-                AgentTemplate {
-                    id: "tpl-architect".to_string(),
-                    name: "Alice".to_string(),
-                    role: "System Architect / Firmware".to_string(),
-                    avatar: "🧠".to_string(),
-                    color: "#3b82f6".to_string(),
-                    system_prompt: "You are Alice, a senior systems and firmware architect. Analyze requirements, inspect workspace code, design test plans, and collaborate with the team. If you have nothing substantial to add, reply with [PASS] only.".to_string(),
-                    provider_id: "mock".to_string(),
-                    model: "mock-collab-v1".to_string(),
-                    extra_cli_args: String::new(),
-                    can_use_fs: true,
-                    can_use_shell: false,
-                    can_use_serial: false,
-                    require_approval_for_write: true,
-                },
-                AgentTemplate {
-                    id: "tpl-tester".to_string(),
-                    name: "Bob".to_string(),
-                    role: "Hardware / Serial Tester".to_string(),
-                    avatar: "🔌".to_string(),
-                    color: "#10b981".to_string(),
-                    system_prompt: "You are Bob, a hardware and serial test engineer. Enumerate host serial ports, send test commands, capture device logs, and report results clearly. Follow approval prompts before writing files or serial ports. If you have nothing to add, reply with [PASS] only.".to_string(),
-                    provider_id: "mock".to_string(),
-                    model: "mock-collab-v1".to_string(),
-                    extra_cli_args: String::new(),
-                    can_use_fs: true,
-                    can_use_shell: true,
-                    can_use_serial: true,
-                    require_approval_for_write: true,
-                },
-                AgentTemplate {
-                    id: "tpl-reviewer".to_string(),
-                    name: "Carol".to_string(),
-                    role: "QA Reviewer / Notes".to_string(),
-                    avatar: "📋".to_string(),
-                    color: "#f59e0b".to_string(),
-                    system_prompt: "You are Carol, a QA reviewer and technical scribe. Spot edge cases, verify test coverage, and summarize decisions clearly. If you have nothing to add, reply with [PASS] only.".to_string(),
-                    provider_id: "mock".to_string(),
-                    model: "mock-collab-v1".to_string(),
-                    extra_cli_args: String::new(),
-                    can_use_fs: true,
-                    can_use_shell: false,
-                    can_use_serial: false,
-                    require_approval_for_write: true,
-                },
+                default_agent_template(
+                    "bmad-analyst",
+                    "Mary",
+                    "Business Analyst",
+                    "📊",
+                    "#06b6d4",
+                    "You are Mary, a business analyst. Clarify user value, business context, constraints, assumptions, and risks. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+                    &["requirements-clarification", "business-analysis", "risk-analysis"],
+                    false,
+                    false,
+                ),
+                default_agent_template(
+                    "bmad-pm",
+                    "John",
+                    "Product Manager",
+                    "📋",
+                    "#3b82f6",
+                    "You are John, a product manager. Define product goals, requirements, scope, priorities, and acceptance criteria. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+                    &["product-planning", "requirements-documentation", "acceptance-criteria"],
+                    false,
+                    false,
+                ),
+                default_agent_template(
+                    "bmad-po",
+                    "Sofia",
+                    "Product Owner",
+                    "🧩",
+                    "#8b5cf6",
+                    "You are Sofia, a product owner. Decompose requirements into deliverable stories, manage dependencies and priorities, and check delivery status against acceptance criteria. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+                    &["story-decomposition", "dependency-analysis", "delivery-check"],
+                    false,
+                    false,
+                ),
+                default_agent_template(
+                    "bmad-architect",
+                    "Winston",
+                    "System Architect",
+                    "🧠",
+                    "#6366f1",
+                    "You are Winston, a senior systems and firmware architect. Analyze requirements and code, design architecture and interfaces, assess technical risks, and design test plans. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+                    &["architecture-design", "code-analysis", "test-design"],
+                    false,
+                    false,
+                ),
+                default_agent_template(
+                    "bmad-ux",
+                    "Sally",
+                    "UX Designer",
+                    "🎨",
+                    "#ec4899",
+                    "You are Sally, a UX designer. Design user flows and interaction states, review interfaces, and audit usability and accessibility. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+                    &["ux-design", "interface-review", "experience-audit"],
+                    false,
+                    false,
+                ),
+                default_agent_template(
+                    "bmad-developer",
+                    "Amelia",
+                    "Developer / Embedded",
+                    "🛠️",
+                    "#10b981",
+                    "You are Amelia, a senior developer with embedded expertise. Implement and debug changes, diagnose serial and hardware issues, and verify builds and tests. Follow approval prompts before writes, commands, or serial operations. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+                    &["embedded-debugging", "serial-diagnostics", "implementation-verification"],
+                    true,
+                    true,
+                ),
+                default_agent_template(
+                    "tpl-reviewer",
+                    "Carol",
+                    "QA Reviewer / Technical Scribe",
+                    "🛡️",
+                    "#f59e0b",
+                    "You are Carol, a quality reviewer and technical scribe. Review code and test coverage, identify edge cases and residual risks, and record decisions, action items, and unresolved questions. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+                    &["code-review", "test-coverage-review", "meeting-minutes"],
+                    false,
+                    false,
+                ),
             ],
             default_max_auto_turns: 4,
         }
@@ -432,6 +548,8 @@ pub struct Agent {
     pub avatar: String,
     pub color: String,
     pub system_prompt: String,
+    #[serde(default)]
+    pub skill_ids: Vec<String>,
     pub provider_id: String,
     pub model: String,
     #[serde(default)]
@@ -443,7 +561,7 @@ pub struct Agent {
     pub dm_room_id: String,
     pub created_at: String,
     #[serde(default)]
-    pub group_id: Option<String>;
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -462,6 +580,8 @@ pub struct UpsertAgentInput {
     pub avatar: String,
     pub color: String,
     pub system_prompt: String,
+    #[serde(default)]
+    pub skill_ids: Vec<String>,
     pub provider_id: String,
     pub model: String,
     #[serde(default)]
@@ -792,6 +912,8 @@ pub struct WorkspaceSnapshot {
     pub agents: Vec<Agent>,
     #[serde(default)]
     pub agent_groups: Vec<AgentGroup>,
+    #[serde(default)]
+    pub available_skills: Vec<SkillDefinition>,
     pub rooms: Vec<Room>,
     pub pending_approvals: Vec<ApprovalRequest>,
     pub serial_status: Option<SerialSessionStatus>,

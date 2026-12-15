@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use airoom_core::models::{
-    Agent, AgentGroup, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, FeishuConfig,
+    Agent, AgentGroup, AgentTemplate, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, FeishuConfig,
     FeishuStatus, GitDiffFile, GitMergeResult, GitStatusResponse, GlobalConfig, Message,
     ProjectDirectory, ProjectEntry, ProjectFilePreview, RemoteServerStatus, Room, SearchHit,
     SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus, UpdateCheckResult,
@@ -292,6 +292,11 @@ fn reorder_workspaces(
         .runtime
         .reorder_workspaces(ordered_ids)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_agent_templates(language: String) -> Vec<AgentTemplate> {
+    airoom_core::db::built_in_agent_templates(&language)
 }
 
 #[tauri::command]
@@ -1088,6 +1093,7 @@ fn main() {
             remove_workspace,
             set_workspace_color,
             reorder_workspaces,
+            get_agent_templates,
             get_global_config,
             save_global_config,
             list_messages,

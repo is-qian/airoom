@@ -196,6 +196,10 @@ export interface TranslationMessages {
   avatarPickerHint: string;
   colorPickerTitle: string;
   roleLabel: string;
+  roleTemplateLabel: string;
+  customRole: string;
+  roleTemplateHint: string;
+  roleTemplateError: string;
   rolePlaceholder: string;
   modelProviderLabel: string;
   modelNameLabel: string;
@@ -212,6 +216,12 @@ export interface TranslationMessages {
   protocolLabel: string;
   agyDirFlag: string;
   systemPromptLabel: string;
+  skillsLabel: string;
+  skillSourceBuiltIn: string;
+  skillSourceGlobal: string;
+  skillLoadError: string;
+  skillMissing: string;
+  noSkillsAvailable: string;
   permissionsLabel: string;
   permissionsCliNote: string;
   permReadWriteFs: string;

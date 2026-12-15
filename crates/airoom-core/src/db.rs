@@ -32,7 +32,7 @@ const DEFAULT_SEED_LOCALE: SeedLocaleCopy = SeedLocaleCopy {
     agents: &[],
     room_name: "General",
     topic: "Main multi-AI collaboration room: @mention teammates or assign tasks to supervise.",
-    welcome: "Workspace chatroom is ready. Assign tasks directly here (e.g., @Alice and @Bob inspect the project and probe the serial port), or click any AI member on the left for a 1-on-1 DM.",
+    welcome: "Workspace chatroom is ready. Assign tasks directly here (e.g., @Mary clarifies requirements and @Amelia inspects the serial port), or click any AI member on the left for a 1-on-1 DM.",
     system_sender: "System",
 };
 
@@ -42,24 +42,44 @@ const SEED_LOCALES: &[SeedLocaleCopy] = &[
         prefixes: &["zh"],
         agents: &[
             SeedAgentLocaleCopy {
-                id: "tpl-architect",
-                role: "系统架构 / 固件",
-                system_prompt: "你是 Alice，一名资深系统与固件架构师。负责分析需求、检查工作区代码、设计测试方案，并与团队协作。如果没有实质性内容需要补充，请只回复 [PASS]。",
+                id: "bmad-analyst",
+                role: "业务分析师",
+                system_prompt: "你是 Mary，一名业务分析师。负责澄清用户价值、业务背景、约束、假设和风险，并与团队协作。如果没有实质性内容需要补充，请只回复 [PASS]。",
             },
             SeedAgentLocaleCopy {
-                id: "tpl-tester",
-                role: "硬件 / 串口测试",
-                system_prompt: "你是 Bob，一名硬件与串口测试工程师。负责枚举主机串口、发送测试命令、采集设备日志，并清晰汇报结果。写入文件或串口前请遵循审批提示。如果没有需要补充的内容，请只回复 [PASS]。",
+                id: "bmad-pm",
+                role: "产品经理",
+                system_prompt: "你是 John，一名产品经理。负责定义产品目标、需求、范围、优先级和验收标准，并与团队协作。如果没有实质性内容需要补充，请只回复 [PASS]。",
+            },
+            SeedAgentLocaleCopy {
+                id: "bmad-po",
+                role: "产品负责人",
+                system_prompt: "你是 Sofia，一名产品负责人。负责将需求拆分为可交付故事，管理依赖和优先级，并按验收标准检查交付状态。如果没有实质性内容需要补充，请只回复 [PASS]。",
+            },
+            SeedAgentLocaleCopy {
+                id: "bmad-architect",
+                role: "系统架构师",
+                system_prompt: "你是 Winston，一名资深系统与固件架构师。负责分析需求和代码、设计架构与接口、评估技术风险并设计测试方案。如果没有实质性内容需要补充，请只回复 [PASS]。",
+            },
+            SeedAgentLocaleCopy {
+                id: "bmad-ux",
+                role: "UX 设计师",
+                system_prompt: "你是 Sally，一名 UX 设计师。负责设计用户流程与交互状态、审查界面，并审计易用性和可访问性。如果没有实质性内容需要补充，请只回复 [PASS]。",
+            },
+            SeedAgentLocaleCopy {
+                id: "bmad-developer",
+                role: "开发工程师 / 嵌入式",
+                system_prompt: "你是 Amelia，一名具有嵌入式经验的资深开发工程师。负责实现和调试变更、诊断串口与硬件问题，并验证构建和测试。写入文件、执行命令或操作串口前请遵循审批提示。如果没有实质性内容需要补充，请只回复 [PASS]。",
             },
             SeedAgentLocaleCopy {
                 id: "tpl-reviewer",
-                role: "质量审查 / 技术记录",
-                system_prompt: "你是 Carol，一名质量审查员与技术记录员。负责发现边界情况、验证测试覆盖率，并清晰总结决策。如果没有需要补充的内容，请只回复 [PASS]。",
+                role: "质量审查 / 纪要记录",
+                system_prompt: "你是 Carol，一名质量审查员与技术记录员。负责审查代码和测试覆盖、发现边界情况与残余风险，并记录决策、行动项和未决问题。如果没有实质性内容需要补充，请只回复 [PASS]。",
             },
         ],
         room_name: "全员大厅",
         topic: "多 AI 团队协作主群：可以 @ 指定成员，或直接下达项目任务并监督执行。",
-        welcome: "工作区聊天室已就绪。你可以直接在群里分配任务（例如：@Alice 和 @Bob 一起检查项目结构并测试串口），或点击左侧任意 AI 成员进行 1v1 单独对话。",
+        welcome: "工作区聊天室已就绪。你可以直接在群里分配任务（例如 @Mary 澄清需求、@Amelia 检查串口），或点击左侧任意 AI 成员进行 1v1 单独对话。",
         system_sender: "系统",
     },
 ];
@@ -70,6 +90,30 @@ fn seed_locale_copy(language: &str) -> &'static SeedLocaleCopy {
         .iter()
         .find(|entry| entry.prefixes.iter().any(|p| lower.starts_with(p)))
         .unwrap_or(&DEFAULT_SEED_LOCALE)
+}
+
+fn localized_agent_text(
+    seed: &SeedLocaleCopy,
+    template: &AgentTemplate,
+    default: &AgentTemplate,
+) -> (String, String) {
+    let copy = seed.agents.iter().find(|agent| agent.id == template.id);
+    let role = copy
+        .filter(|_| template.role == default.role)
+        .map_or(template.role.as_str(), |agent| agent.role);
+    let prompt = copy
+        .filter(|_| template.system_prompt == default.system_prompt)
+        .map_or(template.system_prompt.as_str(), |agent| agent.system_prompt);
+    (role.to_string(), prompt.to_string())
+}
+
+pub fn built_in_agent_templates(language: &str) -> Vec<AgentTemplate> {
+    let mut templates = GlobalConfig::default().agent_templates;
+    let seed = seed_locale_copy(language);
+    for template in &mut templates {
+        (template.role, template.system_prompt) = localized_agent_text(seed, template, template);
+    }
+    templates
 }
 
 #[derive(Clone)]
@@ -100,6 +144,7 @@ impl WorkspaceDb {
                 avatar TEXT NOT NULL,
                 color TEXT NOT NULL,
                 system_prompt TEXT NOT NULL,
+                skill_ids_json TEXT NOT NULL DEFAULT '[]',
                 provider_id TEXT NOT NULL,
                 model TEXT NOT NULL,
                 extra_cli_args TEXT NOT NULL DEFAULT '',
@@ -217,6 +262,10 @@ impl WorkspaceDb {
             "ALTER TABLE agents ADD COLUMN extra_cli_args TEXT NOT NULL DEFAULT ''",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE agents ADD COLUMN skill_ids_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
         let _ = conn.execute("ALTER TABLE agents ADD COLUMN group_id TEXT", []);
         let _ = conn.execute(
             "ALTER TABLE approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'approval'",
@@ -265,19 +314,10 @@ impl WorkspaceDb {
         let english_defaults = GlobalConfig::default().agent_templates;
         let mut agent_ids = Vec::new();
         for tpl in templates {
-            let mut role = tpl.role.clone();
-            let mut system_prompt = tpl.system_prompt.clone();
-            if let (Some(localized), Some(english)) = (
-                seed.agents.iter().find(|agent| agent.id == tpl.id),
-                english_defaults.iter().find(|agent| agent.id == tpl.id),
-            ) {
-                if tpl.role == english.role {
-                    role = localized.role.to_string();
-                }
-                if tpl.system_prompt == english.system_prompt {
-                    system_prompt = localized.system_prompt.to_string();
-                }
-            }
+            let (role, system_prompt) = match english_defaults.iter().find(|agent| agent.id == tpl.id) {
+                Some(default) => localized_agent_text(seed, tpl, default),
+                None => (tpl.role.clone(), tpl.system_prompt.clone()),
+            };
             let agent = self.upsert_agent(UpsertAgentInput {
                 id: None,
                 name: tpl.name.clone(),
@@ -285,6 +325,7 @@ impl WorkspaceDb {
                 avatar: tpl.avatar.clone(),
                 color: tpl.color.clone(),
                 system_prompt,
+                skill_ids: tpl.skill_ids.clone(),
                 provider_id: tpl.provider_id.clone(),
                 model: tpl.model.clone(),
                 extra_cli_args: tpl.extra_cli_args.clone(),
@@ -334,10 +375,11 @@ impl WorkspaceDb {
         let mut stmt = conn.prepare(
             "SELECT id, name, role, avatar, color, system_prompt, provider_id, model,
                     extra_cli_args, can_use_fs, can_use_shell, can_use_serial,
-                    require_approval_for_write, dm_room_id, created_at, group_id
+                    require_approval_for_write, dm_room_id, created_at, skill_ids_json, group_id
              FROM agents ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], |row| {
+            let skill_ids_json: String = row.get(15)?;
             Ok(Agent {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -354,7 +396,8 @@ impl WorkspaceDb {
                 require_approval_for_write: row.get::<_, i64>(12)? != 0,
                 dm_room_id: row.get(13)?,
                 created_at: row.get(14)?,
-                group_id: row.get(15)?,
+                skill_ids: serde_json::from_str(&skill_ids_json).unwrap_or_default(),
+                group_id: row.get(16)?,
             })
         })?;
         let mut out = Vec::new();
@@ -479,6 +522,7 @@ impl WorkspaceDb {
 
     pub fn upsert_agent(&self, input: UpsertAgentInput) -> Result<Agent> {
         let now = Utc::now().to_rfc3339();
+        let skill_ids_json = serde_json::to_string(&input.skill_ids)?;
         let conn = self.conn.lock().unwrap();
 
         if let Some(existing_id) = input.id.as_deref() {
@@ -495,7 +539,8 @@ impl WorkspaceDb {
                     "UPDATE agents
                      SET name = ?2, role = ?3, avatar = ?4, color = ?5, system_prompt = ?6,
                          provider_id = ?7, model = ?8, extra_cli_args = ?9, can_use_fs = ?10,
-                         can_use_shell = ?11, can_use_serial = ?12, require_approval_for_write = ?13
+                         can_use_shell = ?11, can_use_serial = ?12, require_approval_for_write = ?13,
+                         skill_ids_json = ?14
                      WHERE id = ?1",
                     params![
                         existing_id,
@@ -511,6 +556,7 @@ impl WorkspaceDb {
                         input.can_use_shell as i64,
                         input.can_use_serial as i64,
                         input.require_approval_for_write as i64,
+                        skill_ids_json,
                     ],
                 )?;
                 conn.execute(
@@ -537,6 +583,7 @@ impl WorkspaceDb {
                     require_approval_for_write: input.require_approval_for_write,
                     dm_room_id,
                     created_at,
+                    skill_ids: input.skill_ids,
                     group_id,
                 });
             }
@@ -561,8 +608,8 @@ impl WorkspaceDb {
         conn.execute(
             "INSERT INTO agents (id, name, role, avatar, color, system_prompt, provider_id, model,
                                  extra_cli_args, can_use_fs, can_use_shell, can_use_serial,
-                                 require_approval_for_write, dm_room_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                                 require_approval_for_write, dm_room_id, created_at, skill_ids_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 agent_id,
                 input.name,
@@ -579,6 +626,7 @@ impl WorkspaceDb {
                 input.require_approval_for_write as i64,
                 dm_room_id,
                 now,
+                skill_ids_json,
             ],
         )?;
 
@@ -621,6 +669,7 @@ impl WorkspaceDb {
             require_approval_for_write: input.require_approval_for_write,
             dm_room_id,
             created_at: now,
+            skill_ids: input.skill_ids,
             group_id: None,
         })
     }

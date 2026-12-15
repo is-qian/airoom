@@ -9,6 +9,7 @@ pub mod media;
 pub mod models;
 pub mod orchestrator;
 pub mod runtime;
+pub mod skills;
 pub mod terminal;
 pub mod tools;
 pub mod updater;

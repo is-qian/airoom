@@ -1,14 +1,15 @@
 use airoom_core::cli_protocols::claude_stream::build_claude_stream_args;
 use airoom_core::cli_protocols::codex_app_server::map_codex_policies;
 use airoom_core::config::ConfigStore;
+use airoom_core::db::WorkspaceDb;
 use airoom_core::llm::{
-    build_agy_exec_args, build_claude_exec_args, build_codex_exec_args,
-    parse_claude_json_output, resolve_codex_executable,
+    build_agy_exec_args, build_claude_exec_args, build_codex_exec_args, parse_claude_json_output,
+    resolve_codex_executable,
 };
 use airoom_core::media::{decode_base64, encode_base64, resolve_attachment_abs_path};
 use airoom_core::models::{
-    CreateRoomInput, ProviderConfig, ProviderKind, RoomKind, RoutingMode, RuntimeEvent,
-    SendImageInput, SenderKind, UpsertAgentInput,
+    CreateRoomInput, GlobalConfig, ProviderConfig, ProviderKind, RoomKind, RoutingMode,
+    RuntimeEvent, SendImageInput, SenderKind, UpsertAgentInput,
 };
 use airoom_core::runtime::AppRuntime;
 use airoom_core::web::start_web_server;
@@ -104,11 +105,15 @@ async fn multi_workspace_isolation_and_seeded_chatrooms() {
         after_open.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
         vec![snap2.workspace.id.as_str(), snap1.workspace.id.as_str()]
     );
-    assert_eq!(snap1.agents.len(), 3);
+    assert_eq!(snap1.agents.len(), 7);
     assert!(snap1.rooms.iter().any(|r| r.kind == RoomKind::Group));
     assert_eq!(
-        snap1.rooms.iter().filter(|r| r.kind == RoomKind::Dm).count(),
-        3
+        snap1
+            .rooms
+            .iter()
+            .filter(|r| r.kind == RoomKind::Dm)
+            .count(),
+        7
     );
 
     // Send a message in workspace 1 and verify it does not leak into workspace 2
@@ -145,6 +150,133 @@ async fn multi_workspace_isolation_and_seeded_chatrooms() {
 }
 
 #[tokio::test]
+async fn default_team_skills_persist_and_enter_only_the_bound_agents_prompt() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    let names = snap
+        .agents
+        .iter()
+        .map(|agent| agent.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec!["Mary", "John", "Sofia", "Winston", "Sally", "Amelia", "Carol"]
+    );
+    assert!(snap.agents.iter().all(|agent| agent.skill_ids.len() == 3));
+    assert_eq!(snap.available_skills.len(), 21);
+    assert!(snap
+        .available_skills
+        .iter()
+        .all(|skill| skill.error.is_none()));
+
+    let carol = snap
+        .agents
+        .iter()
+        .find(|agent| agent.name == "Carol")
+        .unwrap();
+    assert_eq!(
+        carol.skill_ids,
+        vec!["code-review", "test-coverage-review", "meeting-minutes"]
+    );
+    let saved = rt
+        .upsert_agent(
+            &snap.workspace.id,
+            UpsertAgentInput {
+                id: Some(carol.id.clone()),
+                name: carol.name.clone(),
+                role: carol.role.clone(),
+                avatar: carol.avatar.clone(),
+                color: carol.color.clone(),
+                system_prompt: carol.system_prompt.clone(),
+                skill_ids: vec!["meeting-minutes".into()],
+                provider_id: carol.provider_id.clone(),
+                model: carol.model.clone(),
+                extra_cli_args: carol.extra_cli_args.clone(),
+                can_use_fs: carol.can_use_fs,
+                can_use_shell: carol.can_use_shell,
+                can_use_serial: carol.can_use_serial,
+                require_approval_for_write: carol.require_approval_for_write,
+            },
+        )
+        .unwrap();
+    assert_eq!(saved.skill_ids, vec!["meeting-minutes"]);
+
+    rt.send_message(
+        &snap.workspace.id,
+        &saved.dm_room_id,
+        "请记录本次技术决策",
+        None,
+    )
+    .await
+    .unwrap();
+    let traces = timeout(Duration::from_secs(3), async {
+        loop {
+            let traces = rt
+                .list_agent_traces(&snap.workspace.id, &saved.id, None, 1)
+                .unwrap();
+            if traces
+                .first()
+                .is_some_and(|trace| trace.status != "running")
+            {
+                return traces;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let system_prompt = traces[0]
+        .context_messages
+        .iter()
+        .find(|message| message.role == "system")
+        .unwrap()
+        .content
+        .as_str();
+    assert!(system_prompt.contains("## meeting-minutes"));
+    assert!(system_prompt.contains("分开列出已确认决策"));
+    assert!(!system_prompt.contains("## architecture-design"));
+    assert!(!system_prompt.contains("## code-review"));
+}
+
+#[test]
+fn old_agent_database_migrates_with_empty_skills() {
+    let temp = TempDir::new().unwrap();
+    let db_path = temp.path().join("chat.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE agents (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            avatar TEXT NOT NULL,
+            color TEXT NOT NULL,
+            system_prompt TEXT NOT NULL,
+            provider_id TEXT NOT NULL,
+            model TEXT NOT NULL,
+            can_use_fs INTEGER NOT NULL,
+            can_use_shell INTEGER NOT NULL,
+            can_use_serial INTEGER NOT NULL,
+            require_approval_for_write INTEGER NOT NULL,
+            dm_room_id TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        INSERT INTO agents VALUES (
+            'legacy', 'Legacy', 'Tester', '🤖', '#3b82f6', 'prompt', 'mock', 'mock',
+            1, 0, 0, 1, 'dm-legacy', '2026-01-01T00:00:00Z'
+        );",
+    )
+    .unwrap();
+    drop(conn);
+
+    let db =
+        WorkspaceDb::open(&db_path, &GlobalConfig::default().agent_templates, 4, "en").unwrap();
+    let agents = db.list_agents().unwrap();
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].name, "Legacy");
+    assert!(agents[0].skill_ids.is_empty());
+}
+
+#[tokio::test]
 async fn dm_and_group_creation_and_pause_control() {
     let (_g, ws1, _ws2, rt) = make_runtime();
     let snap = rt.open_workspace(ws1.path()).unwrap();
@@ -159,6 +291,7 @@ async fn dm_and_group_creation_and_pause_control() {
                 avatar: "🛠️".to_string(),
                 color: "#8b5cf6".to_string(),
                 system_prompt: "你是 David".to_string(),
+                skill_ids: Vec::new(),
                 provider_id: "mock".to_string(),
                 model: "mock-collab-v1".to_string(),
                 extra_cli_args: String::new(),
@@ -265,6 +398,7 @@ async fn agent_groups_preserve_membership_and_release_agents_on_delete() {
                 avatar: agent.avatar.clone(),
                 color: agent.color.clone(),
                 system_prompt: agent.system_prompt.clone(),
+                skill_ids: agent.skill_ids.clone(),
                 provider_id: agent.provider_id.clone(),
                 model: agent.model.clone(),
                 extra_cli_args: agent.extra_cli_args.clone(),
@@ -312,12 +446,17 @@ async fn approval_gate_handles_serial_write_and_pty_pair() {
     assert!(steal_err.is_err());
 
     let mut rx_events = rt.subscribe();
-    let bob = snap1.agents.iter().find(|a| a.name == "Bob").unwrap().clone();
+    let amelia = snap1
+        .agents
+        .iter()
+        .find(|a| a.name == "Amelia")
+        .unwrap()
+        .clone();
 
-    // Ask Bob in DM to send a serial command -> triggers Mock tool call `serial_write` -> requires approval
+    // Ask Amelia in DM to send a serial command -> triggers Mock tool call `serial_write` -> requires approval
     rt.send_message(
         &snap1.workspace.id,
-        &bob.dm_room_id,
+        &amelia.dm_room_id,
         "请向串口发送 AT+INFO 测试指令",
         None,
     )
@@ -579,6 +718,7 @@ for raw in sys.stdin:
                 avatar: "⚡".to_string(),
                 color: "#3b82f6".to_string(),
                 system_prompt: "test".to_string(),
+                skill_ids: Vec::new(),
                 provider_id: "codex-cli".to_string(),
                 model: "kimi-k3.1-pro".to_string(),
                 extra_cli_args: "--sandbox workspace-write".to_string(),
@@ -716,6 +856,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
                 avatar: "🛸".to_string(),
                 color: "#6366f1".to_string(),
                 system_prompt: "test".to_string(),
+                skill_ids: Vec::new(),
                 provider_id: "agy-cli".to_string(),
                 model: "gemini-2.5-pro".to_string(),
                 extra_cli_args: String::new(),
@@ -774,6 +915,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
                 avatar: "🟠".to_string(),
                 color: "#f97316".to_string(),
                 system_prompt: "test".to_string(),
+                skill_ids: Vec::new(),
                 provider_id: "claude-cli".to_string(),
                 model: "glm-5.4".to_string(),
                 extra_cli_args: "--permission-mode default".to_string(),
@@ -864,7 +1006,7 @@ async fn language_config_defaults_to_en_and_switches_seed_rooms() {
     let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
     let cfg = store.load_global_config().unwrap();
     assert_eq!(cfg.language, "en");
-    assert!(cfg.agent_templates.iter().any(|t| t.name == "Alice"));
+    assert!(cfg.agent_templates.iter().any(|t| t.name == "Mary"));
 
     let rt_en = AppRuntime::with_config_store(store.clone()).unwrap();
     let ws_en = TempDir::new().unwrap();
@@ -892,20 +1034,20 @@ async fn language_config_defaults_to_en_and_switches_seed_rooms() {
         .rooms
         .iter()
         .any(|r| r.kind == RoomKind::Group && r.name == "全员大厅"));
-    let alice = snap_zh
+    let winston = snap_zh
         .agents
         .iter()
-        .find(|agent| agent.name == "Alice")
+        .find(|agent| agent.name == "Winston")
         .unwrap();
-    assert_eq!(alice.role, "系统架构 / 固件");
-    assert!(alice.system_prompt.starts_with("你是 Alice"));
-    let bob = snap_zh
+    assert_eq!(winston.role, "系统架构师");
+    assert!(winston.system_prompt.starts_with("你是 Winston"));
+    let amelia = snap_zh
         .agents
         .iter()
-        .find(|agent| agent.name == "Bob")
+        .find(|agent| agent.name == "Amelia")
         .unwrap();
-    assert_eq!(bob.role, "硬件 / 串口测试");
-    assert!(bob.system_prompt.starts_with("你是 Bob"));
+    assert_eq!(amelia.role, "开发工程师 / 嵌入式");
+    assert!(amelia.system_prompt.starts_with("你是 Amelia"));
     let carol = snap_zh
         .agents
         .iter()
@@ -928,7 +1070,7 @@ async fn language_config_defaults_to_en_and_switches_seed_rooms() {
 async fn image_attachments_persist_hydrate_and_trigger_mock_reply() {
     let (_g, ws1, _ws2, rt) = make_runtime();
     let snap = rt.open_workspace(ws1.path()).unwrap();
-    let alice = snap.agents.iter().find(|a| a.name == "Alice").unwrap();
+    let alice = snap.agents.iter().find(|a| a.name == "Winston").unwrap();
     let mut rx = rt.subscribe();
 
     // Minimal valid 1x1 transparent PNG
@@ -1078,6 +1220,25 @@ async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
     assert_eq!(authed.status().as_u16(), 200);
     let body_text = authed.text().await.unwrap();
     assert!(body_text.contains(&snap.workspace.id));
+
+    let templates = client
+        .get(format!("{base}/api/agent-templates?language=zh-CN"))
+        .bearer_auth(&srv.status.token)
+        .send()
+        .await
+        .unwrap()
+        .json::<Vec<airoom_core::models::AgentTemplate>>()
+        .await
+        .unwrap();
+    assert_eq!(templates.len(), 7);
+    for (template, agent) in templates.iter().zip(&snap.agents) {
+        assert_eq!(template.name, agent.name);
+        assert_eq!(template.skill_ids, agent.skill_ids);
+        assert_eq!(template.can_use_shell, agent.can_use_shell);
+        assert_eq!(template.can_use_serial, agent.can_use_serial);
+        assert!(template.system_prompt.starts_with(&format!("你是 {}，", agent.name)));
+    }
+    assert_eq!(templates.last().unwrap().role, "质量审查 / 纪要记录");
 
     // Browse host directory works
     let fs_res = client
@@ -1317,6 +1478,7 @@ else:
                 avatar: "🟠".to_string(),
                 color: "#f97316".to_string(),
                 system_prompt: "test".to_string(),
+                skill_ids: Vec::new(),
                 provider_id: "claude-cli".to_string(),
                 model: "glm-5.4".to_string(),
                 extra_cli_args: String::new(),
@@ -1613,7 +1775,7 @@ async fn feishu_webhook_verifies_routes_group_mentions_and_deduplicates() {
                 "chat_id": "oc_group_1",
                 "chat_type": "group",
                 "message_type": "text",
-                "content": "{\"text\":\"@_user_1 @Alice 请检查串口超时\"}",
+                "content": "{\"text\":\"@_user_1 @Amelia 请检查串口超时\"}",
                 "mentions": [
                     { "key": "@_user_1", "id": { "open_id": "ou_bot" }, "name": "airoom" }
                 ]
@@ -1641,13 +1803,27 @@ async fn feishu_webhook_verifies_routes_group_mentions_and_deduplicates() {
         .unwrap();
     assert_eq!(dup_resp["dedup"], true);
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let messages = rt
+                .list_messages(&snap.workspace.id, &group_room.id, 50)
+                .unwrap();
+            if messages.iter().any(|m| m.sender_kind == SenderKind::Agent) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
     let msgs = rt
         .list_messages(&snap.workspace.id, &group_room.id, 50)
         .unwrap();
-    assert!(msgs
-        .iter()
-        .any(|m| m.sender_kind == SenderKind::User && m.content == "[飞书] @Alice 请检查串口超时"));
+    assert!(
+        msgs.iter()
+            .any(|m| m.sender_kind == SenderKind::User
+                && m.content == "[飞书] @Amelia 请检查串口超时")
+    );
     assert!(msgs.iter().any(|m| m.sender_kind == SenderKind::Agent));
 
     srv.stop_and_wait().await;
@@ -1695,6 +1871,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
                 avatar: "🐢".to_string(),
                 color: "#6366f1".to_string(),
                 system_prompt: "test".to_string(),
+                skill_ids: Vec::new(),
                 provider_id: "claude-cli".to_string(),
                 model: "claude-sonnet".to_string(),
                 extra_cli_args: String::new(),

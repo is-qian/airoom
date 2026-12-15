@@ -1,0 +1,402 @@
+use crate::models::{SkillDefinition, SkillSource};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+const MAX_SKILL_BYTES: u64 = 256 * 1024;
+
+const BUILTIN_SKILLS: &[(&str, &str)] = &[
+    (
+        "requirements-clarification",
+        include_str!("../skills/requirements-clarification/SKILL.md"),
+    ),
+    (
+        "business-analysis",
+        include_str!("../skills/business-analysis/SKILL.md"),
+    ),
+    (
+        "risk-analysis",
+        include_str!("../skills/risk-analysis/SKILL.md"),
+    ),
+    (
+        "product-planning",
+        include_str!("../skills/product-planning/SKILL.md"),
+    ),
+    (
+        "requirements-documentation",
+        include_str!("../skills/requirements-documentation/SKILL.md"),
+    ),
+    (
+        "acceptance-criteria",
+        include_str!("../skills/acceptance-criteria/SKILL.md"),
+    ),
+    (
+        "story-decomposition",
+        include_str!("../skills/story-decomposition/SKILL.md"),
+    ),
+    (
+        "dependency-analysis",
+        include_str!("../skills/dependency-analysis/SKILL.md"),
+    ),
+    (
+        "delivery-check",
+        include_str!("../skills/delivery-check/SKILL.md"),
+    ),
+    (
+        "architecture-design",
+        include_str!("../skills/architecture-design/SKILL.md"),
+    ),
+    (
+        "code-analysis",
+        include_str!("../skills/code-analysis/SKILL.md"),
+    ),
+    (
+        "test-design",
+        include_str!("../skills/test-design/SKILL.md"),
+    ),
+    ("ux-design", include_str!("../skills/ux-design/SKILL.md")),
+    (
+        "interface-review",
+        include_str!("../skills/interface-review/SKILL.md"),
+    ),
+    (
+        "experience-audit",
+        include_str!("../skills/experience-audit/SKILL.md"),
+    ),
+    (
+        "embedded-debugging",
+        include_str!("../skills/embedded-debugging/SKILL.md"),
+    ),
+    (
+        "serial-diagnostics",
+        include_str!("../skills/serial-diagnostics/SKILL.md"),
+    ),
+    (
+        "implementation-verification",
+        include_str!("../skills/implementation-verification/SKILL.md"),
+    ),
+    (
+        "code-review",
+        include_str!("../skills/code-review/SKILL.md"),
+    ),
+    (
+        "test-coverage-review",
+        include_str!("../skills/test-coverage-review/SKILL.md"),
+    ),
+    (
+        "meeting-minutes",
+        include_str!("../skills/meeting-minutes/SKILL.md"),
+    ),
+];
+
+#[derive(Debug, Default)]
+pub struct SkillCatalog {
+    skills: Vec<SkillDefinition>,
+    documents: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct SkillMetadata {
+    name: String,
+    description: String,
+}
+
+impl SkillCatalog {
+    pub fn load(global_dir: &Path) -> Self {
+        let mut catalog = Self::default();
+        for (id, raw) in BUILTIN_SKILLS {
+            catalog.insert_document(id, raw, SkillSource::BuiltIn);
+        }
+
+        let root = global_dir.join("skills");
+        match fs::symlink_metadata(&root) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                catalog.insert_error(
+                    "skills",
+                    "全局技能目录必须是普通目录，不能使用符号链接".into(),
+                );
+                return catalog.finish();
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return catalog.finish(),
+            Err(error) => {
+                catalog.insert_error("skills", format!("无法读取全局技能目录：{error}"));
+                return catalog.finish();
+            }
+        }
+        let entries = match fs::read_dir(&root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return catalog.finish(),
+            Err(error) => {
+                catalog.insert_error("skills", format!("无法读取全局技能目录：{error}"));
+                return catalog.finish();
+            }
+        };
+
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    catalog.insert_error("skills", format!("无法读取技能目录项：{error}"));
+                    continue;
+                }
+            };
+            let id = entry.file_name().to_string_lossy().to_string();
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(error) => {
+                    catalog.insert_error(&id, format!("无法读取技能类型：{error}"));
+                    continue;
+                }
+            };
+            if file_type.is_symlink() || !file_type.is_dir() {
+                continue;
+            }
+
+            let path = entry.path().join("SKILL.md");
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    catalog.insert_error(&id, format!("无法读取 SKILL.md：{error}"));
+                    continue;
+                }
+            };
+            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+                catalog.insert_error(&id, "SKILL.md 必须是普通文件，不能使用符号链接".into());
+                continue;
+            }
+            if metadata.len() > MAX_SKILL_BYTES {
+                catalog.insert_error(&id, "SKILL.md 超过 256 KB 限制".into());
+                continue;
+            }
+            match fs::read_to_string(path) {
+                Ok(raw) => catalog.insert_document(&id, &raw, SkillSource::Global),
+                Err(error) => catalog.insert_error(&id, format!("无法读取 SKILL.md：{error}")),
+            }
+        }
+        catalog.finish()
+    }
+
+    pub fn skills(&self) -> &[SkillDefinition] {
+        &self.skills
+    }
+
+    pub fn into_skills(self) -> Vec<SkillDefinition> {
+        self.skills
+    }
+
+    pub fn render_for(&self, skill_ids: &[String]) -> String {
+        if skill_ids.is_empty() {
+            return String::new();
+        }
+        let definitions = self
+            .skills
+            .iter()
+            .map(|skill| (skill.id.as_str(), skill))
+            .collect::<HashMap<_, _>>();
+        let mut seen = HashSet::new();
+        let mut documents = Vec::new();
+        let mut warnings = Vec::new();
+        for id in skill_ids {
+            if !seen.insert(id) {
+                continue;
+            }
+            match definitions.get(id.as_str()) {
+                Some(skill) if skill.error.is_none() => {
+                    if let Some(body) = self.documents.get(id) {
+                        documents.push(format!(
+                            "## {}\n{}\n\n{}",
+                            skill.id, skill.description, body
+                        ));
+                    }
+                }
+                Some(skill) => warnings.push(format!(
+                    "- {}：{}",
+                    skill.id,
+                    skill.error.as_deref().unwrap_or("技能无效")
+                )),
+                None => warnings.push(format!("- {id}：技能不存在")),
+            }
+        }
+
+        let mut prompt = String::new();
+        if !documents.is_empty() {
+            prompt.push_str(
+                "[已绑定技能]\n根据当前任务采用以下流程。只加载当前员工明确绑定的技能。\n\n",
+            );
+            prompt.push_str(&documents.join("\n\n"));
+        }
+        if !warnings.is_empty() {
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            prompt.push_str("[技能加载警告]\n以下技能未加载，继续完成其他工作并说明该限制。\n");
+            prompt.push_str(&warnings.join("\n"));
+        }
+        prompt
+    }
+
+    fn insert_document(&mut self, expected_id: &str, raw: &str, source: SkillSource) {
+        match parse_document(expected_id, raw) {
+            Ok((metadata, body)) => {
+                self.upsert(SkillDefinition {
+                    id: metadata.name.clone(),
+                    description: metadata.description,
+                    source,
+                    error: None,
+                });
+                self.documents.insert(metadata.name, body);
+            }
+            Err(error) => self.insert_error(expected_id, error),
+        }
+    }
+
+    fn insert_error(&mut self, id: &str, error: String) {
+        self.documents.remove(id);
+        self.upsert(SkillDefinition {
+            id: id.to_string(),
+            description: String::new(),
+            source: SkillSource::Global,
+            error: Some(error),
+        });
+    }
+
+    fn upsert(&mut self, skill: SkillDefinition) {
+        if let Some(existing) = self.skills.iter_mut().find(|item| item.id == skill.id) {
+            *existing = skill;
+        } else {
+            self.skills.push(skill);
+        }
+    }
+
+    fn finish(mut self) -> Self {
+        self.skills.sort_by(|a, b| a.id.cmp(&b.id));
+        self
+    }
+}
+
+fn parse_document(
+    expected_id: &str,
+    raw: &str,
+) -> std::result::Result<(SkillMetadata, String), String> {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let normalized = raw.replace("\r\n", "\n");
+    let content = normalized
+        .strip_prefix("---\n")
+        .ok_or_else(|| "SKILL.md 必须以 --- 开头".to_string())?;
+    let (frontmatter, body) = content
+        .split_once("\n---\n")
+        .ok_or_else(|| "缺少有效的 YAML Front Matter 或结束标记".to_string())?;
+    let body = body.trim();
+    let metadata: SkillMetadata =
+        serde_yaml::from_str(frontmatter).map_err(|error| format!("Front Matter 无效：{error}"))?;
+    validate_skill_id(&metadata.name)?;
+    if metadata.name != expected_id {
+        return Err(format!(
+            "技能名称 {} 与目录名 {} 不一致",
+            metadata.name, expected_id
+        ));
+    }
+    if metadata.description.trim().is_empty() {
+        return Err("技能描述不能为空".into());
+    }
+    if body.is_empty() {
+        return Err("技能正文不能为空".into());
+    }
+    Ok((metadata, body.to_string()))
+}
+
+fn validate_skill_id(id: &str) -> std::result::Result<(), String> {
+    let valid = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && !id.contains("--");
+    if valid {
+        Ok(())
+    } else {
+        Err("技能名称只能包含小写字母、数字和单个连字符，最长 64 字符".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtins_are_valid_and_have_unique_bindings() {
+        let catalog = SkillCatalog::load(Path::new("unused-global-directory"));
+        assert_eq!(catalog.skills.len(), BUILTIN_SKILLS.len());
+        assert!(catalog.skills.iter().all(|skill| skill.error.is_none()));
+        let ids = BUILTIN_SKILLS
+            .iter()
+            .map(|(id, _)| id.to_string())
+            .collect::<Vec<_>>();
+        let unique = ids.iter().collect::<HashSet<_>>();
+        assert_eq!(unique.len(), ids.len());
+    }
+
+    #[test]
+    fn global_skill_overrides_builtin_and_rendering_is_isolated() {
+        let temp = tempfile::tempdir().unwrap();
+        let skill_dir = temp.path().join("skills/code-review");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: code-review\ndescription: 项目定制审查\n---\n使用项目审查清单。\n",
+        )
+        .unwrap();
+        let catalog = SkillCatalog::load(temp.path());
+        let skill = catalog
+            .skills
+            .iter()
+            .find(|skill| skill.id == "code-review")
+            .unwrap();
+        assert_eq!(skill.source, SkillSource::Global);
+        assert_eq!(skill.description, "项目定制审查");
+
+        let prompt = catalog.render_for(&["code-review".into()]);
+        assert!(prompt.contains("使用项目审查清单"));
+        assert!(!prompt.contains("串口"));
+        assert!(catalog.render_for(&[]).is_empty());
+        assert!(catalog.render_for(&["test-design".into()]).contains("测试"));
+    }
+
+    #[test]
+    fn invalid_and_missing_skills_produce_warnings() {
+        let temp = tempfile::tempdir().unwrap();
+        let skill_dir = temp.path().join("skills/broken");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(skill_dir.join("SKILL.md"), "invalid").unwrap();
+        let catalog = SkillCatalog::load(temp.path());
+        let prompt = catalog.render_for(&["broken".into(), "missing".into()]);
+        assert!(prompt.contains("技能加载警告"));
+        assert!(prompt.contains("broken"));
+        assert!(prompt.contains("missing"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skill_symlinks_are_not_followed() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(
+            outside.path().join("SKILL.md"),
+            "---\nname: external-only\ndescription: 外部技能\n---\n不应加载。\n",
+        )
+        .unwrap();
+        fs::create_dir(temp.path().join("skills")).unwrap();
+        symlink(outside.path(), temp.path().join("skills/external-only")).unwrap();
+        let catalog = SkillCatalog::load(temp.path());
+        assert!(!catalog
+            .skills
+            .iter()
+            .any(|skill| skill.id == "external-only"));
+    }
+}

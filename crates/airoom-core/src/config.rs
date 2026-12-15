@@ -1,5 +1,5 @@
 use crate::error::{AiRoomError, Result};
-use crate::models::{GlobalConfig, WorkspaceConfig, WorkspaceInfo};
+use crate::models::{legacy_default_agent_templates, GlobalConfig, WorkspaceConfig, WorkspaceInfo};
 use chrono::Utc;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -74,8 +74,13 @@ impl ConfigStore {
         }
         let raw = fs::read_to_string(path)?;
         let mut cfg: GlobalConfig = serde_json::from_str(&raw)?;
+        let defaults = GlobalConfig::default();
         let mut changed = false;
-        for default_provider in GlobalConfig::default().providers {
+        if cfg.agent_templates == legacy_default_agent_templates() {
+            cfg.agent_templates = defaults.agent_templates;
+            changed = true;
+        }
+        for default_provider in defaults.providers {
             if !cfg.providers.iter().any(|p| p.id == default_provider.id) {
                 cfg.providers.push(default_provider);
                 changed = true;
@@ -288,5 +293,101 @@ impl ConfigStore {
 
     pub fn workspace_db_path(workspace_path: &str) -> PathBuf {
         Path::new(workspace_path).join(".airoom").join("chat.db")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::WorkspaceDb;
+    use crate::models::RoomKind;
+    use crate::runtime::AppRuntime;
+    use tempfile::TempDir;
+
+    #[test]
+    fn new_projects_upgrade_only_the_unmodified_legacy_default_team() {
+        let global_dir = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
+        let mut legacy = store.load_global_config().unwrap();
+        legacy.agent_templates = legacy_default_agent_templates();
+
+        let existing_dir = TempDir::new().unwrap();
+        WorkspaceDb::open(
+            &ConfigStore::workspace_db_path(existing_dir.path().to_str().unwrap()),
+            &legacy.agent_templates,
+            4,
+            "en",
+        )
+        .unwrap();
+        store.save_global_config(&legacy).unwrap();
+
+        let runtime = AppRuntime::with_config_store(store.clone()).unwrap();
+        let new_dir = TempDir::new().unwrap();
+        let new_snapshot = runtime.open_workspace(new_dir.path()).unwrap();
+        let names = new_snapshot
+            .agents
+            .iter()
+            .map(|agent| agent.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            vec!["Mary", "John", "Sofia", "Winston", "Sally", "Amelia", "Carol"]
+        );
+        assert!(new_snapshot
+            .agents
+            .iter()
+            .all(|agent| agent.skill_ids.len() == 3));
+        assert_eq!(
+            new_snapshot
+                .rooms
+                .iter()
+                .filter(|room| room.kind == RoomKind::Dm)
+                .count(),
+            7
+        );
+        let group = new_snapshot
+            .rooms
+            .iter()
+            .find(|room| room.kind == RoomKind::Group)
+            .unwrap();
+        assert_eq!(group.member_ids.len(), 7);
+
+        let existing_snapshot = runtime.open_workspace(existing_dir.path()).unwrap();
+        let existing_names = existing_snapshot
+            .agents
+            .iter()
+            .map(|agent| agent.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(existing_names, vec!["Alice", "Bob", "Carol"]);
+        assert!(existing_snapshot
+            .agents
+            .iter()
+            .all(|agent| agent.skill_ids.is_empty()));
+
+        let upgraded = store.load_global_config().unwrap();
+        assert_eq!(upgraded.agent_templates.len(), 7);
+
+        let mut customized = upgraded;
+        customized.agent_templates[0].system_prompt = "Custom prompt".to_string();
+        store.save_global_config(&customized).unwrap();
+        assert_eq!(
+            store.load_global_config().unwrap().agent_templates,
+            customized.agent_templates
+        );
+    }
+
+    #[test]
+    fn customized_legacy_templates_are_not_replaced() {
+        let global_dir = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
+        let mut config = store.load_global_config().unwrap();
+        config.agent_templates = legacy_default_agent_templates();
+        config.agent_templates[0].system_prompt = "Custom legacy prompt".to_string();
+        store.save_global_config(&config).unwrap();
+
+        assert_eq!(
+            store.load_global_config().unwrap().agent_templates,
+            config.agent_templates
+        );
     }
 }

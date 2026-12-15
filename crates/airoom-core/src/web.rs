@@ -684,6 +684,11 @@ async fn dispatch_api(
             let ws = runtime.set_workspace_color(ws_id, req.color)?;
             Ok((200, serde_json::to_value(ws)?))
         }
+        ("GET", [a, b]) if a == "api" && b == "agent-templates" => {
+            let language = query.get("language").map(String::as_str).unwrap_or("en");
+            let templates = crate::db::built_in_agent_templates(language);
+            Ok((200, serde_json::to_value(templates)?))
+        }
         ("GET", [a, b]) if a == "api" && b == "config" => {
             let cfg = runtime.get_global_config()?;
             Ok((200, serde_json::to_value(cfg)?))

@@ -1523,7 +1523,9 @@ export const App: React.FC = () => {
         <AgentModal
           lang={lang}
           initialAgent={editingAgent}
+          existingNames={snapshot?.agents.map((agent) => agent.name) ?? []}
           providers={globalConfig.providers}
+          availableSkills={snapshot?.available_skills ?? []}
           onClose={() => setEditingAgent(undefined)}
           onSave={handleSaveAgent}
           onDelete={editingAgent ? handleDeleteAgent : undefined}

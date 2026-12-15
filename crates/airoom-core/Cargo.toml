@@ -16,6 +16,7 @@ rusqlite = { version = "0.34", features = ["bundled"] }
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+serde_yaml = "0.9"
 serialport = "4.10"
 sha2 = "0.10"
 tar = "0.4"
