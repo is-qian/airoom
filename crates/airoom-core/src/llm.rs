@@ -167,7 +167,6 @@ pub async fn complete_chat(
     cancel: CancellationToken,
 ) -> Result<LlmCompletion> {
     match provider.kind {
-        ProviderKind::Mock => mock_complete(messages, tools, delta_tx, cancel).await,
         ProviderKind::CodexCli => {
             codex_cli_complete(
                 provider,
@@ -204,8 +203,8 @@ pub async fn complete_chat(
             )
             .await
         }
-        ProviderKind::OpenAiCompatible => {
-            openai_stream_complete(provider, model, messages, tools, delta_tx, cancel).await
+        ProviderKind::Mock | ProviderKind::OpenAiCompatible => {
+            complete_api_chat(provider, model, "", messages, tools, delta_tx, cancel).await
         }
     }
 }
@@ -242,14 +241,20 @@ fn build_openai_messages_json(messages: &[LlmMessage]) -> Vec<Value> {
         .collect()
 }
 
-async fn openai_stream_complete(
+pub(crate) async fn complete_api_chat(
     provider: &ProviderConfig,
     model: &str,
+    reasoning_effort: &str,
     messages: &[LlmMessage],
     tools: &[Value],
     delta_tx: mpsc::UnboundedSender<String>,
     cancel: CancellationToken,
 ) -> Result<LlmCompletion> {
+    match provider.kind {
+        ProviderKind::Mock => return mock_complete(messages, tools, delta_tx, cancel).await,
+        ProviderKind::OpenAiCompatible => {}
+        _ => return Err(AiRoomError::InvalidInput("Not an API provider".into())),
+    }
     let base = provider.base_url.trim_end_matches('/');
     let url = format!("{base}/chat/completions");
 
@@ -265,6 +270,9 @@ async fn openai_stream_complete(
         "stream": true,
         "stream_options": { "include_usage": true }
     });
+    if !reasoning_effort.is_empty() {
+        body["reasoning_effort"] = json!(reasoning_effort);
+    }
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools.to_vec());
     }

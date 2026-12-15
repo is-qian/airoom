@@ -1,4 +1,6 @@
-use airoom_core::cli_protocols::claude_stream::build_claude_stream_args;
+use airoom_core::cli_protocols::claude_stream::{
+    build_claude_stream_args, build_claude_stream_args_with_effort,
+};
 use airoom_core::cli_protocols::codex_app_server::map_codex_policies;
 use airoom_core::config::ConfigStore;
 use airoom_core::db::WorkspaceDb;
@@ -192,6 +194,7 @@ async fn default_team_skills_persist_and_enter_only_the_bound_agents_prompt() {
                 provider_id: carol.provider_id.clone(),
                 model: carol.model.clone(),
                 extra_cli_args: carol.extra_cli_args.clone(),
+                reasoning_effort: String::new(),
                 can_use_fs: carol.can_use_fs,
                 can_use_shell: carol.can_use_shell,
                 can_use_serial: carol.can_use_serial,
@@ -274,6 +277,7 @@ fn old_agent_database_migrates_with_empty_skills() {
     assert_eq!(agents.len(), 1);
     assert_eq!(agents[0].name, "Legacy");
     assert!(agents[0].skill_ids.is_empty());
+    assert!(agents[0].reasoning_effort.is_empty());
 }
 
 #[tokio::test]
@@ -295,6 +299,7 @@ async fn dm_and_group_creation_and_pause_control() {
                 provider_id: "mock".to_string(),
                 model: "mock-collab-v1".to_string(),
                 extra_cli_args: String::new(),
+                reasoning_effort: String::new(),
                 can_use_fs: true,
                 can_use_shell: false,
                 can_use_serial: false,
@@ -448,6 +453,7 @@ async fn agent_groups_preserve_membership_and_release_agents_on_delete() {
                 provider_id: agent.provider_id.clone(),
                 model: agent.model.clone(),
                 extra_cli_args: agent.extra_cli_args.clone(),
+                reasoning_effort: String::new(),
                 can_use_fs: agent.can_use_fs,
                 can_use_shell: agent.can_use_shell,
                 can_use_serial: agent.can_use_serial,
@@ -612,6 +618,29 @@ fn claude_cli_provider_args_and_output() {
     assert!(args.windows(2).any(|pair| pair == ["--model", "glm-5.4"]));
     assert!(args.contains(&"--dangerously-skip-permissions".to_string()));
 
+    let inherited = build_claude_stream_args(claude, "", "--effort=medium");
+    assert!(inherited.iter().any(|arg| arg == "--effort=medium"));
+    let overridden = build_claude_stream_args_with_effort(
+        claude,
+        "",
+        "--effort low --effort=medium --permission-mode default",
+        "max",
+    );
+    assert!(overridden
+        .windows(2)
+        .any(|pair| pair == ["--effort", "max"]));
+    assert!(overridden
+        .windows(2)
+        .any(|pair| pair == ["--permission-mode", "default"]));
+    assert_eq!(
+        overridden
+            .iter()
+            .filter(|arg| arg.starts_with("--effort"))
+            .count(),
+        1
+    );
+    assert!(!overridden.iter().any(|arg| arg == "low"));
+
     let reply = parse_claude_json_output(
         r#"{"type":"result","subtype":"success","is_error":false,"result":"接入完成"}"#,
     )
@@ -768,6 +797,7 @@ for raw in sys.stdin:
                 provider_id: "codex-cli".to_string(),
                 model: "kimi-k3.1-pro".to_string(),
                 extra_cli_args: "--sandbox workspace-write".to_string(),
+                reasoning_effort: String::new(),
                 can_use_fs: true,
                 can_use_shell: false,
                 can_use_serial: false,
@@ -816,6 +846,262 @@ for raw in sys.stdin:
 }
 
 #[tokio::test]
+async fn compatible_api_uses_each_agents_effort_and_omits_the_default() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let (_g, ws, _ws2, rt) = make_runtime();
+    let mut cfg = rt.get_global_config().unwrap();
+    let provider = cfg.providers.iter_mut().find(|p| p.id == "openai").unwrap();
+    provider.id = "custom-api".into();
+    provider.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    rt.save_global_config(cfg).unwrap();
+    let snap = rt.open_workspace(ws.path()).unwrap();
+
+    for (index, effort) in ["high", "none", ""].into_iter().enumerate() {
+        let mut input: UpsertAgentInput =
+            serde_json::from_value(serde_json::to_value(&snap.agents[index]).unwrap()).unwrap();
+        input.provider_id = "custom-api".into();
+        input.reasoning_effort = effort.into();
+        let agent = rt.upsert_agent(&snap.workspace.id, input).unwrap();
+        rt.send_message(&snap.workspace.id, &agent.dm_room_id, "test", None)
+            .await
+            .unwrap();
+
+        let (stream, _) = timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut length = None;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).await.unwrap() > 0);
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                length = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+        let mut body = vec![0; length.unwrap()];
+        reader.read_exact(&mut body).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        if effort.is_empty() {
+            assert!(body.get("reasoning_effort").is_none());
+        } else {
+            assert_eq!(body["reasoning_effort"], effort);
+        }
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndata: [DONE]\n\n")
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn codex_reasoning_effort_is_validated_persisted_and_forwarded_on_turn_start() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    let script = ws1.path().join("fake_codex_effort.py");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "turn_start_params.jsonl")
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"userAgent": "fake"}}), flush=True)
+    elif method == "thread/start":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"thread": {"id": "th_1"}}}), flush=True)
+    elif method == "turn/start":
+        with open(log, "a") as handle:
+            handle.write(json.dumps(msg["params"]) + "\n")
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"turn": {"id": "tu_1"}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {"threadId": "th_1", "turnId": "tu_1", "itemId": "it_1", "delta": "done"}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "th_1", "turn": {"id": "tu_1", "status": "completed"}}}), flush=True)
+        break
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut cfg = rt.get_global_config().unwrap();
+    cfg.providers
+        .iter_mut()
+        .find(|p| p.id == "codex-cli")
+        .unwrap()
+        .base_url = script.to_string_lossy().to_string();
+    rt.save_global_config(cfg).unwrap();
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+
+    let input_for = |name: &str, effort: &str| UpsertAgentInput {
+        id: None,
+        name: name.to_string(),
+        role: "Codex".to_string(),
+        avatar: "⚡".to_string(),
+        color: "#3b82f6".to_string(),
+        system_prompt: "test".to_string(),
+        skill_ids: Vec::new(),
+        provider_id: "codex-cli".to_string(),
+        model: "kimi-k3.1-pro".to_string(),
+        extra_cli_args: "--sandbox workspace-write".to_string(),
+        reasoning_effort: effort.to_string(),
+        can_use_fs: true,
+        can_use_shell: false,
+        can_use_serial: false,
+        require_approval_for_write: true,
+    };
+    let stored_effort = |agent_id: &str| {
+        rt.get_workspace_snapshot(&snap.workspace.id)
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|agent| agent.id == agent_id)
+            .unwrap()
+            .reasoning_effort
+    };
+    async fn wait_turns(log: &std::path::Path, count: usize) -> Vec<serde_json::Value> {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let turns: Vec<serde_json::Value> = std::fs::read_to_string(log)
+                    .map(|text| {
+                        text.lines()
+                            .map(|line| serde_json::from_str(line).unwrap())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if turns.len() >= count {
+                    return turns;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("fake codex should log every turn/start")
+    }
+    async fn context_detail(rt: &AppRuntime, workspace_id: &str, agent_id: &str) -> String {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let traces = rt
+                    .list_agent_traces(workspace_id, agent_id, None, 1)
+                    .unwrap();
+                if let Some(detail) = traces
+                    .first()
+                    .filter(|trace| trace.status == "completed")
+                    .and_then(|trace| {
+                        trace
+                            .steps
+                            .iter()
+                            .find(|step| step.kind == "context_built")
+                    })
+                    .map(|step| step.detail.clone())
+                {
+                    return detail;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("CLI turn should finish with a context_built step")
+    }
+    let log = ws1.path().join("turn_start_params.jsonl");
+
+    let deep = rt
+        .upsert_agent(&snap.workspace.id, input_for("Deep", "xhigh"))
+        .unwrap();
+    assert_eq!(deep.reasoning_effort, "xhigh");
+    assert_eq!(stored_effort(&deep.id), "xhigh");
+    let plain = rt
+        .upsert_agent(&snap.workspace.id, input_for("Plain", ""))
+        .unwrap();
+    assert_eq!(stored_effort(&plain.id), "");
+
+    for (provider, effort) in [("claude-cli", "none"), ("agy-cli", "max"), ("mock", "low")] {
+        let mut invalid = input_for("Deep", effort);
+        invalid.id = Some(deep.id.clone());
+        invalid.provider_id = provider.into();
+        assert!(rt.upsert_agent(&snap.workspace.id, invalid).is_err());
+        assert_eq!(stored_effort(&deep.id), "xhigh");
+    }
+    let mut bogus = input_for("Deep", "HIGH");
+    bogus.id = Some(deep.id.clone());
+    let err = rt
+        .upsert_agent(&snap.workspace.id, bogus)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Unsupported reasoning effort 'HIGH'"), "{err}");
+    let agent_count = || {
+        rt.get_workspace_snapshot(&snap.workspace.id)
+            .unwrap()
+            .agents
+            .len()
+    };
+    let before_invalid = agent_count();
+    assert!(rt
+        .upsert_agent(&snap.workspace.id, input_for("Invalid", "ultra"))
+        .is_err());
+    assert_eq!(stored_effort(&deep.id), "xhigh");
+    assert_eq!(agent_count(), before_invalid);
+
+    for (agent, marker) in [(&deep, "effort-deep"), (&plain, "effort-plain")] {
+        rt.send_message(&snap.workspace.id, &agent.dm_room_id, marker, None)
+            .await
+            .unwrap();
+    }
+    let turns = wait_turns(&log, 2).await;
+    let turn_for = |marker: &str| {
+        turns
+            .iter()
+            .find(|turn| turn["input"][0]["text"].as_str().unwrap().contains(marker))
+            .unwrap()
+    };
+    assert_eq!(turn_for("effort-deep")["effort"], "xhigh");
+    assert!(turn_for("effort-plain").get("effort").is_none());
+    assert_eq!(turn_for("effort-plain")["model"], "kimi-k3.1-pro");
+    let ws_id = &snap.workspace.id;
+    assert!(context_detail(&rt, ws_id, &deep.id)
+        .await
+        .contains(", effort=xhigh"));
+    assert!(!context_detail(&rt, ws_id, &plain.id)
+        .await
+        .contains("effort="));
+
+    let mut cleared = input_for("Deep", "");
+    cleared.id = Some(deep.id.clone());
+    rt.upsert_agent(&snap.workspace.id, cleared).unwrap();
+    assert_eq!(stored_effort(&deep.id), "");
+    rt.send_message(
+        &snap.workspace.id,
+        &deep.dm_room_id,
+        "effort-deep-cleared",
+        None,
+    )
+    .await
+    .unwrap();
+    let turns = wait_turns(&log, 3).await;
+    let cleared_turn = turns
+        .iter()
+        .find(|turn| {
+            turn["input"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("effort-deep-cleared")
+        })
+        .unwrap();
+    assert!(cleared_turn.get("effort").is_none());
+}
+
+#[tokio::test]
 async fn bidirectional_agy_acp_and_claude_stream_json_protocols() {
     let (_g, ws1, _ws2, rt) = make_runtime();
 
@@ -832,10 +1118,20 @@ for raw in sys.stdin:
     if method == "initialize":
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}}), flush=True)
     elif method == "session/new":
-        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "sess_1"}}), flush=True)
-    elif method == "session/set_model":
-        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
+        options = [{"id":"model","options":[{"value":"gemini-2.5-pro"}]}]
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "sess_1", "configOptions": options}}), flush=True)
+    elif method == "session/set_config_option":
+        params = msg["params"]
+        assert params["sessionId"] == "sess_1"
+        if params["configId"] == "model":
+            assert params["value"] == "gemini-2.5-pro"
+            options = [{"id":"depth","category":"thought_level","currentValue":"low"}]
+        else:
+            assert params["configId"] == "depth" and params["value"] == "high"
+            options[0]["currentValue"] = params["value"]
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": options}}), flush=True)
     elif method == "session/prompt":
+        assert options[0]["currentValue"] == "high"
         prompt_id = msg["id"]
         print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ACP回复："}}}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {"sessionId": "sess_1", "toolCall": {"title": "运行测试"}, "options": [{"optionId": "allow_once", "name": "允许一次", "kind": "allow_once"}, {"optionId": "reject", "name": "拒绝", "kind": "reject_once"}]}}), flush=True)
@@ -858,6 +1154,8 @@ for raw in sys.stdin:
         r#"#!/usr/bin/env python3
 import json, sys, time
 
+assert sys.argv.count("--effort") == 1
+assert sys.argv[sys.argv.index("--effort") + 1] == "max"
 first = json.loads(sys.stdin.readline())
 assert first["type"] == "user"
 print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "claude_tc_1", "name": "Read", "input": {"path": "Cargo.toml"}}]}}), flush=True)
@@ -906,6 +1204,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
                 provider_id: "agy-cli".to_string(),
                 model: "gemini-2.5-pro".to_string(),
                 extra_cli_args: String::new(),
+                reasoning_effort: "high".into(),
                 can_use_fs: true,
                 can_use_shell: false,
                 can_use_serial: false,
@@ -965,6 +1264,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
                 provider_id: "claude-cli".to_string(),
                 model: "glm-5.4".to_string(),
                 extra_cli_args: "--permission-mode default".to_string(),
+                reasoning_effort: "max".into(),
                 can_use_fs: true,
                 can_use_shell: false,
                 can_use_serial: false,
@@ -1528,6 +1828,7 @@ else:
                 provider_id: "claude-cli".to_string(),
                 model: "glm-5.4".to_string(),
                 extra_cli_args: String::new(),
+                reasoning_effort: String::new(),
                 can_use_fs: false,
                 can_use_shell: false,
                 can_use_serial: false,
@@ -1921,6 +2222,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
                 provider_id: "claude-cli".to_string(),
                 model: "claude-sonnet".to_string(),
                 extra_cli_args: String::new(),
+                reasoning_effort: String::new(),
                 can_use_fs: false,
                 can_use_shell: false,
                 can_use_serial: false,

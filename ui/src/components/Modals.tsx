@@ -26,6 +26,8 @@ import type {
   FeishuStatus,
   GlobalConfig,
   ProviderConfig,
+  ProviderKind,
+  ReasoningEffort,
   RemoteServerStatus,
   Room,
   RoutingMode,
@@ -76,6 +78,15 @@ const COLOR_PRESETS = [
   '#8b5cf6',
   '#6366f1',
 ];
+
+const OPENAI_EFFORTS: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const REASONING_EFFORTS: Record<ProviderKind, ReasoningEffort[]> = {
+  codex_cli: OPENAI_EFFORTS,
+  open_ai_compatible: OPENAI_EFFORTS,
+  claude_cli: ['low', 'medium', 'high', 'xhigh', 'max'],
+  agy_cli: ['low', 'medium', 'high', 'xhigh'],
+  mock: [],
+};
 
 type RoleDraft = Partial<Pick<AgentTemplate,
   | 'role'
@@ -161,6 +172,9 @@ export const AgentModal: React.FC<{
       providers.find((p) => p.id === (initialAgent?.provider_id ?? defaultProvider))?.cli_args ??
       '',
   );
+  const [effortByProvider, setEffortByProvider] = useState<Record<string, ReasoningEffort | ''>>({
+    [providerId]: initialAgent?.reasoning_effort ?? '',
+  });
   const [saving, setSaving] = useState(false);
 
   const selectedProvider = providers.find((p) => p.id === providerId);
@@ -168,6 +182,9 @@ export const AgentModal: React.FC<{
     selectedProvider?.kind === 'codex_cli' ||
     selectedProvider?.kind === 'claude_cli' ||
     selectedProvider?.kind === 'agy_cli';
+  const efforts = selectedProvider ? REASONING_EFFORTS[selectedProvider.kind] : [];
+  const selectedEffort = effortByProvider[providerId];
+  const reasoningEffort = selectedEffort && efforts.includes(selectedEffort) ? selectedEffort : '';
   const isClaudeCli = selectedProvider?.kind === 'claude_cli';
   const isAgyCli = selectedProvider?.kind === 'agy_cli';
   const cliName = isClaudeCli ? 'Claude' : isAgyCli ? 'Agy' : 'Codex';
@@ -188,6 +205,7 @@ export const AgentModal: React.FC<{
         provider_id: providerId,
         model: model.trim(),
         extra_cli_args: extraCliArgs.trim(),
+        reasoning_effort: reasoningEffort,
         can_use_fs: canFs,
         can_use_shell: canShell,
         can_use_serial: canSerial,
@@ -375,6 +393,35 @@ export const AgentModal: React.FC<{
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
             />
           </div>
+          {efforts.length > 0 && (
+            <div className="col-span-2 grid grid-cols-2 gap-x-2 items-center">
+              <div>
+                <label htmlFor="agent-reasoning-effort" className="block text-slate-300 mb-1">
+                  {t.reasoningEffortLabel}
+                </label>
+                <select
+                  id="agent-reasoning-effort"
+                  value={reasoningEffort}
+                  aria-describedby="agent-effort-hint"
+                  onChange={(e) => {
+                    const value = e.target.value as ReasoningEffort | '';
+                    setEffortByProvider((prev) => ({ ...prev, [providerId]: value }));
+                  }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
+                >
+                  <option value="">{t.reasoningEffortDefault}</option>
+                  {efforts.map((effort) => (
+                    <option key={effort} value={effort}>
+                      {t.reasoningEffortLevels[effort]} ({effort})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p id="agent-effort-hint" className="text-[11px] text-slate-400 pt-4">
+                {isLocalCli ? t.reasoningEffortHint : t.reasoningEffortApiHint}
+              </p>
+            </div>
+          )}
         </div>
 
         {isLocalCli && (
@@ -459,6 +506,7 @@ export const AgentModal: React.FC<{
                     ? 'claude --print --input-format stream-json --output-format stream-json'
                     : 'codex app-server'}{' '}
                 {model.trim() ? `(model=${model.trim()}) ` : ''}
+                {reasoningEffort ? `(effort=${reasoningEffort}) ` : ''}
                 {extraCliArgs}
               </code>
             </p>

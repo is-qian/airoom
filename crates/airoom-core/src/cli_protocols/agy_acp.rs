@@ -82,25 +82,75 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         .ok_or_else(|| AiRoomError::Other(format!("Agy ACP missing sessionId: {sess_res}")))?
         .to_string();
 
-    // 3. optional session/set_model
+    // Agy exposes base model IDs via configOptions and legacy IDs via session/set_model.
     let mut next_id = 3i64;
+    let mut config = sess_res;
     if !model.is_empty() {
         let model_req_id = next_id;
         next_id += 1;
+        let model_option = config_option(&config, "model").filter(|option| {
+            !ctx.reasoning_effort.is_empty()
+                && option["options"]
+                    .as_array()
+                    .is_some_and(|options| options.iter().any(|item| item["value"] == model))
+        });
+        let (method, params) = if let Some(option) = model_option {
+            (
+                "session/set_config_option",
+                json!({"sessionId": session_id, "configId": option["id"], "value": model}),
+            )
+        } else {
+            (
+                "session/set_model",
+                json!({"sessionId": session_id, "modelId": model}),
+            )
+        };
         write_ndjson(
             &mut proc.stdin,
             &json!({
                 "jsonrpc": "2.0",
                 "id": model_req_id,
-                "method": "session/set_model",
-                "params": {
-                    "sessionId": session_id,
-                    "modelId": model
-                }
+                "method": method,
+                "params": params
             }),
         )
         .await?;
-        let _ = wait_for_id_allow_err(&mut proc.stdout_lines, model_req_id, &ctx.cancel).await?;
+        if ctx.reasoning_effort.is_empty() {
+            wait_for_id_raw(&mut proc.stdout_lines, model_req_id, &ctx.cancel).await?;
+        } else {
+            let result = wait_for_id(&mut proc.stdout_lines, model_req_id, &ctx.cancel).await?;
+            if result.get("configOptions").is_some() {
+                config = result;
+            }
+        }
+    }
+
+    if !ctx.reasoning_effort.is_empty() {
+        let effort = ctx.reasoning_effort;
+        let option_id = config_option(&config, "thought_level")
+            .and_then(|option| option["id"].as_str())
+            .ok_or_else(|| {
+                AiRoomError::InvalidInput(
+                    "Agy does not offer reasoning effort for this model. Use default.".into(),
+                )
+            })?;
+        write_ndjson(
+            &mut proc.stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": next_id,
+                "method": "session/set_config_option",
+                "params": {"sessionId": session_id, "configId": option_id, "value": effort}
+            }),
+        )
+        .await?;
+        let result = wait_for_id(&mut proc.stdout_lines, next_id, &ctx.cancel).await?;
+        if !config_option(&result, "thought_level").is_some_and(|o| o["currentValue"] == effort) {
+            return Err(AiRoomError::InvalidInput(format!(
+                "Agy did not apply reasoning effort '{effort}'. Choose another level or default."
+            )));
+        }
+        next_id += 1;
     }
 
     // 4. session/prompt
@@ -451,12 +501,11 @@ async fn wait_for_id(
     Ok(val.get("result").cloned().unwrap_or(Value::Null))
 }
 
-async fn wait_for_id_allow_err(
-    lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
-    expected_id: i64,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> Result<Value> {
-    wait_for_id_raw(lines, expected_id, cancel).await
+fn config_option<'a>(config: &'a Value, category: &str) -> Option<&'a Value> {
+    config["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|option| option["category"] == category || option["id"] == category)
 }
 
 async fn wait_for_id_raw(

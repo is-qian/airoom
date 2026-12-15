@@ -1,3 +1,5 @@
+import type { ReasoningEffort } from '../types';
+
 export interface TranslationMessages {
   appTitle: string;
   toggleLangTooltip: string;
@@ -213,6 +215,11 @@ export interface TranslationMessages {
   cliArgsPlaceholderAgy: string;
   cliArgsPlaceholderClaude: string;
   cliArgsPlaceholderCodex: string;
+  reasoningEffortLabel: string;
+  reasoningEffortDefault: string;
+  reasoningEffortLevels: Record<ReasoningEffort, string>;
+  reasoningEffortHint: string;
+  reasoningEffortApiHint: string;
   protocolLabel: string;
   agyDirFlag: string;
   systemPromptLabel: string;

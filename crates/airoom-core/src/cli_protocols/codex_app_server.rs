@@ -135,6 +135,10 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     if !model.is_empty() {
         turn_params["model"] = Value::String(model.clone());
     }
+    // Per-turn override; wins over `model_reasoning_effort` from the CLI args or config.toml.
+    if !ctx.reasoning_effort.is_empty() {
+        turn_params["effort"] = Value::String(ctx.reasoning_effort.to_string());
+    }
 
     write_ndjson(
         &mut proc.stdin,

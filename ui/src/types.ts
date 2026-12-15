@@ -1,5 +1,7 @@
 export type ProviderKind = 'open_ai_compatible' | 'codex_cli' | 'claude_cli' | 'agy_cli' | 'mock';
 
+export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
 export interface ProviderConfig {
   id: string;
   name: string;
@@ -194,6 +196,7 @@ export interface Agent {
   provider_id: string;
   model: string;
   extra_cli_args: string;
+  reasoning_effort?: ReasoningEffort | '';
   can_use_fs: boolean;
   can_use_shell: boolean;
   can_use_serial: boolean;
@@ -221,6 +224,7 @@ export interface UpsertAgentInput {
   provider_id: string;
   model: string;
   extra_cli_args: string;
+  reasoning_effort?: ReasoningEffort | '';
   can_use_fs: boolean;
   can_use_shell: boolean;
   can_use_serial: boolean;

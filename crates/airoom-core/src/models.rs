@@ -554,6 +554,8 @@ pub struct Agent {
     pub model: String,
     #[serde(default)]
     pub extra_cli_args: String,
+    #[serde(default)]
+    pub reasoning_effort: String,
     pub can_use_fs: bool,
     pub can_use_shell: bool,
     pub can_use_serial: bool,
@@ -586,10 +588,32 @@ pub struct UpsertAgentInput {
     pub model: String,
     #[serde(default)]
     pub extra_cli_args: String,
+    #[serde(default)]
+    pub reasoning_effort: String,
     pub can_use_fs: bool,
     pub can_use_shell: bool,
     pub can_use_serial: bool,
     pub require_approval_for_write: bool,
+}
+
+impl ProviderKind {
+    pub fn validate_reasoning_effort(&self, effort: &str) -> crate::error::Result<()> {
+        let levels: &[&str] = match self {
+            Self::CodexCli | Self::OpenAiCompatible => {
+                &["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+            }
+            Self::ClaudeCli => &["low", "medium", "high", "xhigh", "max"],
+            Self::AgyCli => &["low", "medium", "high", "xhigh"],
+            Self::Mock => &[],
+        };
+        if effort.is_empty() || levels.contains(&effort) {
+            return Ok(());
+        }
+        Err(crate::error::AiRoomError::InvalidInput(format!(
+            "Unsupported reasoning effort '{effort}' for {self:?}. Use default or one of [{}]",
+            levels.join(", ")
+        )))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

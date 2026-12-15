@@ -148,6 +148,7 @@ impl WorkspaceDb {
                 provider_id TEXT NOT NULL,
                 model TEXT NOT NULL,
                 extra_cli_args TEXT NOT NULL DEFAULT '',
+                reasoning_effort TEXT NOT NULL DEFAULT '',
                 can_use_fs INTEGER NOT NULL,
                 can_use_shell INTEGER NOT NULL,
                 can_use_serial INTEGER NOT NULL,
@@ -268,6 +269,16 @@ impl WorkspaceDb {
         );
         let _ = conn.execute("ALTER TABLE agents ADD COLUMN group_id TEXT", []);
         if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agents') WHERE name = 'reasoning_effort')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute(
+                "ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agents') WHERE name = 'sidebar_order')",
             [],
             |row| row.get::<_, bool>(0),
@@ -336,6 +347,7 @@ impl WorkspaceDb {
                 provider_id: tpl.provider_id.clone(),
                 model: tpl.model.clone(),
                 extra_cli_args: tpl.extra_cli_args.clone(),
+                reasoning_effort: String::new(),
                 can_use_fs: tpl.can_use_fs,
                 can_use_shell: tpl.can_use_shell,
                 can_use_serial: tpl.can_use_serial,
@@ -390,7 +402,8 @@ impl WorkspaceDb {
         let mut stmt = conn.prepare(
             "SELECT id, name, role, avatar, color, system_prompt, provider_id, model,
                     extra_cli_args, can_use_fs, can_use_shell, can_use_serial,
-                    require_approval_for_write, dm_room_id, created_at, skill_ids_json, group_id
+                    require_approval_for_write, dm_room_id, created_at, skill_ids_json, group_id,
+                    reasoning_effort
              FROM agents
              ORDER BY CASE WHEN ?1 THEN sidebar_order END NULLS LAST, created_at, rowid",
         )?;
@@ -414,6 +427,7 @@ impl WorkspaceDb {
                 created_at: row.get(14)?,
                 skill_ids: serde_json::from_str(&skill_ids_json).unwrap_or_default(),
                 group_id: row.get(16)?,
+                reasoning_effort: row.get(17)?,
             })
         })?;
         let mut out = Vec::new();
@@ -584,7 +598,7 @@ impl WorkspaceDb {
                      SET name = ?2, role = ?3, avatar = ?4, color = ?5, system_prompt = ?6,
                          provider_id = ?7, model = ?8, extra_cli_args = ?9, can_use_fs = ?10,
                          can_use_shell = ?11, can_use_serial = ?12, require_approval_for_write = ?13,
-                         skill_ids_json = ?14
+                         skill_ids_json = ?14, reasoning_effort = ?15
                      WHERE id = ?1",
                     params![
                         existing_id,
@@ -601,6 +615,7 @@ impl WorkspaceDb {
                         input.can_use_serial as i64,
                         input.require_approval_for_write as i64,
                         skill_ids_json,
+                        input.reasoning_effort,
                     ],
                 )?;
                 conn.execute(
@@ -621,6 +636,7 @@ impl WorkspaceDb {
                     provider_id: input.provider_id,
                     model: input.model,
                     extra_cli_args: input.extra_cli_args,
+                    reasoning_effort: input.reasoning_effort,
                     can_use_fs: input.can_use_fs,
                     can_use_shell: input.can_use_shell,
                     can_use_serial: input.can_use_serial,
@@ -652,8 +668,9 @@ impl WorkspaceDb {
         conn.execute(
             "INSERT INTO agents (id, name, role, avatar, color, system_prompt, provider_id, model,
                                  extra_cli_args, can_use_fs, can_use_shell, can_use_serial,
-                                 require_approval_for_write, dm_room_id, created_at, skill_ids_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                                 require_approval_for_write, dm_room_id, created_at, skill_ids_json,
+                                 reasoning_effort)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 agent_id,
                 input.name,
@@ -671,6 +688,7 @@ impl WorkspaceDb {
                 dm_room_id,
                 now,
                 skill_ids_json,
+                input.reasoning_effort,
             ],
         )?;
 
@@ -707,6 +725,7 @@ impl WorkspaceDb {
             provider_id: input.provider_id,
             model: input.model,
             extra_cli_args: input.extra_cli_args,
+            reasoning_effort: input.reasoning_effort,
             can_use_fs: input.can_use_fs,
             can_use_shell: input.can_use_shell,
             can_use_serial: input.can_use_serial,

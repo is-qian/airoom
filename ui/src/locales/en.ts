@@ -223,6 +223,13 @@ export const enMessages: TranslationMessages = {
   cliArgsPlaceholderAgy: 'Leave blank or --sandbox / --dangerously-skip-permissions',
   cliArgsPlaceholderClaude: '--permission-mode default or --dangerously-skip-permissions',
   cliArgsPlaceholderCodex: '--sandbox workspace-write or --dangerously-bypass-approvals-and-sandbox',
+  reasoningEffortLabel: 'Reasoning Effort',
+  reasoningEffortDefault: 'Provider default',
+  reasoningEffortLevels: {
+    none: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Maximum',
+  },
+  reasoningEffortHint: 'Overrides CLI settings for this agent. Available levels vary by model.',
+  reasoningEffortApiHint: 'Sends reasoning_effort for this agent. Keep the default if the model or API does not support it.',
   protocolLabel: 'Bidirectional:',
   agyDirFlag: 'agy acp --stdio --add-dir <project dir>',
   systemPromptLabel: 'System Prompt / Persona',

@@ -37,6 +37,7 @@ pub struct CliTurnContext<'a> {
     pub provider: &'a ProviderConfig,
     pub model: &'a str,
     pub extra_cli_args: &'a str,
+    pub reasoning_effort: &'a str,
     pub workspace_root: &'a Path,
     pub messages: &'a [LlmMessage],
     pub delta_tx: mpsc::UnboundedSender<String>,

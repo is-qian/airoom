@@ -862,6 +862,17 @@ impl AppRuntime {
     }
 
     pub fn upsert_agent(&self, workspace_id: &str, input: UpsertAgentInput) -> Result<Agent> {
+        if !input.reasoning_effort.is_empty() {
+            let config = self.get_global_config()?;
+            let provider = config
+                .providers
+                .iter()
+                .find(|p| p.id == input.provider_id)
+                .ok_or_else(|| AiRoomError::InvalidInput("Unknown model provider".into()))?;
+            provider
+                .kind
+                .validate_reasoning_effort(&input.reasoning_effort)?;
+        }
         let is_new = input.id.is_none();
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
         let agent = ws_rt.db.upsert_agent(input)?;

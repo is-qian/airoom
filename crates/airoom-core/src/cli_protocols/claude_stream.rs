@@ -12,6 +12,15 @@ pub fn build_claude_stream_args(
     model: &str,
     extra_cli_args: &str,
 ) -> Vec<String> {
+    build_claude_stream_args_with_effort(provider, model, extra_cli_args, "")
+}
+
+pub fn build_claude_stream_args_with_effort(
+    provider: &crate::models::ProviderConfig,
+    model: &str,
+    extra_cli_args: &str,
+    reasoning_effort: &str,
+) -> Vec<String> {
     let custom_tokens = effective_cli_tokens(provider, extra_cli_args);
     let mut args = vec![
         "--print".to_string(),
@@ -43,7 +52,23 @@ pub fn build_claude_stream_args(
         args.push(effective);
     }
 
-    args.extend(custom_tokens);
+    if reasoning_effort.is_empty() {
+        args.extend(custom_tokens);
+        return args;
+    }
+    args.extend(["--effort".into(), reasoning_effort.into()]);
+    let mut tokens = custom_tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        if token == "--" {
+            args.push(token);
+            args.extend(tokens);
+            break;
+        } else if token == "--effort" {
+            tokens.next_if(|v| !v.starts_with('-'));
+        } else if !token.starts_with("--effort=") {
+            args.push(token);
+        }
+    }
     args
 }
 
@@ -55,7 +80,12 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     };
 
     let effective_m = effective_model(ctx.provider, ctx.model);
-    let args = build_claude_stream_args(ctx.provider, ctx.model, ctx.extra_cli_args);
+    let args = build_claude_stream_args_with_effort(
+        ctx.provider,
+        ctx.model,
+        ctx.extra_cli_args,
+        ctx.reasoning_effort,
+    );
     let cli_command = format!("{raw_bin} {}", args.join(" "));
     let mut proc = spawn_ndjson_cli(raw_bin, &args, ctx.workspace_root, false).await?;
 

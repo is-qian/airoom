@@ -221,6 +221,13 @@ export const zhCnMessages: TranslationMessages = {
   cliArgsPlaceholderAgy: '留空或 --sandbox / --dangerously-skip-permissions',
   cliArgsPlaceholderClaude: '--permission-mode default 或 --dangerously-skip-permissions',
   cliArgsPlaceholderCodex: '--sandbox workspace-write 或 --dangerously-bypass-approvals-and-sandbox',
+  reasoningEffortLabel: '推理强度',
+  reasoningEffortDefault: '默认（沿用服务商配置）',
+  reasoningEffortLevels: {
+    none: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高',
+  },
+  reasoningEffortHint: '仅对当前员工生效。手动选择的档位优先于 CLI 设置，支持范围取决于模型。',
+  reasoningEffortApiHint: '选择后会发送 reasoning_effort 参数。若模型或接口不支持，请保留默认。',
   protocolLabel: '双向协议：',
   agyDirFlag: 'agy acp --stdio --add-dir <项目目录>',
   systemPromptLabel: '系统人设（System Prompt）',

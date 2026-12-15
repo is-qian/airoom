@@ -5,7 +5,9 @@ use crate::config::ConfigStore;
 use crate::db::WorkspaceDb;
 use crate::error::Result;
 use crate::git::resolve_room_effective_path;
-use crate::llm::{build_context_snapshot, complete_chat, finalize_token_usage, LlmImage, LlmMessage};
+use crate::llm::{
+    build_context_snapshot, complete_api_chat, finalize_token_usage, LlmImage, LlmMessage,
+};
 use crate::media::{load_attachment_base64, save_image_attachment};
 use crate::models::{
     Agent, AgentTurnTrace, ApprovalRequest, ApprovalStatus, ContextMessageSnapshot, Message,
@@ -425,6 +427,9 @@ impl RoomOrchestrator {
                 cli_args: String::new(),
             });
 
+        provider
+            .kind
+            .validate_reasoning_effort(&agent.reasoning_effort)?;
         let all_agents = self.db.list_agents()?;
         let history = self.db.list_messages(&room.id, 40)?;
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
@@ -483,8 +488,12 @@ impl RoomOrchestrator {
 
         let mut trace_steps = vec![make_step(
             "context_built",
-            &format!("Built LLM context ({} messages, {} tools)", initial_context.len(), tool_defs.len()),
-            &format!("provider={provider_label}, model={effective_model}"),
+            &format!(
+                "Built LLM context ({} messages, {} tools)",
+                initial_context.len(),
+                tool_defs.len()
+            ),
+            &context_detail(&provider_label, &effective_model, &agent.reasoning_effort),
             "completed",
         )];
         let mut last_reported_usage: Option<TokenUsage> = None;
@@ -598,11 +607,10 @@ impl RoomOrchestrator {
                 created
             });
 
-            let completion_res = complete_chat(
+            let completion_res = complete_api_chat(
                 &provider,
                 &agent.model,
-                &agent.extra_cli_args,
-                &effective_root,
+                &agent.reasoning_effort,
                 &llm_messages,
                 &tool_defs,
                 delta_tx,
@@ -1042,7 +1050,7 @@ impl RoomOrchestrator {
             steps: vec![make_step(
                 "context_built",
                 &format!("Built CLI context ({} messages)", initial_context.len()),
-                &format!("provider={provider_label}, model={effective_model}"),
+                &context_detail(provider_label, effective_model, &agent.reasoning_effort),
                 "completed",
             )],
             stderr_log: String::new(),
@@ -1169,6 +1177,7 @@ impl RoomOrchestrator {
             provider,
             model: &agent.model,
             extra_cli_args: &agent.extra_cli_args,
+            reasoning_effort: &agent.reasoning_effort,
             workspace_root: &effective_root,
             messages: llm_messages,
             delta_tx,
@@ -1190,7 +1199,7 @@ impl RoomOrchestrator {
                     make_step(
                         "context_built",
                         &format!("Built CLI context ({} messages)", initial_context.len()),
-                        &format!("provider={provider_label}, model={effective_model}"),
+                        &context_detail(provider_label, effective_model, &agent.reasoning_effort),
                         "completed",
                     ),
                     make_step(
@@ -1234,7 +1243,7 @@ impl RoomOrchestrator {
             make_step(
                 "context_built",
                 &format!("Built CLI context ({} messages)", initial_context.len()),
-                &format!("provider={provider_label}, model={effective_model}"),
+                &context_detail(provider_label, effective_model, &agent.reasoning_effort),
                 "completed",
             ),
             make_step(
@@ -1317,6 +1326,14 @@ impl RoomOrchestrator {
 
         Ok(Some(msg))
     }
+}
+
+fn context_detail(provider: &str, model: &str, effort: &str) -> String {
+    let mut detail = format!("provider={provider}, model={model}");
+    if !effort.is_empty() {
+        detail.push_str(&format!(", effort={effort}"));
+    }
+    detail
 }
 
 fn provider_kind_label(kind: &ProviderKind) -> &'static str {
