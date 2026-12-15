@@ -727,7 +727,7 @@ impl AppRuntime {
             .into_iter()
             .find(|w| w.id == ws_rt.info.id)
             .unwrap_or_else(|| ws_rt.info.clone());
-        let agents = ws_rt.db.list_agents()?;
+        let agents = ws_rt.db.list_sidebar_agents()?;
         let agent_groups = ws_rt.db.list_agent_groups()?;
         let available_skills = SkillCatalog::load(self.config_store.global_dir()).into_skills();
         let rooms = ws_rt.db.list_rooms()?;
@@ -924,10 +924,11 @@ impl AppRuntime {
         workspace_id: &str,
         agent_id: &str,
         group_id: Option<&str>,
+        before_id: Option<&str>,
     ) -> Result<Agent> {
         self.get_or_load_workspace(workspace_id)?
             .db
-            .assign_agent_to_group(agent_id, group_id)
+            .assign_agent_to_group(agent_id, group_id, before_id)
     }
 
     pub fn create_room(&self, workspace_id: &str, input: CreateRoomInput) -> Result<Room> {

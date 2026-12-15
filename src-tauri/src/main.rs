@@ -417,10 +417,16 @@ fn assign_agent_to_group(
     workspace_id: String,
     agent_id: String,
     group_id: Option<String>,
+    before_id: Option<String>,
 ) -> Result<Agent, String> {
     state
         .runtime
-        .assign_agent_to_group(&workspace_id, &agent_id, group_id.as_deref())
+        .assign_agent_to_group(
+            &workspace_id,
+            &agent_id,
+            group_id.as_deref(),
+            before_id.as_deref(),
+        )
         .map_err(|e| e.to_string())
 }
 

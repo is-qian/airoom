@@ -38,7 +38,7 @@ interface SidebarProps {
   onCreateAgentGroup: (name: string) => Promise<void>;
   onRenameAgentGroup: (groupId: string, name: string) => Promise<void>;
   onDeleteAgentGroup: (groupId: string) => Promise<void>;
-  onAssignAgentToGroup: (agentId: string, groupId: string | null) => Promise<void>;
+  onAssignAgentToGroup: (agentId: string, groupId: string | null, beforeId: string | null) => Promise<void>;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({

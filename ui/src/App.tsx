@@ -1073,17 +1073,21 @@ export const App: React.FC = () => {
     );
   };
 
-  const handleAssignAgentToGroup = async (agentId: string, groupId: string | null) => {
-    if (!activeWorkspaceId) return;
-    const updated = await api.assignAgentToGroup(activeWorkspaceId, agentId, groupId);
-    setSnapshot((prev) =>
-      prev
-        ? {
-            ...prev,
-            agents: prev.agents.map((agent) => (agent.id === agentId ? updated : agent)),
-          }
-        : prev,
-    );
+  const handleAssignAgentToGroup = async (
+    agentId: string,
+    groupId: string | null,
+    beforeId: string | null,
+  ) => {
+    if (!activeWorkspaceId || snapshot?.workspace.id !== activeWorkspaceId) return;
+    const updated = await api.assignAgentToGroup(activeWorkspaceId, agentId, groupId, beforeId);
+    setSnapshot((prev) => {
+      if (prev?.workspace.id !== activeWorkspaceId) return prev;
+      const agents = prev.agents.filter((agent) => agent.id !== agentId);
+      if (agents.length === prev.agents.length) return prev;
+      const index = agents.findIndex((agent) => agent.id === beforeId);
+      agents.splice(index < 0 ? agents.length : index, 0, updated);
+      return { ...prev, agents };
+    });
   };
 
   const handleSaveGroup = async (input: CreateRoomInput, existingRoom?: Room | null) => {

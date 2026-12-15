@@ -762,9 +762,15 @@ async fn dispatch_api(
             #[derive(Deserialize)]
             struct Body {
                 group_id: Option<String>,
+                before_id: Option<String>,
             }
             let req: Body = parse_json_body(body)?;
-            let agent = runtime.assign_agent_to_group(ws_id, agent_id, req.group_id.as_deref())?;
+            let agent = runtime.assign_agent_to_group(
+                ws_id,
+                agent_id,
+                req.group_id.as_deref(),
+                req.before_id.as_deref(),
+            )?;
             Ok((200, serde_json::to_value(agent)?))
         }
         ("DELETE", [a, b, ws_id, d, agent_id])

@@ -15,6 +15,23 @@ import { getT, type Lang } from '../i18n';
 import type { Agent, AgentGroup, RoomAgentStats } from '../types';
 import { aggregateAgentStats, formatTokenCount } from './AgentInspectorModal';
 
+const agentDragType = 'application/x-airoom-agent';
+
+interface DropTarget {
+  groupId: string | null;
+  beforeId: string | null;
+}
+
+function insertionPoint(event: React.DragEvent): string | null {
+  const list = (event.target as Element).closest('[data-agent-rows]');
+  if (!list) return null;
+  for (const row of list.querySelectorAll<HTMLElement>('[data-agent-id]')) {
+    const { top, height } = row.getBoundingClientRect();
+    if (event.clientY < top + height / 2) return row.dataset.agentId!;
+  }
+  return null;
+}
+
 interface AgentListProps {
   lang: Lang;
   workspaceId: string | null;
@@ -31,7 +48,7 @@ interface AgentListProps {
   onCreateGroup: (name: string) => Promise<void>;
   onRenameGroup: (groupId: string, name: string) => Promise<void>;
   onDeleteGroup: (groupId: string) => Promise<void>;
-  onAssignAgent: (agentId: string, groupId: string | null) => Promise<void>;
+  onAssignAgent: (agentId: string, groupId: string | null, beforeId: string | null) => Promise<void>;
 }
 
 export const AgentList: React.FC<AgentListProps> = ({
@@ -57,11 +74,12 @@ export const AgentList: React.FC<AgentListProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setCreating(false);
+    setDropTarget(null);
     setEditingId(null);
     setName('');
     setError(null);
@@ -95,32 +113,40 @@ export const AgentList: React.FC<AgentListProps> = ({
     }
   };
 
-  const dropAgent = (event: React.DragEvent, groupId: string | null) => {
-    event.preventDefault();
-    setDropTarget(null);
-    const agentId = event.dataTransfer.getData('application/x-airoom-agent');
-    if (agentId && agents.some((agent) => agent.id === agentId)) {
-      void run(() => onAssignAgent(agentId, groupId));
-    }
-  };
-
-  const dropProps = (groupId: string | null) => ({
+  const dropProps = (groupId: string | null, members: Agent[]) => ({
     onDragOver: (event: React.DragEvent) => {
-      if (event.dataTransfer.types.includes('application/x-airoom-agent')) {
-        event.preventDefault();
-        event.dataTransfer.dropEffect = 'move';
-        setDropTarget(groupId ?? 'ungrouped');
+      if (!event.dataTransfer.types.includes(agentDragType)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      const beforeId = insertionPoint(event);
+      if (dropTarget?.groupId !== groupId || dropTarget.beforeId !== beforeId) {
+        setDropTarget({ groupId, beforeId });
       }
     },
     onDragLeave: (event: React.DragEvent) => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-        setDropTarget((current) => (current === (groupId ?? 'ungrouped') ? null : current));
+        setDropTarget((current) => (current?.groupId === groupId ? null : current));
       }
     },
-    onDrop: (event: React.DragEvent) => dropAgent(event, groupId),
+    onDrop: (event: React.DragEvent) => {
+      if (!event.dataTransfer.types.includes(agentDragType)) return;
+      event.preventDefault();
+      setDropTarget(null);
+      const agentId = event.dataTransfer.getData(agentDragType);
+      const beforeId = insertionPoint(event);
+      if (agentId === beforeId || !agents.some((agent) => agent.id === agentId)) return;
+      const index = members.findIndex((agent) => agent.id === agentId);
+      if (index >= 0 && (members[index + 1]?.id ?? null) === beforeId) return;
+      void run(() => onAssignAgent(agentId, groupId, beforeId));
+    },
   });
 
-  const renderAgent = (agent: Agent) => {
+  const renderAgent = (agent: Agent, index: number, members: Agent[]) => {
+    const showBefore = dropTarget?.beforeId === agent.id;
+    const showAfter =
+      dropTarget?.groupId === (agent.group_id ?? null) &&
+      dropTarget.beforeId === null &&
+      index === members.length - 1;
     const active = agent.dm_room_id === activeRoomId;
     const status = agentStatuses[agent.id] ?? 'idle';
     const unread = unreadByRoom[agent.dm_room_id] ?? 0;
@@ -129,13 +155,14 @@ export const AgentList: React.FC<AgentListProps> = ({
     return (
       <div
         key={agent.id}
+        data-agent-id={agent.id}
         draggable
         onDragStart={(event) => {
-          event.dataTransfer.setData('application/x-airoom-agent', agent.id);
+          event.dataTransfer.setData(agentDragType, agent.id);
           event.dataTransfer.effectAllowed = 'move';
         }}
         onDragEnd={() => setDropTarget(null)}
-        className={`group/agent flex items-center justify-between px-2 py-1.5 rounded-lg transition-colors cursor-grab active:cursor-grabbing ${
+        className={`group/agent relative flex items-center justify-between px-2 py-1.5 rounded-lg transition-colors cursor-grab active:cursor-grabbing ${
           active
             ? 'bg-blue-600/20 border border-blue-500/30'
             : unread > 0 || pendingCnt > 0
@@ -143,6 +170,11 @@ export const AgentList: React.FC<AgentListProps> = ({
               : 'hover:bg-slate-800/70'
         }`}
       >
+        {(showBefore || showAfter) && (
+          <span
+            className={`pointer-events-none absolute inset-x-1 h-0.5 rounded-full bg-blue-400 ${showBefore ? '-top-0.5' : '-bottom-0.5'}`}
+          />
+        )}
         <button
           type="button"
           onClick={() => onSelectRoom(agent.dm_room_id)}
@@ -282,7 +314,9 @@ export const AgentList: React.FC<AgentListProps> = ({
       {error && <div className="px-2 pb-2 text-[11px] text-rose-300 break-words">{error}</div>}
 
       {groups.length === 0 ? (
-        <div className="space-y-1">{agents.map(renderAgent)}</div>
+        <div data-agent-rows {...dropProps(null, agents)} className="space-y-1">
+          {agents.map(renderAgent)}
+        </div>
       ) : (
         <div className="space-y-2">
           {groups.map((group) => {
@@ -291,9 +325,9 @@ export const AgentList: React.FC<AgentListProps> = ({
             return (
               <section
                 key={group.id}
-                {...dropProps(group.id)}
+                {...dropProps(group.id, members)}
                 className={`rounded-lg py-0.5 transition-colors ${
-                  dropTarget === group.id ? 'bg-blue-500/15 ring-1 ring-blue-500/50' : ''
+                  dropTarget?.groupId === group.id ? 'bg-blue-500/15 ring-1 ring-blue-500/50' : ''
                 }`}
               >
                 <div className="group/header flex items-center px-1 min-h-6">
@@ -368,7 +402,7 @@ export const AgentList: React.FC<AgentListProps> = ({
                   )}
                 </div>
                 {!isCollapsed && (
-                  <div className="space-y-1 mt-0.5">
+                  <div data-agent-rows className="space-y-1 mt-0.5">
                     {members.length > 0 ? (
                       members.map(renderAgent)
                     ) : (
@@ -383,9 +417,9 @@ export const AgentList: React.FC<AgentListProps> = ({
           })}
 
           <section
-            {...dropProps(null)}
+            {...dropProps(null, ungrouped)}
             className={`rounded-lg py-0.5 transition-colors ${
-              dropTarget === 'ungrouped' ? 'bg-blue-500/15 ring-1 ring-blue-500/50' : ''
+              dropTarget?.groupId === null ? 'bg-blue-500/15 ring-1 ring-blue-500/50' : ''
             }`}
           >
             <button
@@ -403,7 +437,9 @@ export const AgentList: React.FC<AgentListProps> = ({
               <span>{t.ungroupedAgents}</span>
               <span className="text-slate-500">{ungrouped.length}</span>
             </button>
-            {!collapsed.ungrouped && <div className="space-y-1">{ungrouped.map(renderAgent)}</div>}
+            {!collapsed.ungrouped && (
+              <div data-agent-rows className="space-y-1">{ungrouped.map(renderAgent)}</div>
+            )}
           </section>
         </div>
       )}

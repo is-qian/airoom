@@ -370,12 +370,17 @@ export const api = {
           { method: 'DELETE' },
         ),
 
-  assignAgentToGroup: (workspaceId: string, agentId: string, groupId: string | null) =>
+  assignAgentToGroup: (
+    workspaceId: string,
+    agentId: string,
+    groupId: string | null,
+    beforeId: string | null,
+  ) =>
     isTauriEnv()
-      ? invoke<Agent>('assign_agent_to_group', { workspaceId, agentId, groupId })
+      ? invoke<Agent>('assign_agent_to_group', { workspaceId, agentId, groupId, beforeId })
       : apiFetch<Agent>(
           `/api/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/group`,
-          { method: 'POST', body: JSON.stringify({ group_id: groupId }) },
+          { method: 'POST', body: JSON.stringify({ group_id: groupId, before_id: beforeId }) },
         ),
 
   createRoom: (workspaceId: string, input: CreateRoomInput) =>

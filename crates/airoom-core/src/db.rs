@@ -267,6 +267,13 @@ impl WorkspaceDb {
             [],
         );
         let _ = conn.execute("ALTER TABLE agents ADD COLUMN group_id TEXT", []);
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agents') WHERE name = 'sidebar_order')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE agents ADD COLUMN sidebar_order INTEGER", [])?;
+        }
         let _ = conn.execute(
             "ALTER TABLE approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'approval'",
             [],
@@ -371,14 +378,23 @@ impl WorkspaceDb {
     }
 
     pub fn list_agents(&self) -> Result<Vec<Agent>> {
+        self.query_agents(false)
+    }
+
+    pub(crate) fn list_sidebar_agents(&self) -> Result<Vec<Agent>> {
+        self.query_agents(true)
+    }
+
+    fn query_agents(&self, sidebar: bool) -> Result<Vec<Agent>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, name, role, avatar, color, system_prompt, provider_id, model,
                     extra_cli_args, can_use_fs, can_use_shell, can_use_serial,
                     require_approval_for_write, dm_room_id, created_at, skill_ids_json, group_id
-             FROM agents ORDER BY created_at ASC",
+             FROM agents
+             ORDER BY CASE WHEN ?1 THEN sidebar_order END NULLS LAST, created_at, rowid",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map([sidebar], |row| {
             let skill_ids_json: String = row.get(15)?;
             Ok(Agent {
                 id: row.get(0)?,
@@ -491,10 +507,12 @@ impl WorkspaceDb {
         &self,
         agent_id: &str,
         group_id: Option<&str>,
+        before_id: Option<&str>,
     ) -> Result<Agent> {
-        let conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
         if let Some(group_id) = group_id {
-            let exists = conn.query_row(
+            let exists = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_groups WHERE id = ?1)",
                 params![group_id],
                 |row| row.get::<_, bool>(0),
@@ -503,13 +521,39 @@ impl WorkspaceDb {
                 return Err(AiRoomError::InvalidInput("Agent group not found".into()));
             }
         }
-        let changed = conn.execute(
+        let changed = tx.execute(
             "UPDATE agents SET group_id = ?2 WHERE id = ?1",
             params![agent_id, group_id],
         )?;
         if changed == 0 {
             return Err(AiRoomError::InvalidInput("Agent not found".into()));
         }
+        let mut agents = tx
+            .prepare(
+                "SELECT id, group_id IS ?2 FROM agents WHERE id != ?1
+                 ORDER BY sidebar_order NULLS LAST, created_at, rowid",
+            )?
+            .query_map(params![agent_id, group_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let index = match before_id {
+            Some(target) => agents
+                .iter()
+                .position(|(id, in_group)| *in_group && id == target)
+                .ok_or_else(|| AiRoomError::InvalidInput("Invalid insertion target".into()))?,
+            None => agents.len(),
+        };
+        agents.insert(index, (agent_id.to_owned(), true));
+        {
+            let mut update = tx.prepare(
+                "UPDATE agents SET sidebar_order = ?2 WHERE id = ?1 AND sidebar_order IS NOT ?2",
+            )?;
+            for (position, (id, _)) in agents.iter().enumerate() {
+                update.execute(params![id, position])?;
+            }
+        }
+        tx.commit()?;
         drop(conn);
         self.get_agent(agent_id)?
             .ok_or_else(|| AiRoomError::InvalidInput("Agent not found".into()))

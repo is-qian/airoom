@@ -370,6 +370,52 @@ async fn dm_and_group_creation_and_pause_control() {
 }
 
 #[tokio::test]
+async fn sidebar_order_persists_across_groups_and_reopen() {
+    let (global, ws, _other, rt) = make_runtime();
+    let snap = rt.open_workspace(ws.path()).unwrap();
+    let workspace = &snap.workspace.id;
+    let ids = |agents: &[airoom_core::models::Agent], group: Option<&str>| {
+        agents
+            .iter()
+            .filter(|a| a.group_id.as_deref() == group)
+            .map(|a| a.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut expected = ids(&snap.agents, None);
+    let first = expected.remove(0);
+    let last = expected.pop().unwrap();
+    rt.assign_agent_to_group(workspace, &last, None, Some(&first))
+        .unwrap();
+    rt.assign_agent_to_group(workspace, &first, None, None)
+        .unwrap();
+    let moved = rt.get_workspace_snapshot(workspace).unwrap();
+    assert_eq!(moved.agents.first().unwrap().id, last);
+    assert_eq!(moved.agents.last().unwrap().id, first);
+
+    let group = rt.create_agent_group(workspace, "Team").unwrap();
+    let target = Some(group.id.as_str());
+    rt.assign_agent_to_group(workspace, &first, target, None)
+        .unwrap();
+    rt.assign_agent_to_group(workspace, &last, target, Some(&first))
+        .unwrap();
+    rt.assign_agent_to_group(workspace, &first, target, Some(&last))
+        .unwrap();
+    assert!(rt
+        .assign_agent_to_group(workspace, &first, None, Some(&last))
+        .is_err());
+    assert!(rt
+        .assign_agent_to_group(workspace, &last, None, Some(&last))
+        .is_err());
+
+    drop(rt);
+    let store = ConfigStore::with_global_dir(global.path().to_path_buf()).unwrap();
+    let reopened = AppRuntime::with_config_store(store).unwrap();
+    let agents = reopened.open_workspace(ws.path()).unwrap().agents;
+    assert_eq!(ids(&agents, target), vec![first, last]);
+    assert_eq!(ids(&agents, None), expected);
+}
+
+#[tokio::test]
 async fn agent_groups_preserve_membership_and_release_agents_on_delete() {
     let (_g, ws1, _ws2, rt) = make_runtime();
     let snap = rt.open_workspace(ws1.path()).unwrap();
@@ -379,7 +425,7 @@ async fn agent_groups_preserve_membership_and_release_agents_on_delete() {
         .create_agent_group(&snap.workspace.id, "Firmware")
         .unwrap();
     let assigned = rt
-        .assign_agent_to_group(&snap.workspace.id, &agent.id, Some(&group.id))
+        .assign_agent_to_group(&snap.workspace.id, &agent.id, Some(&group.id), None)
         .unwrap();
     assert_eq!(assigned.group_id.as_deref(), Some(group.id.as_str()));
 
