@@ -6,12 +6,10 @@ import {
   MessageSquarePlus,
   PauseCircle,
   Search,
-  Settings2,
-  UserPlus,
 } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
-import type { Agent, Room, RoomAgentStats, SearchHit, WorkspaceInfo } from '../types';
-import { aggregateAgentStats, formatTokenCount } from './AgentInspectorModal';
+import type { Agent, AgentGroup, Room, RoomAgentStats, SearchHit, WorkspaceInfo } from '../types';
+import { AgentList } from './AgentList';
 import { resolveWorkspaceColor } from './WorkspaceRail';
 
 interface SidebarProps {
@@ -20,6 +18,7 @@ interface SidebarProps {
   workspace: WorkspaceInfo | null;
   rooms: Room[];
   agents: Agent[];
+  agentGroups: AgentGroup[];
   activeRoomId: string | null;
   agentStatuses: Record<string, string>;
   roomAgentStats: RoomAgentStats[];
@@ -36,6 +35,10 @@ interface SidebarProps {
   onOpenCreateGroup: () => void;
   onOpenAddAgent: () => void;
   onEditAgent: (agent: Agent) => void;
+  onCreateAgentGroup: (name: string) => Promise<void>;
+  onRenameAgentGroup: (groupId: string, name: string) => Promise<void>;
+  onDeleteAgentGroup: (groupId: string) => Promise<void>;
+  onAssignAgentToGroup: (agentId: string, groupId: string | null) => Promise<void>;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -44,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   workspace,
   rooms,
   agents,
+  agentGroups,
   activeRoomId,
   agentStatuses,
   roomAgentStats,
@@ -60,6 +64,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenCreateGroup,
   onOpenAddAgent,
   onEditAgent,
+  onCreateAgentGroup,
+  onRenameAgentGroup,
+  onDeleteAgentGroup,
+  onAssignAgentToGroup,
 }) => {
   const t = getT(lang);
   const groupRooms = rooms.filter((r) => r.kind === 'group');
@@ -213,123 +221,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
 
-          {/* Direct Message Agents */}
-          <div>
-            <div className="flex items-center justify-between px-2 mb-1.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                {t.aiAgentsDm(agents.length)}
-              </span>
-              <button
-                type="button"
-                onClick={onOpenAddAgent}
-                title={t.addAgent}
-                className="text-slate-400 hover:text-white p-0.5 rounded hover:bg-slate-800 cursor-pointer"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="space-y-1">
-              {agents.map((agent) => {
-                const active = agent.dm_room_id === activeRoomId;
-                const status = agentStatuses[agent.id] ?? 'idle';
-                const unread = unreadByRoom[agent.dm_room_id] ?? 0;
-                const pendingCnt = pendingApprovalRoomIds[agent.dm_room_id] ?? 0;
-                const dmStats = aggregateAgentStats(
-                  roomAgentStats,
-                  agent.id,
-                  agent.dm_room_id,
-                );
-                return (
-                  <div
-                    key={agent.id}
-                    className={`group flex items-center justify-between px-2 py-1.5 rounded-lg transition-colors ${
-                      active
-                        ? 'bg-blue-600/20 border border-blue-500/30'
-                        : unread > 0 || pendingCnt > 0
-                          ? 'bg-slate-800/40 hover:bg-slate-800/80'
-                          : 'hover:bg-slate-800/70'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectRoom(agent.dm_room_id)}
-                      className="flex-1 flex items-center gap-2 text-left min-w-0 cursor-pointer"
-                    >
-                      <span
-                        className="w-7 h-7 rounded-lg flex items-center justify-center text-sm shrink-0 relative"
-                        style={{ backgroundColor: `${agent.color}25`, border: `1px solid ${agent.color}55` }}
-                      >
-                        {agent.avatar}
-                        <span
-                          className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-900 ${
-                            status === 'thinking'
-                              ? 'bg-amber-400 animate-pulse'
-                              : status === 'waiting_approval'
-                                ? 'bg-rose-500 animate-pulse'
-                                : 'bg-emerald-400'
-                          }`}
-                        />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium text-slate-100 truncate">
-                          {agent.name}
-                        </div>
-                        <div className="text-[10px] text-slate-300 truncate">
-                          {status === 'thinking'
-                            ? t.statusThinking
-                            : status === 'waiting_approval'
-                              ? t.statusWaitingApproval
-                              : agent.role}
-                        </div>
-                        {dmStats && (
-                          <div
-                            className="text-[10px] text-slate-400 font-mono truncate mt-0.5"
-                            title={`Context: ${dmStats.last_context_tokens.toLocaleString()} / ${dmStats.context_window.toLocaleString()} · Consumed (all rooms): ${dmStats.total_tokens_consumed.toLocaleString()} tok (${dmStats.turn_count} turns)`}
-                          >
-                            {dmStats.is_estimated ? '~' : ''}ctx{' '}
-                            {formatTokenCount(dmStats.last_context_tokens)}/
-                            {formatTokenCount(dmStats.context_window)} (
-                            {dmStats.context_window > 0
-                              ? Math.min(
-                                  100,
-                                  Math.round(
-                                    (dmStats.last_context_tokens / dmStats.context_window) * 100,
-                                  ),
-                                )
-                              : 0}
-                            %) · {formatTokenCount(dmStats.total_tokens_consumed)} tok
-                          </div>
-                        )}
-                      </div>
-                      {(unread > 0 || pendingCnt > 0) && !active && (
-                        <span className="flex items-center gap-1 shrink-0 mr-1">
-                          {pendingCnt > 0 && (
-                            <span
-                              title={t.pendingApprovalsTitle(pendingCnt)}
-                              className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"
-                            />
-                          )}
-                          {unread > 0 && (
-                            <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shadow">
-                              {unread > 99 ? '99+' : unread}
-                            </span>
-                          )}
-                        </span>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onEditAgent(agent)}
-                      title={t.configureAgent}
-                      className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-white p-1 rounded hover:bg-slate-700/60 transition-opacity cursor-pointer"
-                    >
-                      <Settings2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <AgentList
+            lang={lang}
+            workspaceId={workspace?.id ?? null}
+            agents={agents}
+            groups={agentGroups}
+            activeRoomId={activeRoomId}
+            agentStatuses={agentStatuses}
+            roomAgentStats={roomAgentStats}
+            unreadByRoom={unreadByRoom}
+            pendingApprovalRoomIds={pendingApprovalRoomIds}
+            onSelectRoom={onSelectRoom}
+            onOpenAddAgent={onOpenAddAgent}
+            onEditAgent={onEditAgent}
+            onCreateGroup={onCreateAgentGroup}
+            onRenameGroup={onRenameAgentGroup}
+            onDeleteGroup={onDeleteAgentGroup}
+            onAssignAgent={onAssignAgentToGroup}
+          />
         </div>
       )}
     </aside>

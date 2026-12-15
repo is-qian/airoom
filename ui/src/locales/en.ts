@@ -38,6 +38,12 @@ export const enMessages: TranslationMessages = {
   statusThinking: 'Thinking / executing...',
   statusWaitingApproval: 'Awaiting your approval',
   configureAgent: 'Configure this AI member',
+  createAgentGroup: 'Create agent group',
+  renameAgentGroup: 'Rename group',
+  deleteAgentGroup: 'Delete group and move agents to Ungrouped',
+  agentGroupNamePlaceholder: 'Group name',
+  ungroupedAgents: 'Ungrouped',
+  emptyAgentGroup: 'Drag an agent here',
 
   // ChatArea
   selectOrCreateRoom: 'Select or create a workspace chat room',

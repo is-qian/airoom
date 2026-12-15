@@ -1034,6 +1034,58 @@ export const App: React.FC = () => {
     await loadWorkspace(activeWorkspaceId);
   };
 
+  const handleCreateAgentGroup = async (name: string) => {
+    if (!activeWorkspaceId) return;
+    const group = await api.createAgentGroup(activeWorkspaceId, name);
+    setSnapshot((prev) =>
+      prev ? { ...prev, agent_groups: [...(prev.agent_groups ?? []), group] } : prev,
+    );
+  };
+
+  const handleRenameAgentGroup = async (groupId: string, name: string) => {
+    if (!activeWorkspaceId) return;
+    const group = await api.renameAgentGroup(activeWorkspaceId, groupId, name);
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            agent_groups: (prev.agent_groups ?? []).map((item) =>
+              item.id === groupId ? group : item,
+            ),
+          }
+        : prev,
+    );
+  };
+
+  const handleDeleteAgentGroup = async (groupId: string) => {
+    if (!activeWorkspaceId) return;
+    await api.deleteAgentGroup(activeWorkspaceId, groupId);
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            agent_groups: (prev.agent_groups ?? []).filter((group) => group.id !== groupId),
+            agents: prev.agents.map((agent) =>
+              agent.group_id === groupId ? { ...agent, group_id: null } : agent,
+            ),
+          }
+        : prev,
+    );
+  };
+
+  const handleAssignAgentToGroup = async (agentId: string, groupId: string | null) => {
+    if (!activeWorkspaceId) return;
+    const updated = await api.assignAgentToGroup(activeWorkspaceId, agentId, groupId);
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            agents: prev.agents.map((agent) => (agent.id === agentId ? updated : agent)),
+          }
+        : prev,
+    );
+  };
+
   const handleSaveGroup = async (input: CreateRoomInput, existingRoom?: Room | null) => {
     if (!activeWorkspaceId) return;
     if (existingRoom) {
@@ -1312,6 +1364,7 @@ export const App: React.FC = () => {
         workspace={snapshot?.workspace ?? null}
         rooms={snapshot?.rooms ?? []}
         agents={snapshot?.agents ?? []}
+        agentGroups={snapshot?.agent_groups ?? []}
         activeRoomId={activeRoomId}
         agentStatuses={agentStatuses}
         roomAgentStats={snapshot?.room_agent_stats ?? []}
@@ -1328,6 +1381,10 @@ export const App: React.FC = () => {
         onOpenCreateGroup={() => setEditingGroup(null)}
         onOpenAddAgent={() => setEditingAgent(null)}
         onEditAgent={(agent) => setEditingAgent(agent)}
+        onCreateAgentGroup={handleCreateAgentGroup}
+        onRenameAgentGroup={handleRenameAgentGroup}
+        onDeleteAgentGroup={handleDeleteAgentGroup}
+        onAssignAgentToGroup={handleAssignAgentToGroup}
       />
 
       <div

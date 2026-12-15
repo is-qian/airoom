@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use airoom_core::models::{
-    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, FeishuConfig,
+    Agent, AgentGroup, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, FeishuConfig,
     FeishuStatus, GitDiffFile, GitMergeResult, GitStatusResponse, GlobalConfig, Message,
     ProjectDirectory, ProjectEntry, ProjectFilePreview, RemoteServerStatus, Room, SearchHit,
     SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus, UpdateCheckResult,
@@ -366,6 +366,56 @@ fn delete_agent(
     state
         .runtime
         .delete_agent(&workspace_id, &agent_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_agent_group(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    name: String,
+) -> Result<AgentGroup, String> {
+    state
+        .runtime
+        .create_agent_group(&workspace_id, &name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rename_agent_group(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    group_id: String,
+    name: String,
+) -> Result<AgentGroup, String> {
+    state
+        .runtime
+        .rename_agent_group(&workspace_id, &group_id, &name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_agent_group(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    group_id: String,
+) -> Result<(), String> {
+    state
+        .runtime
+        .delete_agent_group(&workspace_id, &group_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn assign_agent_to_group(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    agent_id: String,
+    group_id: Option<String>,
+) -> Result<Agent, String> {
+    state
+        .runtime
+        .assign_agent_to_group(&workspace_id, &agent_id, group_id.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -1044,6 +1094,10 @@ fn main() {
             send_message,
             upsert_agent,
             delete_agent,
+            create_agent_group,
+            rename_agent_group,
+            delete_agent_group,
+            assign_agent_to_group,
             create_room,
             update_room,
             delete_room,

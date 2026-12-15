@@ -189,6 +189,14 @@ export interface Agent {
   require_approval_for_write: boolean;
   dm_room_id: string;
   created_at: string;
+  group_id?: string | null;
+}
+
+export interface AgentGroup {
+  id: string;
+  name: string;
+  sort_order: number;
+  created_at: string;
 }
 
 export interface UpsertAgentInput {
@@ -455,6 +463,7 @@ export interface TerminalStatus {
 export interface WorkspaceSnapshot {
   workspace: WorkspaceInfo;
   agents: Agent[];
+  agent_groups?: AgentGroup[];
   rooms: Room[];
   pending_approvals: ApprovalRequest[];
   serial_status: SerialSessionStatus | null;

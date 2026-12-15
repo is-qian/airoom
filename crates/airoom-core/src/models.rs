@@ -442,6 +442,16 @@ pub struct Agent {
     pub require_approval_for_write: bool,
     pub dm_room_id: String,
     pub created_at: String,
+    #[serde(default)]
+    pub group_id: Option<String>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentGroup {
+    pub id: String,
+    pub name: String,
+    pub sort_order: i64,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -780,6 +790,8 @@ pub struct GitMergeResult {
 pub struct WorkspaceSnapshot {
     pub workspace: WorkspaceInfo,
     pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub agent_groups: Vec<AgentGroup>,
     pub rooms: Vec<Room>,
     pub pending_approvals: Vec<ApprovalRequest>,
     pub serial_status: Option<SerialSessionStatus>,

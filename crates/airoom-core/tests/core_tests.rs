@@ -237,6 +237,62 @@ async fn dm_and_group_creation_and_pause_control() {
 }
 
 #[tokio::test]
+async fn agent_groups_preserve_membership_and_release_agents_on_delete() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    let agent = snap.agents[0].clone();
+
+    let group = rt
+        .create_agent_group(&snap.workspace.id, "Firmware")
+        .unwrap();
+    let assigned = rt
+        .assign_agent_to_group(&snap.workspace.id, &agent.id, Some(&group.id))
+        .unwrap();
+    assert_eq!(assigned.group_id.as_deref(), Some(group.id.as_str()));
+
+    let renamed = rt
+        .rename_agent_group(&snap.workspace.id, &group.id, "Embedded")
+        .unwrap();
+    assert_eq!(renamed.name, "Embedded");
+
+    let saved = rt
+        .upsert_agent(
+            &snap.workspace.id,
+            UpsertAgentInput {
+                id: Some(agent.id.clone()),
+                name: agent.name.clone(),
+                role: agent.role.clone(),
+                avatar: agent.avatar.clone(),
+                color: agent.color.clone(),
+                system_prompt: agent.system_prompt.clone(),
+                provider_id: agent.provider_id.clone(),
+                model: agent.model.clone(),
+                extra_cli_args: agent.extra_cli_args.clone(),
+                can_use_fs: agent.can_use_fs,
+                can_use_shell: agent.can_use_shell,
+                can_use_serial: agent.can_use_serial,
+                require_approval_for_write: agent.require_approval_for_write,
+            },
+        )
+        .unwrap();
+    assert_eq!(saved.group_id.as_deref(), Some(group.id.as_str()));
+
+    rt.delete_agent_group(&snap.workspace.id, &group.id)
+        .unwrap();
+    let updated = rt.get_workspace_snapshot(&snap.workspace.id).unwrap();
+    assert!(updated.agent_groups.is_empty());
+    assert_eq!(
+        updated
+            .agents
+            .iter()
+            .find(|item| item.id == agent.id)
+            .unwrap()
+            .group_id,
+        None
+    );
+}
+
+#[tokio::test]
 async fn approval_gate_handles_serial_write_and_pty_pair() {
     let (_g, ws1, ws2, rt) = make_runtime();
     let snap1 = rt.open_workspace(ws1.path()).unwrap();

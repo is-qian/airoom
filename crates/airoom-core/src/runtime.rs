@@ -8,7 +8,7 @@ use crate::media::{
     decode_base64, encode_base64, hydrate_message_attachments, strip_data_url_prefix,
 };
 use crate::models::{
-    Agent, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, FeishuConfig,
+    Agent, AgentGroup, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, FeishuConfig,
     FeishuStatus, GitDiffFile, GitMergeResult, GitStatusResponse, GlobalConfig, Message,
     ProjectDirectory, ProjectEntry, ProjectFilePreview, ProviderKind, Room, RoomAgentStats,
     RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus,
@@ -727,6 +727,7 @@ impl AppRuntime {
             .find(|w| w.id == ws_rt.info.id)
             .unwrap_or_else(|| ws_rt.info.clone());
         let agents = ws_rt.db.list_agents()?;
+        let agent_groups = ws_rt.db.list_agent_groups()?;
         let rooms = ws_rt.db.list_rooms()?;
         let pending_approvals = ws_rt.db.list_pending_approvals()?;
         let serial_status = self.serial_manager.status_for_workspace(&ws_rt.info.id);
@@ -777,6 +778,7 @@ impl AppRuntime {
         Ok(WorkspaceSnapshot {
             workspace: latest_info,
             agents,
+            agent_groups,
             rooms,
             pending_approvals,
             serial_status,
@@ -889,6 +891,40 @@ impl AppRuntime {
             }
         }
         ws_rt.db.delete_agent(agent_id)
+    }
+
+    pub fn create_agent_group(&self, workspace_id: &str, name: &str) -> Result<AgentGroup> {
+        self.get_or_load_workspace(workspace_id)?
+            .db
+            .create_agent_group(name)
+    }
+
+    pub fn rename_agent_group(
+        &self,
+        workspace_id: &str,
+        group_id: &str,
+        name: &str,
+    ) -> Result<AgentGroup> {
+        self.get_or_load_workspace(workspace_id)?
+            .db
+            .rename_agent_group(group_id, name)
+    }
+
+    pub fn delete_agent_group(&self, workspace_id: &str, group_id: &str) -> Result<()> {
+        self.get_or_load_workspace(workspace_id)?
+            .db
+            .delete_agent_group(group_id)
+    }
+
+    pub fn assign_agent_to_group(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+        group_id: Option<&str>,
+    ) -> Result<Agent> {
+        self.get_or_load_workspace(workspace_id)?
+            .db
+            .assign_agent_to_group(agent_id, group_id)
     }
 
     pub fn create_room(&self, workspace_id: &str, input: CreateRoomInput) -> Result<Room> {

@@ -725,6 +725,43 @@ async fn dispatch_api(
             let agent = runtime.upsert_agent(ws_id, input)?;
             Ok((200, serde_json::to_value(agent)?))
         }
+        ("POST", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "agent-groups" => {
+            #[derive(Deserialize)]
+            struct Body {
+                name: String,
+            }
+            let req: Body = parse_json_body(body)?;
+            let group = runtime.create_agent_group(ws_id, &req.name)?;
+            Ok((200, serde_json::to_value(group)?))
+        }
+        ("PUT", [a, b, ws_id, d, group_id])
+            if a == "api" && b == "workspaces" && d == "agent-groups" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                name: String,
+            }
+            let req: Body = parse_json_body(body)?;
+            let group = runtime.rename_agent_group(ws_id, group_id, &req.name)?;
+            Ok((200, serde_json::to_value(group)?))
+        }
+        ("DELETE", [a, b, ws_id, d, group_id])
+            if a == "api" && b == "workspaces" && d == "agent-groups" =>
+        {
+            runtime.delete_agent_group(ws_id, group_id)?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("POST", [a, b, ws_id, d, agent_id, f])
+            if a == "api" && b == "workspaces" && d == "agents" && f == "group" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                group_id: Option<String>,
+            }
+            let req: Body = parse_json_body(body)?;
+            let agent = runtime.assign_agent_to_group(ws_id, agent_id, req.group_id.as_deref())?;
+            Ok((200, serde_json::to_value(agent)?))
+        }
         ("DELETE", [a, b, ws_id, d, agent_id])
             if a == "api" && b == "workspaces" && d == "agents" =>
         {

@@ -36,6 +36,12 @@ export interface TranslationMessages {
   statusThinking: string;
   statusWaitingApproval: string;
   configureAgent: string;
+  createAgentGroup: string;
+  renameAgentGroup: string;
+  deleteAgentGroup: string;
+  agentGroupNamePlaceholder: string;
+  ungroupedAgents: string;
+  emptyAgentGroup: string;
 
   // ChatArea
   selectOrCreateRoom: string;

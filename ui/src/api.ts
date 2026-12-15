@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import type {
   Agent,
+  AgentGroup,
   AgentTurnTrace,
   AppUpdateInfo,
   ApplyUpdateResult,
@@ -337,6 +338,38 @@ export const api = {
       : apiFetch<void>(
           `/api/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}`,
           { method: 'DELETE' },
+        ),
+
+  createAgentGroup: (workspaceId: string, name: string) =>
+    isTauriEnv()
+      ? invoke<AgentGroup>('create_agent_group', { workspaceId, name })
+      : apiFetch<AgentGroup>(`/api/workspaces/${encodeURIComponent(workspaceId)}/agent-groups`, {
+          method: 'POST',
+          body: JSON.stringify({ name }),
+        }),
+
+  renameAgentGroup: (workspaceId: string, groupId: string, name: string) =>
+    isTauriEnv()
+      ? invoke<AgentGroup>('rename_agent_group', { workspaceId, groupId, name })
+      : apiFetch<AgentGroup>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/agent-groups/${encodeURIComponent(groupId)}`,
+          { method: 'PUT', body: JSON.stringify({ name }) },
+        ),
+
+  deleteAgentGroup: (workspaceId: string, groupId: string) =>
+    isTauriEnv()
+      ? invoke<void>('delete_agent_group', { workspaceId, groupId })
+      : apiFetch<void>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/agent-groups/${encodeURIComponent(groupId)}`,
+          { method: 'DELETE' },
+        ),
+
+  assignAgentToGroup: (workspaceId: string, agentId: string, groupId: string | null) =>
+    isTauriEnv()
+      ? invoke<Agent>('assign_agent_to_group', { workspaceId, agentId, groupId })
+      : apiFetch<Agent>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/group`,
+          { method: 'POST', body: JSON.stringify({ group_id: groupId }) },
         ),
 
   createRoom: (workspaceId: string, input: CreateRoomInput) =>

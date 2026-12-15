@@ -1,6 +1,6 @@
 use crate::error::{AiRoomError, Result};
 use crate::models::{
-    Agent, AgentTemplate, AgentTurnTrace, ApprovalRequest, ApprovalStatus, Attachment,
+    Agent, AgentGroup, AgentTemplate, AgentTurnTrace, ApprovalRequest, ApprovalStatus, Attachment,
     ContextMessageSnapshot, CreateRoomInput, GlobalConfig, Message, PromptOption, Room,
     RoomAgentStats, RoomKind, RoutingMode, SearchHit, SenderKind, TokenUsage, ToolCallRecord,
     TraceStep, UpsertAgentInput,
@@ -111,6 +111,13 @@ impl WorkspaceDb {
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS agent_groups (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS rooms (
                 id TEXT PRIMARY KEY,
                 kind TEXT NOT NULL,
@@ -210,6 +217,7 @@ impl WorkspaceDb {
             "ALTER TABLE agents ADD COLUMN extra_cli_args TEXT NOT NULL DEFAULT ''",
             [],
         );
+        let _ = conn.execute("ALTER TABLE agents ADD COLUMN group_id TEXT", []);
         let _ = conn.execute(
             "ALTER TABLE approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'approval'",
             [],
@@ -326,7 +334,7 @@ impl WorkspaceDb {
         let mut stmt = conn.prepare(
             "SELECT id, name, role, avatar, color, system_prompt, provider_id, model,
                     extra_cli_args, can_use_fs, can_use_shell, can_use_serial,
-                    require_approval_for_write, dm_room_id, created_at
+                    require_approval_for_write, dm_room_id, created_at, group_id
              FROM agents ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -346,6 +354,7 @@ impl WorkspaceDb {
                 require_approval_for_write: row.get::<_, i64>(12)? != 0,
                 dm_room_id: row.get(13)?,
                 created_at: row.get(14)?,
+                group_id: row.get(15)?,
             })
         })?;
         let mut out = Vec::new();
@@ -353,6 +362,114 @@ impl WorkspaceDb {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn list_agent_groups(&self) -> Result<Vec<AgentGroup>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, sort_order, created_at FROM agent_groups
+             ORDER BY sort_order ASC, created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(AgentGroup {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                sort_order: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?;
+        let mut groups = Vec::new();
+        for row in rows {
+            groups.push(row?);
+        }
+        Ok(groups)
+    }
+
+    pub fn create_agent_group(&self, name: &str) -> Result<AgentGroup> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AiRoomError::InvalidInput("Group name cannot be empty".into()));
+        }
+        let group = AgentGroup {
+            id: Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            sort_order: Utc::now().timestamp_millis(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO agent_groups (id, name, sort_order, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![group.id, group.name, group.sort_order, group.created_at],
+        )?;
+        Ok(group)
+    }
+
+    pub fn rename_agent_group(&self, group_id: &str, name: &str) -> Result<AgentGroup> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AiRoomError::InvalidInput("Group name cannot be empty".into()));
+        }
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE agent_groups SET name = ?2 WHERE id = ?1",
+            params![group_id, name],
+        )?;
+        if changed == 0 {
+            return Err(AiRoomError::InvalidInput("Agent group not found".into()));
+        }
+        conn.query_row(
+            "SELECT id, name, sort_order, created_at FROM agent_groups WHERE id = ?1",
+            params![group_id],
+            |row| {
+                Ok(AgentGroup {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    sort_order: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn delete_agent_group(&self, group_id: &str) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE agents SET group_id = NULL WHERE group_id = ?1",
+            params![group_id],
+        )?;
+        tx.execute("DELETE FROM agent_groups WHERE id = ?1", params![group_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn assign_agent_to_group(
+        &self,
+        agent_id: &str,
+        group_id: Option<&str>,
+    ) -> Result<Agent> {
+        let conn = self.conn.lock().unwrap();
+        if let Some(group_id) = group_id {
+            let exists = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_groups WHERE id = ?1)",
+                params![group_id],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !exists {
+                return Err(AiRoomError::InvalidInput("Agent group not found".into()));
+            }
+        }
+        let changed = conn.execute(
+            "UPDATE agents SET group_id = ?2 WHERE id = ?1",
+            params![agent_id, group_id],
+        )?;
+        if changed == 0 {
+            return Err(AiRoomError::InvalidInput("Agent not found".into()));
+        }
+        drop(conn);
+        self.get_agent(agent_id)?
+            .ok_or_else(|| AiRoomError::InvalidInput("Agent not found".into()))
     }
 
     pub fn get_agent(&self, agent_id: &str) -> Result<Option<Agent>> {
@@ -365,15 +482,15 @@ impl WorkspaceDb {
         let conn = self.conn.lock().unwrap();
 
         if let Some(existing_id) = input.id.as_deref() {
-            let existing: Option<(String, String)> = conn
+            let existing: Option<(String, String, Option<String>)> = conn
                 .query_row(
-                    "SELECT dm_room_id, created_at FROM agents WHERE id = ?1",
+                    "SELECT dm_room_id, created_at, group_id FROM agents WHERE id = ?1",
                     params![existing_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
 
-            if let Some((dm_room_id, created_at)) = existing {
+            if let Some((dm_room_id, created_at, group_id)) = existing {
                 conn.execute(
                     "UPDATE agents
                      SET name = ?2, role = ?3, avatar = ?4, color = ?5, system_prompt = ?6,
@@ -420,6 +537,7 @@ impl WorkspaceDb {
                     require_approval_for_write: input.require_approval_for_write,
                     dm_room_id,
                     created_at,
+                    group_id,
                 });
             }
         }
@@ -503,6 +621,7 @@ impl WorkspaceDb {
             require_approval_for_write: input.require_approval_for_write,
             dm_room_id,
             created_at: now,
+            group_id: None,
         })
     }
 

@@ -38,6 +38,12 @@ export const zhCnMessages: TranslationMessages = {
   statusThinking: '思考/执行中...',
   statusWaitingApproval: '等待你的审批',
   configureAgent: '配置该 AI 成员',
+  createAgentGroup: '新建员工分组',
+  renameAgentGroup: '重命名分组',
+  deleteAgentGroup: '删除分组，员工移到未分组',
+  agentGroupNamePlaceholder: '输入分组名称',
+  ungroupedAgents: '未分组',
+  emptyAgentGroup: '拖动员工到这里',
 
   // ChatArea
   selectOrCreateRoom: '请选择或创建一个工作区聊天室',
