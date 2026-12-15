@@ -1,5 +1,5 @@
 use crate::cli_protocols::{
-    run_bidirectional_cli_turn, CliInteractionRequest, CliTurnContext, InteractionDecision,
+    run_bidirectional_cli_turn, CliEvent, CliTurnContext, InteractionDecision,
 };
 use crate::config::ConfigStore;
 use crate::db::WorkspaceDb;
@@ -20,7 +20,7 @@ use crate::tools::serial::SerialManager;
 use chrono::Utc;
 use dashmap::DashMap;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -521,7 +521,7 @@ impl RoomOrchestrator {
             stderr_log: String::new(),
             created_at: Utc::now().to_rfc3339(),
         };
-        let _ = self.db.upsert_agent_trace(&running_trace);
+        self.db.insert_agent_trace(&running_trace)?;
 
         for _step in 0..6 {
             if cancel.is_cancelled() {
@@ -659,7 +659,7 @@ impl RoomOrchestrator {
                         stderr_log: String::new(),
                         created_at: Utc::now().to_rfc3339(),
                     };
-                    let _ = self.db.upsert_agent_trace(&err_trace);
+                    let _ = self.db.update_agent_trace(&err_trace);
                     return Err(e);
                 }
             };
@@ -1006,7 +1006,7 @@ impl RoomOrchestrator {
             stderr_log,
             created_at: Utc::now().to_rfc3339(),
         };
-        let _ = self.db.upsert_agent_trace(&trace);
+        let _ = self.db.update_agent_trace(&trace);
         if let Ok(stats) = self.db.record_room_agent_usage(room_id, agent_id, &usage) {
             let _ = self.event_tx.send(RuntimeEvent::AgentUsageUpdated {
                 workspace_id: self.workspace_id.clone(),
@@ -1056,11 +1056,8 @@ impl RoomOrchestrator {
             stderr_log: String::new(),
             created_at: Utc::now().to_rfc3339(),
         };
-        let _ = self.db.upsert_agent_trace(&running_trace);
-        let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<String>();
-        let (tool_tx, mut tool_rx) = mpsc::unbounded_channel::<ToolCallRecord>();
-        let (interaction_tx, mut interaction_rx) =
-            mpsc::unbounded_channel::<CliInteractionRequest>();
+        self.db.insert_agent_trace(&running_trace)?;
+        let (event_tx, mut event_rx) = mpsc::channel::<CliEvent>(128);
 
         let msg_id = Uuid::new_v4().to_string();
         let ws_id = self.workspace_id.clone();
@@ -1070,9 +1067,15 @@ impl RoomOrchestrator {
         let agent_clone = agent.clone();
         let pending_map = Arc::clone(&self.pending_interactions);
         let stream_msg_id = msg_id.clone();
+        let trace_cancel = cancel.clone();
 
         let forwarder = tokio::spawn(async move {
             let mut created = false;
+            let mut live_trace = running_trace;
+            let mut step_indices: HashMap<String, usize> = HashMap::new();
+            let mut trace_dirty = false;
+            let mut flush_timer = tokio::time::interval(std::time::Duration::from_millis(400));
+            flush_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut msg = Message {
                 id: stream_msg_id.clone(),
                 room_id: rm_id.clone(),
@@ -1097,10 +1100,28 @@ impl RoomOrchestrator {
                 }
             };
 
+            let persist_trace = |trace: &mut AgentTurnTrace| {
+                if !trace_cancel.is_cancelled() {
+                    trace.duration_ms = turn_started.elapsed().as_millis() as u64;
+                    let _ = db_clone.update_agent_trace(trace);
+                }
+            };
+
             loop {
-                tokio::select! {
-                    maybe_delta = delta_rx.recv() => {
-                        let Some(delta) = maybe_delta else { break; };
+                let event = tokio::select! {
+                    _ = flush_timer.tick(), if trace_dirty => {
+                        persist_trace(&mut live_trace);
+                        trace_dirty = false;
+                        continue;
+                    }
+                    event = event_rx.recv() => match event {
+                        Some(event) => event,
+                        None => break,
+                    }
+                };
+                let mut immediate = false;
+                match event {
+                    CliEvent::Text(delta) => {
                         msg.content.push_str(&delta);
                         if !created && !msg.content.trim().starts_with("[PASS") {
                             created = true;
@@ -1123,8 +1144,19 @@ impl RoomOrchestrator {
                             });
                         }
                     }
-                    maybe_tool = tool_rx.recv() => {
-                        let Some(tc) = maybe_tool else { continue; };
+                    CliEvent::Tool(tc) => {
+                        let mut detail = tc.arguments.to_string();
+                        if let Some(result) = &tc.result {
+                            detail.push('\n');
+                            detail.push_str(result);
+                        }
+                        upsert_trace_step(
+                            &mut live_trace.steps,
+                            &mut step_indices,
+                            format!("tool:{}", tc.id),
+                            make_step("tool_call", &tc.name, &detail, &tc.status),
+                        );
+                        immediate = true;
                         ensure_created(&mut created, &msg);
                         if let Some(existing) = msg.tool_calls.iter_mut().find(|t| t.id == tc.id) {
                             *existing = tc;
@@ -1137,8 +1169,40 @@ impl RoomOrchestrator {
                             message: msg.clone(),
                         });
                     }
-                    maybe_ireq = interaction_rx.recv() => {
-                        let Some(ireq) = maybe_ireq else { continue; };
+                    CliEvent::StepUpsert { key, step } => {
+                        upsert_trace_step(&mut live_trace.steps, &mut step_indices, key, step);
+                        immediate = true;
+                    }
+                    CliEvent::ReasoningDelta(delta) => {
+                        let index = *step_indices.entry("reasoning".into()).or_insert_with(|| {
+                            live_trace.steps.push(make_step(
+                                "reasoning",
+                                "Reasoning",
+                                "",
+                                "running",
+                            ));
+                            live_trace.steps.len() - 1
+                        });
+                        live_trace.steps[index].detail.push_str(&delta);
+                        trace_dirty = true;
+                    }
+                    CliEvent::UsageUpdated(usage) => {
+                        live_trace.usage = usage;
+                        trace_dirty = true;
+                    }
+                    CliEvent::ContextCompacted { detail } => {
+                        live_trace.steps.push(make_step(
+                            "context_compacted",
+                            "CLI compacted the conversation context",
+                            &detail,
+                            "completed",
+                        ));
+                        immediate = true;
+                    }
+                    CliEvent::Interaction(ireq) => {
+                        if trace_cancel.is_cancelled() || ireq.reply.is_closed() {
+                            continue;
+                        }
                         ensure_created(&mut created, &msg);
                         let approval_id = Uuid::new_v4().to_string();
                         let req = ApprovalRequest {
@@ -1168,8 +1232,16 @@ impl RoomOrchestrator {
                         });
                     }
                 }
+                if created && live_trace.message_id.is_none() {
+                    live_trace.message_id = Some(stream_msg_id.clone());
+                    trace_dirty = true;
+                }
+                if immediate {
+                    persist_trace(&mut live_trace);
+                    trace_dirty = false;
+                }
             }
-            (created, msg)
+            (created, msg, live_trace)
         });
 
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
@@ -1180,41 +1252,52 @@ impl RoomOrchestrator {
             reasoning_effort: &agent.reasoning_effort,
             workspace_root: &effective_root,
             messages: llm_messages,
-            delta_tx,
-            tool_tx,
-            interaction_tx,
+            event_tx,
             cancel: cancel.clone(),
         })
         .await;
 
-        let (stream_created, mut msg) = forwarder.await.map_err(|e| {
+        let (stream_created, mut msg, live_trace) = forwarder.await.map_err(|e| {
             crate::error::AiRoomError::Other(format!("CLI stream forwarder failed: {e}"))
         })?;
 
+        let cli_res = if cancel.is_cancelled() {
+            Err(crate::error::AiRoomError::Other(
+                "CLI execution canceled".into(),
+            ))
+        } else {
+            cli_res
+        };
         let completion = match cli_res {
             Ok(c) => c,
             Err(e) => {
                 let is_canceled = cancel.is_cancelled();
-                let err_steps = vec![
-                    make_step(
-                        "context_built",
-                        &format!("Built CLI context ({} messages)", initial_context.len()),
-                        &context_detail(provider_label, effective_model, &agent.reasoning_effort),
-                        "completed",
-                    ),
-                    make_step(
-                        if is_canceled { "canceled" } else { "error" },
-                        if is_canceled {
-                            "CLI execution canceled by user"
-                        } else {
-                            "CLI execution failed"
-                        },
-                        &e.to_string(),
-                        if is_canceled { "canceled" } else { "error" },
-                    ),
-                ];
+                let status = if is_canceled { "canceled" } else { "error" };
+                let mut err_steps = live_trace.steps;
+                finish_pending_steps(&mut err_steps, &mut msg.tool_calls, status);
+                if stream_created {
+                    let _ = self.db.update_message(&msg);
+                    let _ = self.event_tx.send(RuntimeEvent::MessageUpdated {
+                        workspace_id: self.workspace_id.clone(),
+                        message: msg.clone(),
+                    });
+                }
+                err_steps.push(make_step(
+                    status,
+                    if is_canceled {
+                        "CLI execution canceled by user"
+                    } else {
+                        "CLI execution failed"
+                    },
+                    &e.to_string(),
+                    status,
+                ));
                 let usage = finalize_token_usage(
-                    None,
+                    if live_trace.usage.is_estimated {
+                        None
+                    } else {
+                        Some(live_trace.usage)
+                    },
                     &initial_context,
                     &msg.content,
                     &provider.kind,
@@ -1224,48 +1307,58 @@ impl RoomOrchestrator {
                     trace_id.to_string(),
                     &room.id,
                     &agent.id,
-                    if stream_created { Some(msg.id.clone()) } else { None },
+                    if stream_created {
+                        Some(msg.id.clone())
+                    } else {
+                        None
+                    },
                     provider_label.to_string(),
                     effective_model.to_string(),
                     None,
-                    if is_canceled { "canceled" } else { "error" },
+                    status,
                     turn_started.elapsed().as_millis() as u64,
                     usage,
                     initial_context,
                     err_steps,
                     String::new(),
                 );
+                if is_canceled {
+                    return Ok(None);
+                }
                 return Err(e);
             }
         };
 
-        let mut all_steps = vec![
-            make_step(
-                "context_built",
-                &format!("Built CLI context ({} messages)", initial_context.len()),
-                &context_detail(provider_label, effective_model, &agent.reasoning_effort),
-                "completed",
-            ),
-            make_step(
-                "cli_command",
-                "Spawned bidirectional CLI process",
-                &completion.cli_command,
-                "completed",
-            ),
-        ];
-        all_steps.extend(completion.steps);
+        let mut all_steps = live_trace.steps;
+        all_steps.push(make_step(
+            "cli_command",
+            "Spawned bidirectional CLI process",
+            &completion.cli_command,
+            "completed",
+        ));
 
         let trimmed = completion.content.trim();
+        let reported_usage = completion.usage.or(if live_trace.usage.is_estimated {
+            None
+        } else {
+            Some(live_trace.usage)
+        });
         let usage = finalize_token_usage(
-            completion.usage,
+            reported_usage,
             &initial_context,
             &completion.content,
             &provider.kind,
             effective_model,
         );
 
+        finish_pending_steps(&mut all_steps, &mut msg.tool_calls, "completed");
         if trimmed == "[PASS]" && completion.tool_calls.is_empty() && msg.tool_calls.is_empty() {
-            all_steps.push(make_step("response", "Agent returned [PASS]", "", "completed"));
+            all_steps.push(make_step(
+                "response",
+                "Agent returned [PASS]",
+                "",
+                "completed",
+            ));
             self.finish_agent_trace(
                 trace_id.to_string(),
                 &room.id,
@@ -1285,9 +1378,6 @@ impl RoomOrchestrator {
         }
 
         msg.content = completion.content;
-        if !completion.tool_calls.is_empty() {
-            msg.tool_calls = completion.tool_calls;
-        }
         if stream_created {
             self.db.update_message(&msg)?;
         } else {
@@ -1325,6 +1415,30 @@ impl RoomOrchestrator {
         );
 
         Ok(Some(msg))
+    }
+}
+
+fn upsert_trace_step(
+    steps: &mut Vec<TraceStep>,
+    indices: &mut HashMap<String, usize>,
+    key: String,
+    step: TraceStep,
+) {
+    if let Some(&index) = indices.get(&key) {
+        let timestamp = steps[index].timestamp.clone();
+        steps[index] = TraceStep { timestamp, ..step };
+    } else {
+        indices.insert(key, steps.len());
+        steps.push(step);
+    }
+}
+
+fn finish_pending_steps(steps: &mut [TraceStep], tools: &mut [ToolCallRecord], status: &str) {
+    for step in steps.iter_mut().filter(|step| step.status == "running") {
+        step.status = status.to_string();
+    }
+    for tool in tools.iter_mut().filter(|tool| tool.status == "running") {
+        tool.status = status.to_string();
     }
 }
 

@@ -1,10 +1,10 @@
 use super::{
     ask_user_interaction, build_cli_prompt, collect_prompt_images, default_cli_usage,
-    effective_cli_tokens, effective_model, make_trace_step, spawn_ndjson_cli, write_ndjson,
-    CliTurnContext, CliTurnResult,
+    effective_cli_tokens, effective_model, send_trace_step, spawn_ndjson_cli,
+    update_reported_usage, write_ndjson, CliEvent, CliTurnContext, CliTurnResult,
 };
 use crate::error::{AiRoomError, Result};
-use crate::models::{PromptOption, TokenUsage, ToolCallRecord, TraceStep};
+use crate::models::{PromptOption, TokenUsage, ToolCallRecord};
 use serde_json::{json, Value};
 
 pub fn build_claude_stream_args(
@@ -123,9 +123,8 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let mut reasoning_buf = String::new();
     let mut final_result_text = String::new();
     let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
-    let mut steps: Vec<TraceStep> = Vec::new();
     let mut reported_usage: Option<TokenUsage> = None;
-    let mut is_error = false;
+    let is_error;
 
     loop {
         let next_line = tokio::select! {
@@ -137,7 +136,12 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         };
 
         let Some(raw) = next_line else {
-            break;
+            let _ = proc.child.kill().await;
+            let stderr = proc.stderr_task.await.unwrap_or_default();
+            return Err(AiRoomError::Other(format!(
+                "Claude CLI closed before completing the turn: {}",
+                stderr.trim()
+            )));
         };
         let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
             continue;
@@ -146,21 +150,20 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
         match msg_type {
             "stream_event" => {
-                if let Some(txt) = msg
-                    .pointer("/event/delta/text")
-                    .and_then(Value::as_str)
-                {
+                if let Some(txt) = msg.pointer("/event/delta/text").and_then(Value::as_str) {
                     if !txt.is_empty() {
                         streamed_text.push_str(txt);
-                        let _ = ctx.delta_tx.send(txt.to_string());
+                        let _ = ctx.event_tx.send(CliEvent::Text(txt.to_string())).await;
                     }
                 }
-                if let Some(thinking) = msg
-                    .pointer("/event/delta/thinking")
-                    .and_then(Value::as_str)
+                if let Some(thinking) = msg.pointer("/event/delta/thinking").and_then(Value::as_str)
                 {
                     if !thinking.is_empty() {
                         reasoning_buf.push_str(thinking);
+                        let _ = ctx
+                            .event_tx
+                            .send(CliEvent::ReasoningDelta(thinking.to_string()))
+                            .await;
                     }
                 }
             }
@@ -175,7 +178,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                             .join("");
                         if !txt.is_empty() {
                             streamed_text.push_str(&txt);
-                            let _ = ctx.delta_tx.send(txt);
+                            let _ = ctx.event_tx.send(CliEvent::Text(txt)).await;
                         }
                     }
                     for b in arr {
@@ -184,6 +187,10 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                             if let Some(th) = b.get("thinking").and_then(Value::as_str) {
                                 if !th.is_empty() && !reasoning_buf.contains(th) {
                                     reasoning_buf.push_str(th);
+                                    let _ = ctx
+                                        .event_tx
+                                        .send(CliEvent::ReasoningDelta(th.to_string()))
+                                        .await;
                                 }
                             }
                         } else if btype == "tool_use" {
@@ -198,24 +205,54 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                                 .unwrap_or("tool")
                                 .to_string();
                             let input = b.get("input").cloned().unwrap_or(Value::Null);
-                            steps.push(make_trace_step(
-                                "tool_call",
-                                &format!("Claude tool_use: {name}"),
-                                &input.to_string(),
-                                "completed",
-                            ));
+
                             let rec = ToolCallRecord {
                                 id: id.clone(),
                                 name,
                                 arguments: input,
                                 result: None,
-                                status: "completed".to_string(),
+                                status: "running".to_string(),
                             };
                             if !tool_calls.iter().any(|t| t.id == id) {
                                 tool_calls.push(rec.clone());
-                                let _ = ctx.tool_tx.send(rec);
+                                let _ = ctx.event_tx.send(CliEvent::Tool(rec)).await;
                             }
                         }
+                    }
+                }
+            }
+            "user" => {
+                if let Some(arr) = msg.pointer("/message/content").and_then(Value::as_array) {
+                    for block in arr {
+                        if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                            continue;
+                        }
+                        let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let result = claude_tool_result_text(block.get("content"));
+                        let status = if block.get("is_error").and_then(Value::as_bool) == Some(true)
+                        {
+                            "error"
+                        } else {
+                            "completed"
+                        };
+                        let rec = if let Some(tool) = tool_calls.iter_mut().find(|t| t.id == id) {
+                            tool.result = Some(result);
+                            tool.status = status.into();
+                            tool.clone()
+                        } else {
+                            let tool = ToolCallRecord {
+                                id: id.into(),
+                                name: "tool".into(),
+                                arguments: Value::Null,
+                                result: Some(result),
+                                status: status.into(),
+                            };
+                            tool_calls.push(tool.clone());
+                            tool
+                        };
+                        let _ = ctx.event_tx.send(CliEvent::Tool(rec)).await;
                     }
                 }
             }
@@ -229,24 +266,37 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 let subtype = req.get("subtype").and_then(Value::as_str).unwrap_or("");
 
                 if subtype == "can_use_tool" {
+                    let trace_key = format!("claude:approval:{req_id}");
                     let tool_name = req
                         .get("tool_name")
                         .and_then(Value::as_str)
                         .unwrap_or("Tool");
                     let input = req.get("input").cloned().unwrap_or(json!({}));
+                    send_trace_step(
+                        &ctx,
+                        trace_key.clone(),
+                        "approval",
+                        &format!("Tool approval: {tool_name}"),
+                        "Waiting for user approval",
+                        "running",
+                    )
+                    .await;
 
                     let response_payload = if tool_name == "AskUserQuestion" {
                         let ans = handle_claude_ask_user(&ctx, &input).await;
-                        steps.push(make_trace_step(
+                        send_trace_step(
+                            &ctx,
+                            trace_key,
                             "approval",
                             "Claude AskUserQuestion",
                             &ans.to_string(),
                             "completed",
-                        ));
+                        )
+                        .await;
                         ans
                     } else {
                         let decision = ask_user_interaction(
-                            &ctx.interaction_tx,
+                            &ctx.event_tx,
                             "approval",
                             tool_name,
                             input.clone(),
@@ -255,12 +305,19 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                             &ctx.cancel,
                         )
                         .await;
-                        steps.push(make_trace_step(
+                        send_trace_step(
+                            &ctx,
+                            trace_key,
                             "approval",
                             &format!("Tool approval: {tool_name}"),
                             &format!("approved={}", decision.approved),
-                            if decision.approved { "completed" } else { "rejected" },
-                        ));
+                            if decision.approved {
+                                "completed"
+                            } else {
+                                "rejected"
+                            },
+                        )
+                        .await;
                         if decision.approved {
                             json!({
                                 "behavior": "allow",
@@ -307,15 +364,27 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         .and_then(|v| v.get("contextWindow"))
                         .and_then(Value::as_u64);
                     if input_t > 0 || output_t > 0 || cached_t > 0 {
-                        reported_usage = Some(default_cli_usage(
-                            &ctx.provider.kind,
-                            &effective_m,
-                            input_t + cached_t,
-                            output_t,
-                            cached_t,
-                            cw,
-                        ));
+                        update_reported_usage(
+                            &ctx,
+                            &mut reported_usage,
+                            default_cli_usage(
+                                &ctx.provider.kind,
+                                &effective_m,
+                                input_t + cached_t,
+                                output_t,
+                                cached_t,
+                                cw,
+                            ),
+                        )
+                        .await;
                     }
+                }
+                for rec in tool_calls
+                    .iter_mut()
+                    .filter(|tool| tool.status == "running")
+                {
+                    rec.status = if is_error { "error" } else { "completed" }.to_string();
+                    let _ = ctx.event_tx.send(CliEvent::Tool(rec.clone())).await;
                 }
                 break;
             }
@@ -328,7 +397,10 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
 
     let final_reply = if !final_result_text.is_empty() {
         if streamed_text.is_empty() && final_result_text != "[PASS]" {
-            let _ = ctx.delta_tx.send(final_result_text.clone());
+            let _ = ctx
+                .event_tx
+                .send(CliEvent::Text(final_result_text.clone()))
+                .await;
         }
         final_result_text
     } else {
@@ -346,22 +418,27 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         )));
     }
 
-    if !reasoning_buf.trim().is_empty() {
-        steps.insert(
-            0,
-            make_trace_step("reasoning", "Claude thinking", &reasoning_buf, "completed"),
-        );
-    }
-
     Ok(CliTurnResult {
         content: final_reply,
         tool_calls,
         cli_command,
         reasoning: reasoning_buf,
-        steps,
         usage: reported_usage,
         stderr_log: stderr_text,
     })
+}
+
+fn claude_tool_result_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(value) => value.to_string(),
+        None => String::new(),
+    }
 }
 
 async fn handle_claude_ask_user(ctx: &CliTurnContext<'_>, input: &Value) -> Value {
@@ -401,7 +478,7 @@ async fn handle_claude_ask_user(ctx: &CliTurnContext<'_>, input: &Value) -> Valu
                 .unwrap_or_default();
 
             let decision = ask_user_interaction(
-                &ctx.interaction_tx,
+                &ctx.event_tx,
                 "choice",
                 "AskUserQuestion",
                 q.clone(),

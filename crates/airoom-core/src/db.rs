@@ -1240,7 +1240,7 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    pub fn upsert_agent_trace(&self, trace: &AgentTurnTrace) -> Result<()> {
+    pub fn insert_agent_trace(&self, trace: &AgentTurnTrace) -> Result<()> {
         let context_json = serde_json::to_string(&trace.context_messages)?;
         let steps_json = serde_json::to_string(&trace.steps)?;
         let conn = self.conn.lock().unwrap();
@@ -1250,21 +1250,7 @@ impl WorkspaceDb {
                 status, duration_ms, input_tokens, output_tokens, cached_input_tokens,
                 total_tokens, context_window, is_estimated, context_json, steps_json,
                 stderr_log, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
-             ON CONFLICT(id) DO UPDATE SET
-                message_id = excluded.message_id,
-                cli_command = excluded.cli_command,
-                status = excluded.status,
-                duration_ms = excluded.duration_ms,
-                input_tokens = excluded.input_tokens,
-                output_tokens = excluded.output_tokens,
-                cached_input_tokens = excluded.cached_input_tokens,
-                total_tokens = excluded.total_tokens,
-                context_window = excluded.context_window,
-                is_estimated = excluded.is_estimated,
-                context_json = excluded.context_json,
-                steps_json = excluded.steps_json,
-                stderr_log = excluded.stderr_log",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             params![
                 trace.id,
                 trace.room_id,
@@ -1299,6 +1285,36 @@ impl WorkspaceDb {
             params![trace.room_id, trace.agent_id],
         );
         Ok(())
+    }
+
+    pub fn update_agent_trace(&self, trace: &AgentTurnTrace) -> Result<bool> {
+        let steps_json = serde_json::to_string(&trace.steps)?;
+        let conn = self.conn.lock().unwrap();
+        // Late events must never recreate cleared traces or undo cancellation.
+        let changed = conn.execute(
+            "UPDATE agent_traces SET
+                message_id = ?2, cli_command = ?3, status = ?4, duration_ms = ?5,
+                input_tokens = ?6, output_tokens = ?7, cached_input_tokens = ?8,
+                total_tokens = ?9, context_window = ?10, is_estimated = ?11,
+                steps_json = ?12, stderr_log = ?13
+             WHERE id = ?1 AND (status = 'running' OR (status = 'canceled' AND ?4 = 'canceled'))",
+            params![
+                trace.id,
+                trace.message_id,
+                trace.cli_command,
+                trace.status,
+                trace.duration_ms as i64,
+                trace.usage.input_tokens as i64,
+                trace.usage.output_tokens as i64,
+                trace.usage.cached_input_tokens as i64,
+                trace.usage.total_tokens as i64,
+                trace.usage.context_window as i64,
+                trace.usage.is_estimated as i32,
+                steps_json,
+                trace.stderr_log,
+            ],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn list_agent_traces(
@@ -1374,11 +1390,28 @@ impl WorkspaceDb {
     }
 
     pub fn mark_trace_canceled(&self, trace_id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let changed = conn.execute(
-            "UPDATE agent_traces SET status = 'canceled' WHERE id = ?1 AND status = 'running'",
-            params![trace_id],
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let Some(steps_json) = tx
+            .query_row(
+                "SELECT steps_json FROM agent_traces WHERE id = ?1 AND status = 'running'",
+                params![trace_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        // The inspector stops polling as soon as it sees a terminal status.
+        let mut steps: Vec<TraceStep> = serde_json::from_str(&steps_json)?;
+        for step in steps.iter_mut().filter(|step| step.status == "running") {
+            step.status = "canceled".into();
+        }
+        let changed = tx.execute(
+            "UPDATE agent_traces SET status = 'canceled', steps_json = ?2 WHERE id = ?1 AND status = 'running'",
+            params![trace_id, serde_json::to_string(&steps)?],
         )?;
+        tx.commit()?;
         Ok(changed > 0)
     }
 

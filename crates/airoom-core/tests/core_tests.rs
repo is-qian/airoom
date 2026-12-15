@@ -742,6 +742,11 @@ for raw in sys.stdin:
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"thread": {"id": "th_1"}}}), flush=True)
     elif method == "turn/start":
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"turn": {"id": "tu_1"}}}), flush=True)
+        for delta in ["先检查", "执行路径"] + ["x"] * 256:
+            print(json.dumps({"method": "item/reasoning/delta", "params": {"itemId": "reason_1", "delta": delta}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "thread/tokenUsage/updated", "params": {"threadId": "th_1", "turnId": "tu_1", "tokenUsage": {"last": {"inputTokens": 120, "outputTokens": 8, "cachedInputTokens": 20}, "modelContextWindow": 200000}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "thread/compacted", "params": {"threadId": "th_1", "turnId": "tu_1"}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "item/started", "params": {"threadId": "th_1", "turnId": "tu_1", "item": {"id": "cmd_live", "type": "commandExecution", "command": "cargo test"}}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {"threadId": "th_1", "turnId": "tu_1", "itemId": "it_1", "delta": "请先选择路线："}}), flush=True)
         print(json.dumps({
             "jsonrpc": "2.0",
@@ -765,6 +770,8 @@ for raw in sys.stdin:
         }), flush=True)
     elif msg.get("id") == 91:
         chosen = msg["result"]["answers"]["route"]["answers"][0]
+        print(json.dumps({"method": "item/completed", "params": {"item": {"id": "cmd_error", "type": "commandExecution", "command": "false", "exitCode": 1, "status": "completed"}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "item/completed", "params": {"threadId": "th_1", "turnId": "tu_1", "item": {"id": "cmd_live", "type": "commandExecution", "command": "cargo test", "aggregatedOutput": "test ok", "exitCode": 0, "status": "completed"}}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {"threadId": "th_1", "turnId": "tu_1", "itemId": "it_1", "delta": f"已按[{chosen}]执行"}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "th_1", "turn": {"id": "tu_1", "status": "completed"}}}), flush=True)
         break
@@ -778,7 +785,11 @@ for raw in sys.stdin:
     }
 
     let mut cfg = rt.get_global_config().unwrap();
-    let codex_p = cfg.providers.iter_mut().find(|p| p.id == "codex-cli").unwrap();
+    let codex_p = cfg
+        .providers
+        .iter_mut()
+        .find(|p| p.id == "codex-cli")
+        .unwrap();
     codex_p.base_url = script.to_string_lossy().to_string();
     rt.save_global_config(cfg).unwrap();
 
@@ -824,6 +835,35 @@ for raw in sys.stdin:
     assert_eq!(approval.kind, "choice");
     assert_eq!(approval.options.len(), 2);
 
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let traces = rt
+                .list_agent_traces(&snap.workspace.id, &agent.id, None, 1)
+                .unwrap();
+            if let Some(trace) = traces.first() {
+                let reasoning = trace.steps.iter().find(|step| step.kind == "reasoning");
+                let tool = trace
+                    .steps
+                    .iter()
+                    .find(|step| step.kind == "tool_call" && step.title.contains("codex_command"));
+                if trace.status == "running"
+                    && reasoning.is_some_and(|step| step.detail.contains("先检查执行路径"))
+                    && tool.is_some_and(|step| step.status == "running")
+                    && trace.usage.input_tokens == 120
+                    && trace
+                        .steps
+                        .iter()
+                        .any(|step| step.kind == "context_compacted")
+                {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Codex reasoning, tool and usage should be visible before the turn completes");
+
     rt.resolve_interaction(
         &snap.workspace.id,
         &approval.id,
@@ -843,6 +883,51 @@ for raw in sys.stdin:
     })
     .await
     .expect("Expected Codex final message confirming 方案B");
+
+    let final_trace = timeout(Duration::from_secs(3), async {
+        loop {
+            let traces = rt
+                .list_agent_traces(&snap.workspace.id, &agent.id, None, 1)
+                .unwrap();
+            if traces
+                .first()
+                .is_some_and(|trace| trace.status == "completed")
+            {
+                return traces.into_iter().next().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        final_trace
+            .steps
+            .iter()
+            .filter(|step| step.kind == "tool_call" && step.detail.contains("cargo test"))
+            .count(),
+        1
+    );
+    assert!(final_trace.steps.iter().any(|step| {
+        step.kind == "tool_call" && step.status == "error" && step.detail.contains("false")
+    }));
+    assert!(final_trace.steps.iter().any(|step| {
+        step.kind == "tool_call"
+            && step.title.contains("codex_command")
+            && step.status == "completed"
+            && step.detail.contains("test ok")
+    }));
+    let reasoning: Vec<_> = final_trace
+        .steps
+        .iter()
+        .filter(|s| s.kind == "reasoning")
+        .collect();
+    assert_eq!(reasoning.len(), 1);
+    assert_eq!(reasoning[0].status, "completed");
+    assert_eq!(
+        reasoning[0].detail,
+        format!("先检查执行路径{}", "x".repeat(256))
+    );
 }
 
 #[tokio::test]
@@ -1101,6 +1186,140 @@ for raw in sys.stdin:
     assert!(cleared_turn.get("effort").is_none());
 }
 
+#[test]
+fn late_trace_updates_cannot_undo_cancellation_or_recreate_deleted_history() {
+    let tmp = TempDir::new().unwrap();
+    let db = WorkspaceDb::open(&tmp.path().join("chat.db"), &[], 4, "en").unwrap();
+    let mut trace: airoom_core::models::AgentTurnTrace = serde_json::from_value(serde_json::json!({
+        "id": "trace", "room_id": "room", "agent_id": "agent", "provider_kind": "mock",
+        "model": "mock", "status": "running", "created_at": "2026-01-01T00:00:00Z",
+        "steps": [{"kind": "tool_call", "title": "test", "detail": "", "status": "running", "timestamp": "start"}]
+    })).unwrap();
+    db.insert_agent_trace(&trace).unwrap();
+    assert!(db.mark_trace_canceled(&trace.id).unwrap());
+    assert!(!db.update_agent_trace(&trace).unwrap());
+    trace.status = "completed".into();
+    assert!(!db.update_agent_trace(&trace).unwrap());
+    let stored = db
+        .list_agent_traces("agent", None, 1)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(stored.status, "canceled");
+    assert_eq!(stored.steps[0].status, "canceled");
+    assert_eq!(db.clear_agent_traces("agent", Some(&trace.id)).unwrap(), 1);
+    for status in ["running", "completed", "error", "canceled"] {
+        trace.status = status.into();
+        assert!(!db.update_agent_trace(&trace).unwrap());
+    }
+    assert!(db.list_agent_traces("agent", None, 1).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cli_trace_preserves_live_steps_when_protocol_fails() {
+    let (_g, ws1, _ws2, rt) = make_runtime();
+    let script = ws1.path().join("fake_failing_agy.py");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "sess_error"}}), flush=True)
+    elif method == "session/set_model":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_error", "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "失败前推理"}}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_error", "update": {"sessionUpdate": "tool_call", "toolCallId": "failed_tool", "title": "失败前工具", "status": "running", "rawInput": {"command": "test"}}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -1, "message": "injected failure"}}), flush=True)
+        break
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut cfg = rt.get_global_config().unwrap();
+    cfg.providers
+        .iter_mut()
+        .find(|provider| provider.id == "agy-cli")
+        .unwrap()
+        .base_url = script.to_string_lossy().to_string();
+    rt.save_global_config(cfg).unwrap();
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    let agent = rt
+        .upsert_agent(
+            &snap.workspace.id,
+            UpsertAgentInput {
+                id: None,
+                name: "FailingAgy".to_string(),
+                role: "Worker".to_string(),
+                avatar: "🛸".to_string(),
+                color: "#6366f1".to_string(),
+                system_prompt: "test".to_string(),
+                skill_ids: Vec::new(),
+                provider_id: "agy-cli".to_string(),
+                model: "gemini-2.5-pro".to_string(),
+                extra_cli_args: String::new(),
+                reasoning_effort: String::new(),
+                can_use_fs: false,
+                can_use_shell: false,
+                can_use_serial: false,
+                require_approval_for_write: true,
+            },
+        )
+        .unwrap();
+    rt.send_message(
+        &snap.workspace.id,
+        &agent.dm_room_id,
+        "trigger failure",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let trace = timeout(Duration::from_secs(5), async {
+        loop {
+            let traces = rt
+                .list_agent_traces(&snap.workspace.id, &agent.id, None, 1)
+                .unwrap();
+            if traces.first().is_some_and(|trace| trace.status == "error") {
+                return traces.into_iter().next().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(trace
+        .steps
+        .iter()
+        .any(|step| step.kind == "reasoning" && step.detail.contains("失败前推理")));
+    assert!(trace.steps.iter().any(|step| step.kind == "tool_call"
+        && step.title.contains("失败前工具")
+        && step.status == "error"));
+    assert!(trace.steps.iter().all(|step| step.status != "running"));
+    assert!(trace
+        .steps
+        .iter()
+        .any(|step| step.kind == "error" && step.detail.contains("injected failure")));
+    let messages = rt
+        .list_messages(&snap.workspace.id, &agent.dm_room_id, 10)
+        .unwrap();
+    assert!(messages
+        .iter()
+        .flat_map(|m| &m.tool_calls)
+        .any(|tool| tool.id == "failed_tool" && tool.status == "error"));
+}
+
 #[tokio::test]
 async fn bidirectional_agy_acp_and_claude_stream_json_protocols() {
     let (_g, ws1, _ws2, rt) = make_runtime();
@@ -1133,14 +1352,19 @@ for raw in sys.stdin:
     elif method == "session/prompt":
         assert options[0]["currentValue"] == "high"
         prompt_id = msg["id"]
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "ACP推理摘要"}}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "tool_call", "toolCallId": "acp_live", "title": "运行测试", "status": "running", "rawInput": {"command": "cargo test"}}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "usage", "usage": {"inputTokens": 80, "outputTokens": 6}}}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ACP回复："}}}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {"sessionId": "sess_1", "toolCall": {"title": "运行测试"}, "options": [{"optionId": "allow_once", "name": "允许一次", "kind": "allow_once"}, {"optionId": "reject", "name": "拒绝", "kind": "reject_once"}]}}), flush=True)
         for reply_raw in sys.stdin:
             rep = json.loads(reply_raw)
             if rep.get("id") == 77:
                 opt = rep["result"]["outcome"].get("optionId", "none")
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "acp_live", "rawOutput": {"result": "ok"}}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "acp_live", "status": "completed"}}}), flush=True)
                 print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"权限[{opt}]已处理"}}}}), flush=True)
-                print(json.dumps({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 90, "outputTokens": 10}}}), flush=True)
                 break
         break
 "#,
@@ -1158,13 +1382,15 @@ assert sys.argv.count("--effort") == 1
 assert sys.argv[sys.argv.index("--effort") + 1] == "max"
 first = json.loads(sys.stdin.readline())
 assert first["type"] == "user"
+print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "Claude推理摘要"}}}), flush=True)
 print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "claude_tc_1", "name": "Read", "input": {"path": "Cargo.toml"}}]}}), flush=True)
 time.sleep(0.05)
 print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Claude流式："}}}), flush=True)
 print(json.dumps({"type": "control_request", "request_id": "req_c1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [{"question": "选择框架", "options": [{"label": "Rust", "description": "高性能"}, {"label": "Go", "description": "简洁"}]}]}}}), flush=True)
 ctrl = json.loads(sys.stdin.readline())
 ans = ctrl["response"]["response"]["updatedInput"]["answers"]["选择框架"]
-print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": f"Claude流式：已选{ans}"}), flush=True)
+print(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "claude_tc_1", "content": "file contents"}]}}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": f"Claude流式：已选{ans}", "usage": {"input_tokens": 60, "output_tokens": 12, "cache_read_input_tokens": 4}}), flush=True)
 "#,
     )
     .unwrap();
@@ -1229,6 +1455,31 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
     })
     .await
     .unwrap();
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let traces = rt
+                .list_agent_traces(&snap.workspace.id, &agy_agent.id, None, 1)
+                .unwrap();
+            if traces.first().is_some_and(|trace| {
+                trace.status == "running"
+                    && trace
+                        .steps
+                        .iter()
+                        .any(|step| step.kind == "reasoning" && step.detail.contains("ACP推理摘要"))
+                    && trace.steps.iter().any(|step| {
+                        step.kind == "tool_call"
+                            && step.title.contains("运行测试")
+                            && step.status == "running"
+                    })
+                    && trace.usage.input_tokens == 80
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Agy reasoning, tool and usage should be visible before the turn completes");
     rt.resolve_interaction(
         &snap.workspace.id,
         &acp_app.id,
@@ -1248,6 +1499,38 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
     })
     .await
     .unwrap();
+
+    let agy_trace = timeout(Duration::from_secs(3), async {
+        loop {
+            let traces = rt
+                .list_agent_traces(&snap.workspace.id, &agy_agent.id, None, 1)
+                .unwrap();
+            if traces
+                .first()
+                .is_some_and(|trace| trace.status == "completed")
+            {
+                return traces.into_iter().next().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        agy_trace
+            .steps
+            .iter()
+            .filter(|step| step.kind == "tool_call" && step.title.contains("运行测试"))
+            .count(),
+        1
+    );
+    assert!(agy_trace.steps.iter().any(|step| {
+        step.kind == "tool_call"
+            && step.status == "completed"
+            && step.detail.contains("ok")
+            && step.detail.contains("cargo test")
+    }));
+    assert_eq!(agy_trace.usage.input_tokens, 90);
 
     // Test Claude stream-json AskUserQuestion
     let claude_agent = rt
@@ -1288,7 +1571,10 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
             match rx.recv().await {
                 Ok(RuntimeEvent::MessageUpdated { message, .. })
                     if message.sender_id.as_deref() == Some(claude_agent.id.as_str())
-                        && message.tool_calls.iter().any(|tc| tc.id == "claude_tc_1" && tc.name == "Read") =>
+                        && message
+                            .tool_calls
+                            .iter()
+                            .any(|tc| tc.id == "claude_tc_1" && tc.name == "Read") =>
                 {
                     saw_streamed_tool = true;
                 }
@@ -1303,8 +1589,34 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
     })
     .await
     .unwrap();
-    assert!(saw_streamed_tool, "expected Claude tool_use to stream before turn completes");
+    assert!(
+        saw_streamed_tool,
+        "expected Claude tool_use to stream before turn completes"
+    );
     assert_eq!(claude_choice.kind, "choice");
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let traces = rt
+                .list_agent_traces(&snap.workspace.id, &claude_agent.id, None, 1)
+                .unwrap();
+            if traces.first().is_some_and(|trace| {
+                trace.status == "running"
+                    && trace.steps.iter().any(|step| {
+                        step.kind == "reasoning" && step.detail.contains("Claude推理摘要")
+                    })
+                    && trace.steps.iter().any(|step| {
+                        step.kind == "tool_call"
+                            && step.title.contains("Read")
+                            && step.status == "running"
+                    })
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Claude reasoning and tool should be visible before the turn completes");
     rt.resolve_interaction(
         &snap.workspace.id,
         &claude_choice.id,
@@ -1324,6 +1636,37 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
     })
     .await
     .unwrap();
+
+    let claude_trace = timeout(Duration::from_secs(3), async {
+        loop {
+            let traces = rt
+                .list_agent_traces(&snap.workspace.id, &claude_agent.id, None, 1)
+                .unwrap();
+            if traces
+                .first()
+                .is_some_and(|trace| trace.status == "completed")
+            {
+                return traces.into_iter().next().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        claude_trace
+            .steps
+            .iter()
+            .filter(|step| step.kind == "tool_call" && step.title.contains("Read"))
+            .count(),
+        1
+    );
+    assert!(claude_trace.steps.iter().any(|step| {
+        step.kind == "tool_call"
+            && step.status == "completed"
+            && step.detail.contains("file contents")
+    }));
+    assert_eq!(claude_trace.usage.input_tokens, 64);
 
     // Also verify policy & args helpers
     assert_eq!(
@@ -2188,6 +2531,8 @@ import json, sys, time
 
 _ = json.loads(sys.stdin.readline())
 print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "开始长任务..."}}}), flush=True)
+print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "取消前的推理"}}}), flush=True)
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "slow_tool", "name": "Bash", "input": {"command": "sleep 10"}}]}}), flush=True)
 time.sleep(10)
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "完成"}), flush=True)
 "#,
@@ -2241,7 +2586,15 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
             let traces = rt
                 .list_agent_traces(&snap.workspace.id, &agent.id, None, 10)
                 .unwrap();
-            if let Some(tr) = traces.iter().find(|t| t.status == "running") {
+            if let Some(tr) = traces.iter().find(|t| {
+                t.status == "running"
+                    && t.steps.iter().any(|step| {
+                        step.kind == "reasoning" && step.detail.contains("取消前的推理")
+                    })
+                    && t.steps
+                        .iter()
+                        .any(|step| step.kind == "tool_call" && step.title.contains("Bash"))
+            }) {
                 return tr.id.clone();
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -2255,14 +2608,14 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
         .unwrap();
     assert!(canceled);
 
-    timeout(Duration::from_secs(3), async {
+    let canceled_trace = timeout(Duration::from_secs(3), async {
         loop {
             let traces = rt
                 .list_agent_traces(&snap.workspace.id, &agent.id, None, 10)
                 .unwrap();
             if let Some(tr) = traces.iter().find(|t| t.id == running_trace_id) {
-                if tr.status == "canceled" {
-                    break;
+                if tr.status == "canceled" && tr.steps.iter().any(|step| step.kind == "canceled") {
+                    return tr.clone();
                 }
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -2270,6 +2623,31 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
     })
     .await
     .expect("Expected canceled status on trace");
+    assert!(canceled_trace
+        .steps
+        .iter()
+        .any(|step| { step.kind == "reasoning" && step.detail.contains("取消前的推理") }));
+    assert!(canceled_trace
+        .steps
+        .iter()
+        .all(|step| step.status != "running"));
+    assert!(canceled_trace
+        .steps
+        .iter()
+        .any(|step| step.kind == "tool_call"
+            && step.title.contains("Bash")
+            && step.status == "canceled"));
+    let messages = rt
+        .list_messages(&snap.workspace.id, &agent.dm_room_id, 10)
+        .unwrap();
+    assert!(messages
+        .iter()
+        .flat_map(|m| &m.tool_calls)
+        .any(|tool| tool.id == "slow_tool" && tool.status == "canceled"));
+    assert!(canceled_trace
+        .steps
+        .iter()
+        .any(|step| step.kind == "canceled"));
 
     // Start a second turn, wait for running, test HTTP endpoints for cancel and clear all
     let rt_arc = Arc::new(rt);

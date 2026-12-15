@@ -1,10 +1,10 @@
 use super::{
     ask_user_interaction, build_cli_prompt, collect_prompt_images, default_cli_usage,
-    effective_cli_tokens, effective_model, make_trace_step, spawn_ndjson_cli, write_ndjson,
-    CliTurnContext, CliTurnResult,
+    effective_cli_tokens, effective_model, send_trace_step, spawn_ndjson_cli,
+    update_reported_usage, write_ndjson, CliEvent, CliTurnContext, CliTurnResult,
 };
 use crate::error::{AiRoomError, Result};
-use crate::models::{PromptOption, TokenUsage, ToolCallRecord, TraceStep};
+use crate::models::{PromptOption, TokenUsage, ToolCallRecord};
 use serde_json::{json, Value};
 
 pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
@@ -181,7 +181,6 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let mut full_content = String::new();
     let mut reasoning_buf = String::new();
     let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
-    let mut steps: Vec<TraceStep> = Vec::new();
     let mut reported_usage: Option<TokenUsage> = None;
 
     loop {
@@ -199,14 +198,20 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         };
 
         let Some(raw) = next_line else {
-            break;
+            let _ = proc.child.kill().await;
+            let stderr = proc.stderr_task.await.unwrap_or_default();
+            return Err(AiRoomError::Other(format!(
+                "Agy ACP closed before completing the turn: {}",
+                stderr.trim()
+            )));
         };
         let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
 
         // Completion response to session/prompt
-        if msg.get("id").and_then(Value::as_i64) == Some(prompt_req_id) && msg.get("method").is_none()
+        if msg.get("id").and_then(Value::as_i64) == Some(prompt_req_id)
+            && msg.get("method").is_none()
         {
             if let Some(err) = msg.get("error") {
                 let _ = proc.child.kill().await;
@@ -224,14 +229,12 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
                 if input_t > 0 || output_t > 0 {
-                    reported_usage = Some(default_cli_usage(
-                        &ctx.provider.kind,
-                        &model,
-                        input_t,
-                        output_t,
-                        0,
-                        None,
-                    ));
+                    update_reported_usage(
+                        &ctx,
+                        &mut reported_usage,
+                        default_cli_usage(&ctx.provider.kind, &model, input_t, output_t, 0, None),
+                    )
+                    .await;
                 }
             }
             break;
@@ -245,13 +248,32 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         // Agent -> Client Request (has "id")
         if let Some(req_id) = msg.get("id").cloned() {
             if method == "session/request_permission" {
+                let trace_key = format!("agy:approval:{req_id}");
+                send_trace_step(
+                    &ctx,
+                    trace_key.clone(),
+                    "approval",
+                    "Agy ACP permission",
+                    "Waiting for user approval",
+                    "running",
+                )
+                .await;
                 let result = handle_acp_permission(&ctx, &params).await;
-                steps.push(make_trace_step(
+                send_trace_step(
+                    &ctx,
+                    trace_key,
                     "approval",
                     "Agy ACP permission",
                     &result.to_string(),
-                    "completed",
-                ));
+                    if result.pointer("/outcome/outcome").and_then(Value::as_str)
+                        == Some("cancelled")
+                    {
+                        "rejected"
+                    } else {
+                        "completed"
+                    },
+                )
+                .await;
                 write_ndjson(
                     &mut proc.stdin,
                     &json!({
@@ -289,7 +311,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     if let Some(txt) = extract_acp_text(update) {
                         if !txt.is_empty() {
                             full_content.push_str(&txt);
-                            let _ = ctx.delta_tx.send(txt);
+                            let _ = ctx.event_tx.send(CliEvent::Text(txt)).await;
                         }
                     }
                 }
@@ -297,6 +319,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     if let Some(txt) = extract_acp_text(update) {
                         if !txt.is_empty() {
                             reasoning_buf.push_str(&txt);
+                            let _ = ctx.event_tx.send(CliEvent::ReasoningDelta(txt)).await;
                         }
                     }
                 }
@@ -306,40 +329,41 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         .and_then(Value::as_str)
                         .unwrap_or("acp_tc")
                         .to_string();
-                    let name = update
-                        .get("title")
-                        .or_else(|| update.get("kind"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("agy_tool")
-                        .to_string();
-                    let status = update
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("running")
-                        .to_string();
-                    let rec = ToolCallRecord {
-                        id: id.clone(),
-                        name: name.clone(),
-                        arguments: update.get("rawInput").cloned().unwrap_or(Value::Null),
-                        result: update
-                            .get("rawOutput")
-                            .map(|v| v.to_string().chars().take(1200).collect()),
-                        status: status.clone(),
-                    };
-                    steps.push(make_trace_step(
-                        "tool_call",
-                        &format!("ACP {name} ({status})"),
-                        rec.result
-                            .as_deref()
-                            .unwrap_or(&rec.arguments.to_string()),
-                        &status,
-                    ));
-                    let _ = ctx.tool_tx.send(rec.clone());
-                    if let Some(existing) = tool_calls.iter_mut().find(|t| t.id == id) {
-                        *existing = rec;
+                    let rec = if let Some(existing) = tool_calls.iter_mut().find(|t| t.id == id) {
+                        existing
                     } else {
-                        tool_calls.push(rec);
+                        tool_calls.push(ToolCallRecord {
+                            id,
+                            name: update
+                                .get("kind")
+                                .and_then(Value::as_str)
+                                .unwrap_or("agy_tool")
+                                .into(),
+                            arguments: Value::Null,
+                            result: None,
+                            status: "running".into(),
+                        });
+                        tool_calls.last_mut().unwrap()
+                    };
+                    if let Some(title) = update.get("title").and_then(Value::as_str) {
+                        rec.name = title.into();
                     }
+                    if let Some(input) = update.get("rawInput").filter(|v| !v.is_null()) {
+                        rec.arguments = input.clone();
+                    }
+                    if let Some(output) = update.get("rawOutput").filter(|v| !v.is_null()) {
+                        rec.result = Some(output.to_string().chars().take(1200).collect());
+                    }
+                    if let Some(status) = update.get("status").and_then(Value::as_str) {
+                        rec.status = match status {
+                            "pending" | "in_progress" => "running",
+                            "failed" => "error",
+                            "cancelled" => "canceled",
+                            other => other,
+                        }
+                        .into();
+                    }
+                    let _ = ctx.event_tx.send(CliEvent::Tool(rec.clone())).await;
                 }
                 _ => {
                     if let Some(u) = update.get("usage").filter(|v| v.is_object()) {
@@ -354,14 +378,19 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                             .and_then(Value::as_u64)
                             .unwrap_or(0);
                         if input_t > 0 || output_t > 0 {
-                            reported_usage = Some(default_cli_usage(
-                                &ctx.provider.kind,
-                                &model,
-                                input_t,
-                                output_t,
-                                0,
-                                None,
-                            ));
+                            update_reported_usage(
+                                &ctx,
+                                &mut reported_usage,
+                                default_cli_usage(
+                                    &ctx.provider.kind,
+                                    &model,
+                                    input_t,
+                                    output_t,
+                                    0,
+                                    None,
+                                ),
+                            )
+                            .await;
                         }
                     }
                 }
@@ -378,19 +407,11 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         )));
     }
 
-    if !reasoning_buf.trim().is_empty() {
-        steps.insert(
-            0,
-            make_trace_step("reasoning", "Agy thinking", &reasoning_buf, "completed"),
-        );
-    }
-
     Ok(CliTurnResult {
         content: full_content,
         tool_calls,
         cli_command,
         reasoning: reasoning_buf,
-        steps,
         usage: reported_usage,
         stderr_log: stderr_text,
     })
@@ -429,9 +450,13 @@ async fn handle_acp_permission(ctx: &CliTurnContext<'_>, params: &Value) -> Valu
         })
         .unwrap_or_default();
 
-    let kind = if options.len() > 2 { "choice" } else { "approval" };
+    let kind = if options.len() > 2 {
+        "choice"
+    } else {
+        "approval"
+    };
     let decision = ask_user_interaction(
-        &ctx.interaction_tx,
+        &ctx.event_tx,
         kind,
         "acp_permission",
         params.clone(),

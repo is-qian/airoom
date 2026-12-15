@@ -1,10 +1,10 @@
 use super::{
     ask_user_interaction, build_cli_prompt, collect_prompt_images, default_cli_usage,
-    effective_cli_tokens, effective_model, make_trace_step, spawn_ndjson_cli, write_ndjson,
-    CliTurnContext, CliTurnResult,
+    effective_cli_tokens, effective_model, send_trace_step, spawn_ndjson_cli,
+    update_reported_usage, write_ndjson, CliEvent, CliTurnContext, CliTurnResult,
 };
 use crate::error::{AiRoomError, Result};
-use crate::models::{PromptOption, TokenUsage, ToolCallRecord, TraceStep};
+use crate::models::{PromptOption, TokenUsage, ToolCallRecord};
 use serde_json::{json, Value};
 
 pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
@@ -103,7 +103,9 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let thread_id = thread_res
         .pointer("/thread/id")
         .and_then(Value::as_str)
-        .ok_or_else(|| AiRoomError::Other(format!("Codex app-server missing thread.id: {thread_res}")))?
+        .ok_or_else(|| {
+            AiRoomError::Other(format!("Codex app-server missing thread.id: {thread_res}"))
+        })?
         .to_string();
 
     // 4. turn/start
@@ -161,7 +163,6 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let mut full_content = String::new();
     let mut reasoning_buf = String::new();
     let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
-    let mut steps: Vec<TraceStep> = Vec::new();
     let mut reported_usage: Option<TokenUsage> = None;
     let mut turn_error: Option<String> = None;
 
@@ -183,7 +184,12 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         };
 
         let Some(raw) = next_line else {
-            break;
+            let _ = proc.child.kill().await;
+            let stderr = proc.stderr_task.await.unwrap_or_default();
+            return Err(AiRoomError::Other(format!(
+                "Codex app-server closed before completing the turn: {}",
+                stderr.trim()
+            )));
         };
         let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
             continue;
@@ -198,6 +204,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         if let Some(req_id) = msg.get("id").cloned() {
             match method {
                 "item/commandExecution/requestApproval" | "execCommandApproval" => {
+                    let trace_key = format!("codex:approval:{req_id}");
                     let command = params
                         .get("command")
                         .and_then(Value::as_str)
@@ -207,8 +214,17 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         .get("reason")
                         .and_then(Value::as_str)
                         .unwrap_or("Codex 请求执行终端命令");
+                    send_trace_step(
+                        &ctx,
+                        trace_key.clone(),
+                        "approval",
+                        &format!("Command approval: {command}"),
+                        reason,
+                        "running",
+                    )
+                    .await;
                     let decision = ask_user_interaction(
-                        &ctx.interaction_tx,
+                        &ctx.event_tx,
                         "approval",
                         "codex_exec_command",
                         params.clone(),
@@ -217,13 +233,24 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         &ctx.cancel,
                     )
                     .await;
-                    let dec_str = if decision.approved { "accept" } else { "decline" };
-                    steps.push(make_trace_step(
+                    let dec_str = if decision.approved {
+                        "accept"
+                    } else {
+                        "decline"
+                    };
+                    send_trace_step(
+                        &ctx,
+                        trace_key,
                         "approval",
                         &format!("Command approval: {command}"),
                         &format!("decision={dec_str}"),
-                        if decision.approved { "completed" } else { "rejected" },
-                    ));
+                        if decision.approved {
+                            "completed"
+                        } else {
+                            "rejected"
+                        },
+                    )
+                    .await;
                     write_ndjson(
                         &mut proc.stdin,
                         &json!({
@@ -235,12 +262,22 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     .await?;
                 }
                 "item/fileChange/requestApproval" | "applyPatchApproval" => {
+                    let trace_key = format!("codex:approval:{req_id}");
                     let reason = params
                         .get("reason")
                         .and_then(Value::as_str)
                         .unwrap_or("Codex 请求修改工作区文件");
+                    send_trace_step(
+                        &ctx,
+                        trace_key.clone(),
+                        "approval",
+                        "File change approval",
+                        reason,
+                        "running",
+                    )
+                    .await;
                     let decision = ask_user_interaction(
-                        &ctx.interaction_tx,
+                        &ctx.event_tx,
                         "approval",
                         "codex_file_change",
                         params.clone(),
@@ -249,13 +286,24 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         &ctx.cancel,
                     )
                     .await;
-                    let dec_str = if decision.approved { "accept" } else { "decline" };
-                    steps.push(make_trace_step(
+                    let dec_str = if decision.approved {
+                        "accept"
+                    } else {
+                        "decline"
+                    };
+                    send_trace_step(
+                        &ctx,
+                        trace_key,
                         "approval",
                         "File change approval",
                         &format!("{reason} (decision={dec_str})"),
-                        if decision.approved { "completed" } else { "rejected" },
-                    ));
+                        if decision.approved {
+                            "completed"
+                        } else {
+                            "rejected"
+                        },
+                    )
+                    .await;
                     write_ndjson(
                         &mut proc.stdin,
                         &json!({
@@ -267,13 +315,26 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     .await?;
                 }
                 "item/tool/requestUserInput" => {
+                    let trace_key = format!("codex:user_input:{req_id}");
+                    send_trace_step(
+                        &ctx,
+                        trace_key.clone(),
+                        "approval",
+                        "User route choice",
+                        "Waiting for user input",
+                        "running",
+                    )
+                    .await;
                     let answers = handle_codex_user_input(&ctx, &params).await;
-                    steps.push(make_trace_step(
+                    send_trace_step(
+                        &ctx,
+                        trace_key,
                         "approval",
                         "User route choice",
                         &answers.to_string(),
                         "completed",
-                    ));
+                    )
+                    .await;
                     write_ndjson(
                         &mut proc.stdin,
                         &json!({
@@ -306,7 +367,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 if let Some(delta) = params.get("delta").and_then(Value::as_str) {
                     if !delta.is_empty() {
                         full_content.push_str(delta);
-                        let _ = ctx.delta_tx.send(delta.to_string());
+                        let _ = ctx.event_tx.send(CliEvent::Text(delta.to_string())).await;
                     }
                 }
             }
@@ -314,8 +375,21 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 if let Some(delta) = params.get("delta").and_then(Value::as_str) {
                     if !delta.is_empty() {
                         reasoning_buf.push_str(delta);
+                        let _ = ctx
+                            .event_tx
+                            .send(CliEvent::ReasoningDelta(delta.to_string()))
+                            .await;
                     }
                 }
+            }
+            "thread/compacted" => {
+                let _ = ctx
+                    .event_tx
+                    .send(CliEvent::ContextCompacted {
+                        detail: "Codex compacted this thread before continuing the turn"
+                            .to_string(),
+                    })
+                    .await;
             }
             "thread/tokenUsage/updated" => {
                 let u = params.get("tokenUsage").unwrap_or(&params);
@@ -340,27 +414,26 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     .or_else(|| u.get("contextWindow"))
                     .and_then(Value::as_u64);
                 if input_t > 0 || output_t > 0 {
-                    reported_usage = Some(default_cli_usage(
-                        &ctx.provider.kind,
-                        &model,
-                        input_t,
-                        output_t,
-                        cached_t,
-                        cw,
-                    ));
+                    update_reported_usage(
+                        &ctx,
+                        &mut reported_usage,
+                        default_cli_usage(
+                            &ctx.provider.kind,
+                            &model,
+                            input_t,
+                            output_t,
+                            cached_t,
+                            cw,
+                        ),
+                    )
+                    .await;
                 }
             }
             "item/started" => {
                 if let Some(item) = params.get("item") {
                     if let Some(rec) = item_to_tool_record(item, "running") {
-                        steps.push(make_trace_step(
-                            "tool_call",
-                            &format!("Start {}", rec.name),
-                            &rec.arguments.to_string(),
-                            "running",
-                        ));
                         tool_calls.push(rec.clone());
-                        let _ = ctx.tool_tx.send(rec);
+                        let _ = ctx.event_tx.send(CliEvent::Tool(rec)).await;
                     }
                 }
             }
@@ -371,23 +444,23 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                             for s in summary {
                                 if let Some(txt) = s.as_str() {
                                     if !reasoning_buf.contains(txt) {
-                                        if !reasoning_buf.is_empty() {
-                                            reasoning_buf.push('\n');
-                                        }
-                                        reasoning_buf.push_str(txt);
+                                        let delta = if reasoning_buf.is_empty() {
+                                            txt.to_owned()
+                                        } else {
+                                            format!("\n{txt}")
+                                        };
+                                        reasoning_buf.push_str(&delta);
+                                        let _ = ctx
+                                            .event_tx
+                                            .send(CliEvent::ReasoningDelta(delta))
+                                            .await;
                                     }
                                 }
                             }
                         }
                     }
                     if let Some(rec) = item_to_tool_record(item, "completed") {
-                        steps.push(make_trace_step(
-                            "tool_call",
-                            &format!("Completed {}", rec.name),
-                            rec.result.as_deref().unwrap_or(""),
-                            &rec.status,
-                        ));
-                        let _ = ctx.tool_tx.send(rec.clone());
+                        let _ = ctx.event_tx.send(CliEvent::Tool(rec.clone())).await;
                         if let Some(existing) = tool_calls.iter_mut().find(|t| t.id == rec.id) {
                             *existing = rec;
                         } else {
@@ -399,12 +472,33 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
             "error" => {
                 if let Some(err_msg) = params.pointer("/error/message").and_then(Value::as_str) {
                     turn_error = Some(err_msg.to_string());
-                    steps.push(make_trace_step("error", "Codex error", err_msg, "error"));
+                    send_trace_step(
+                        &ctx,
+                        "codex:error",
+                        "error",
+                        "Codex error",
+                        err_msg,
+                        "error",
+                    )
+                    .await;
                 }
             }
             "turn/completed" => {
-                if let Some(err_msg) = params.pointer("/turn/error/message").and_then(Value::as_str) {
-                    turn_error = Some(err_msg.to_string());
+                let status = params.pointer("/turn/status").and_then(Value::as_str);
+                if matches!(status, Some("failed" | "interrupted"))
+                    || params.pointer("/turn/error/message").is_some()
+                {
+                    let error = params
+                        .pointer("/turn/error/message")
+                        .and_then(Value::as_str)
+                        .or(turn_error.as_deref())
+                        .or(status)
+                        .unwrap_or("turn failed");
+                    let _ = proc.child.kill().await;
+                    return Err(AiRoomError::Other(format!("Codex app-server: {error}")));
+                }
+                if status == Some("completed") {
+                    turn_error = None;
                 }
                 if let Some(u) = params.pointer("/turn/usage").filter(|v| v.is_object()) {
                     let input_t = u
@@ -418,14 +512,19 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         .and_then(Value::as_u64)
                         .unwrap_or(0);
                     if input_t > 0 || output_t > 0 {
-                        reported_usage = Some(default_cli_usage(
-                            &ctx.provider.kind,
-                            &model,
-                            input_t,
-                            output_t,
-                            0,
-                            None,
-                        ));
+                        update_reported_usage(
+                            &ctx,
+                            &mut reported_usage,
+                            default_cli_usage(
+                                &ctx.provider.kind,
+                                &model,
+                                input_t,
+                                output_t,
+                                0,
+                                None,
+                            ),
+                        )
+                        .await;
                     }
                 }
                 break;
@@ -449,19 +548,11 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         )));
     }
 
-    if !reasoning_buf.trim().is_empty() {
-        steps.insert(
-            0,
-            make_trace_step("reasoning", "Codex reasoning", &reasoning_buf, "completed"),
-        );
-    }
-
     Ok(CliTurnResult {
         content: full_content,
         tool_calls,
         cli_command,
         reasoning: reasoning_buf,
-        steps,
         usage: reported_usage,
         stderr_log: stderr_text,
     })
@@ -474,9 +565,16 @@ async fn handle_codex_user_input(ctx: &CliTurnContext<'_>, params: &Value) -> Va
     };
 
     for q in questions {
-        let qid = q.get("id").and_then(Value::as_str).unwrap_or("q1").to_string();
+        let qid = q
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("q1")
+            .to_string();
         let header = q.get("header").and_then(Value::as_str).unwrap_or("");
-        let question_text = q.get("question").and_then(Value::as_str).unwrap_or("请选择方案");
+        let question_text = q
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or("请选择方案");
         let desc = if header.is_empty() {
             question_text.to_string()
         } else {
@@ -511,7 +609,7 @@ async fn handle_codex_user_input(ctx: &CliTurnContext<'_>, params: &Value) -> Va
             .unwrap_or_default();
 
         let decision = ask_user_interaction(
-            &ctx.interaction_tx,
+            &ctx.event_tx,
             "choice",
             "request_user_input",
             q.clone(),
@@ -567,14 +665,18 @@ async fn wait_for_response(
             res = lines.next_line() => res?,
         };
         let Some(raw) = line else {
-            return Err(AiRoomError::Other("Codex app-server closed unexpectedly".into()));
+            return Err(AiRoomError::Other(
+                "Codex app-server closed unexpectedly".into(),
+            ));
         };
         let Ok(val) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
         if val.get("id").and_then(Value::as_i64) == Some(expected_id) {
             if let Some(err) = val.get("error") {
-                return Err(AiRoomError::Other(format!("Codex app-server RPC error: {err}")));
+                return Err(AiRoomError::Other(format!(
+                    "Codex app-server RPC error: {err}"
+                )));
             }
             return Ok(val.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -588,6 +690,19 @@ fn item_to_tool_record(item: &Value, status: &str) -> Option<ToolCallRecord> {
         .and_then(Value::as_str)
         .unwrap_or("item")
         .to_string();
+    let status = match item.get("status").and_then(Value::as_str) {
+        Some("declined" | "rejected" | "denied") => "rejected",
+        Some("cancelled" | "canceled" | "interrupted") => "canceled",
+        Some("failed" | "error") => "error",
+        _ if item
+            .get("exitCode")
+            .and_then(Value::as_i64)
+            .is_some_and(|code| code != 0) =>
+        {
+            "error"
+        }
+        _ => status,
+    };
     match kind {
         "commandExecution" => Some(ToolCallRecord {
             id,

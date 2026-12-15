@@ -7,7 +7,9 @@ use crate::llm::{
     build_augmented_path, format_messages_for_cli, infer_context_window, resolve_codex_executable,
     split_cli_tokens, LlmImage, LlmMessage,
 };
-use crate::models::{PromptOption, ProviderConfig, ProviderKind, TokenUsage, ToolCallRecord, TraceStep};
+use crate::models::{
+    PromptOption, ProviderConfig, ProviderKind, TokenUsage, ToolCallRecord, TraceStep,
+};
 use chrono::Utc;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -33,6 +35,17 @@ pub struct CliInteractionRequest {
     pub reply: oneshot::Sender<InteractionDecision>,
 }
 
+#[derive(Debug)]
+pub enum CliEvent {
+    Text(String),
+    Tool(ToolCallRecord),
+    Interaction(CliInteractionRequest),
+    ReasoningDelta(String),
+    StepUpsert { key: String, step: TraceStep },
+    UsageUpdated(TokenUsage),
+    ContextCompacted { detail: String },
+}
+
 pub struct CliTurnContext<'a> {
     pub provider: &'a ProviderConfig,
     pub model: &'a str,
@@ -40,9 +53,7 @@ pub struct CliTurnContext<'a> {
     pub reasoning_effort: &'a str,
     pub workspace_root: &'a Path,
     pub messages: &'a [LlmMessage],
-    pub delta_tx: mpsc::UnboundedSender<String>,
-    pub tool_tx: mpsc::UnboundedSender<ToolCallRecord>,
-    pub interaction_tx: mpsc::UnboundedSender<CliInteractionRequest>,
+    pub event_tx: mpsc::Sender<CliEvent>,
     pub cancel: CancellationToken,
 }
 
@@ -52,7 +63,6 @@ pub struct CliTurnResult {
     pub tool_calls: Vec<ToolCallRecord>,
     pub cli_command: String,
     pub reasoning: String,
-    pub steps: Vec<TraceStep>,
     pub usage: Option<TokenUsage>,
     pub stderr_log: String,
 }
@@ -65,6 +75,35 @@ pub(crate) fn make_trace_step(kind: &str, title: &str, detail: &str, status: &st
         detail: detail.to_string(),
         status: status.to_string(),
     }
+}
+
+pub(crate) async fn send_trace_step(
+    ctx: &CliTurnContext<'_>,
+    key: impl Into<String>,
+    kind: &str,
+    title: &str,
+    detail: &str,
+    status: &str,
+) {
+    let _ = ctx
+        .event_tx
+        .send(CliEvent::StepUpsert {
+            key: key.into(),
+            step: make_trace_step(kind, title, detail, status),
+        })
+        .await;
+}
+
+pub(crate) async fn update_reported_usage(
+    ctx: &CliTurnContext<'_>,
+    reported_usage: &mut Option<TokenUsage>,
+    usage: TokenUsage,
+) {
+    let _ = ctx
+        .event_tx
+        .send(CliEvent::UsageUpdated(usage.clone()))
+        .await;
+    *reported_usage = Some(usage);
 }
 
 pub(crate) fn default_cli_usage(
@@ -225,7 +264,7 @@ pub(crate) async fn write_ndjson(stdin: &mut ChildStdin, payload: &Value) -> Res
 }
 
 pub(crate) async fn ask_user_interaction(
-    interaction_tx: &mpsc::UnboundedSender<CliInteractionRequest>,
+    event_tx: &mpsc::Sender<CliEvent>,
     kind: &str,
     tool_name: &str,
     arguments: Value,
@@ -242,7 +281,7 @@ pub(crate) async fn ask_user_interaction(
         options,
         reply: reply_tx,
     };
-    if interaction_tx.send(req).is_err() {
+    if event_tx.send(CliEvent::Interaction(req)).await.is_err() {
         return InteractionDecision {
             approved: false,
             selected_option: None,
