@@ -2,6 +2,11 @@ export type ProviderKind = 'open_ai_compatible' | 'codex_cli' | 'claude_cli' | '
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
+export interface ModelOption {
+  id: string;
+  name: string;
+}
+
 export interface ProviderConfig {
   id: string;
   name: string;

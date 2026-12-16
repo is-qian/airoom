@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api, isTauriEnv, setRemoteToken } from '../api';
 import { getDemoScene } from '../demoData';
+import { ModelInput } from './ModelInput';
 import { FeishuBindings } from './FeishuBindings';
 import { getT, normalizeLang, SUPPORTED_LOCALES, type Lang } from '../i18n';
 import type {
@@ -379,21 +380,17 @@ export const AgentModal: React.FC<{
               ))}
             </select>
           </div>
-          <div>
-            <label className="block text-slate-300 mb-1">{t.modelNameLabel}</label>
-            <input
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder={
-                isAgyCli
-                  ? t.modelPlaceholderDefault
-                  : isClaudeCli
-                    ? t.modelPlaceholderClaude
-                    : t.modelPlaceholderOther
-              }
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
-            />
-          </div>
+          <ModelInput
+            key={providerId}
+            t={t}
+            label={t.modelNameLabel}
+            provider={selectedProvider}
+            savedProvider={selectedProvider}
+            value={model}
+            onChange={setModel}
+            placeholder={isAgyCli ? t.modelPlaceholderDefault : t.modelManual}
+            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none"
+          />
           {efforts.length > 0 && (
             <div className="col-span-2 grid grid-cols-2 gap-x-2 items-center">
               <div>
@@ -1953,89 +1950,59 @@ export const SettingsModal: React.FC<{
                           : t.providerOpenAi}
                 </span>
               </div>
-              {(p.kind === 'codex_cli' || p.kind === 'claude_cli' || p.kind === 'agy_cli') && (
-                <div className="space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-slate-300 mb-0.5">{t.providerCmdLabel}</label>
-                      <input
-                        value={p.base_url}
-                        onChange={(e) => updateProvider(idx, { base_url: e.target.value })}
-                        placeholder={
-                          p.kind === 'claude_cli'
-                            ? 'claude'
-                            : p.kind === 'agy_cli'
-                              ? 'agy'
-                              : 'codex'
-                        }
-                        className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-300 mb-0.5">{t.providerDefaultModel}</label>
-                      <input
-                        value={p.default_model}
-                        onChange={(e) => updateProvider(idx, { default_model: e.target.value })}
-                        placeholder={
-                          p.kind === 'claude_cli'
-                            ? 'glm-5.4'
-                            : p.kind === 'agy_cli'
-                              ? t.modelPlaceholderDefault
-                              : 'kimi-k3.1-pro'
-                        }
-                        className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none"
-                      />
-                    </div>
-                  </div>
+              {p.kind !== 'mock' && (
+                <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-slate-300 mb-0.5">
-                      {t.providerDefaultArgs(
-                        p.kind === 'claude_cli'
-                          ? '~/.claude/'
-                          : p.kind === 'agy_cli'
-                            ? '~/.gemini/antigravity-cli/'
-                            : '~/.codex/',
-                      )}
+                    <label className="block text-slate-300 mb-1">
+                      {p.kind === 'open_ai_compatible' ? 'Base URL' : t.providerCmdLabel}
                     </label>
                     <input
-                      value={p.cli_args}
-                      onChange={(e) => updateProvider(idx, { cli_args: e.target.value })}
+                      value={p.base_url}
+                      onChange={(e) => updateProvider(idx, { base_url: e.target.value })}
+                      placeholder={p.kind === 'open_ai_compatible' ? undefined : p.kind.replace('_cli', '')}
                       className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none font-mono"
                     />
                   </div>
+                  <ModelInput
+                    t={t}
+                    label={t.providerDefaultModel}
+                    provider={p}
+                    savedProvider={config.providers.find((saved) => saved.id === p.id)}
+                    value={p.default_model}
+                    onChange={(default_model) => updateProvider(idx, { default_model })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none"
+                  />
+                </div>
+              )}
+              {(p.kind === 'codex_cli' || p.kind === 'claude_cli' || p.kind === 'agy_cli') && (
+                <div>
+                  <label className="block text-slate-300 mb-0.5">
+                    {t.providerDefaultArgs(
+                      p.kind === 'claude_cli'
+                        ? '~/.claude/'
+                        : p.kind === 'agy_cli'
+                          ? '~/.gemini/antigravity-cli/'
+                          : '~/.codex/',
+                    )}
+                  </label>
+                  <input
+                    value={p.cli_args}
+                    onChange={(e) => updateProvider(idx, { cli_args: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none font-mono"
+                  />
                 </div>
               )}
               {p.kind === 'open_ai_compatible' && (
-                <>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-slate-300 mb-0.5">Base URL</label>
-                      <input
-                        value={p.base_url}
-                        onChange={(e) => updateProvider(idx, { base_url: e.target.value })}
-                        className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-300 mb-0.5">{t.providerDefaultModel}</label>
-                      <input
-                        value={p.default_model}
-                        onChange={(e) => updateProvider(idx, { default_model: e.target.value })}
-                        className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-slate-300 mb-0.5">API Key</label>
-                    <input
-                      type="password"
-                      value={p.api_key}
-                      onChange={(e) => updateProvider(idx, { api_key: e.target.value })}
-                      placeholder="sk-..."
-                      className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none"
-                    />
-                  </div>
-                </>
+                <div>
+                  <label className="block text-slate-300 mb-0.5">API Key</label>
+                  <input
+                    type="password"
+                    value={p.api_key}
+                    onChange={(e) => updateProvider(idx, { api_key: e.target.value })}
+                    placeholder="sk-..."
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 outline-none"
+                  />
+                </div>
               )}
             </div>
           ))}

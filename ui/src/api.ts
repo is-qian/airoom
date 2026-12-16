@@ -16,6 +16,7 @@ import type {
   GitStatusResponse,
   GlobalConfig,
   Message,
+  ModelOption,
   ProjectDirectory,
   ProjectEntry,
   ProjectFilePreview,
@@ -306,6 +307,11 @@ export const api = {
     isTauriEnv()
       ? invoke<AgentTemplate[]>('get_agent_templates', { language })
       : apiFetch<AgentTemplate[]>(`/api/agent-templates${qs({ language })}`),
+
+  listProviderModels: (providerId: string) =>
+    isTauriEnv()
+      ? invoke<ModelOption[]>('list_provider_models', { providerId })
+      : apiFetch<ModelOption[]>(`/api/providers/${encodeURIComponent(providerId)}/models`, { cache: 'no-store' }),
 
   getGlobalConfig: () =>
     isTauriEnv()

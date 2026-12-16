@@ -212,9 +212,14 @@ export interface TranslationMessages {
   rolePlaceholder: string;
   modelProviderLabel: string;
   modelNameLabel: string;
+  chooseModel: string;
+  modelManual: string;
+  modelFilter: string;
+  modelSaveFirst: string;
+  modelLoadError: string;
+  modelEmpty: string;
+  modelNoMatch: string;
   modelPlaceholderDefault: string;
-  modelPlaceholderClaude: string;
-  modelPlaceholderOther: string;
   cliParamsTitle: (cli: string, dir: string) => string;
   presetFullAccess: string;
   presetWorkspaceWrite: string;
