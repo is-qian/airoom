@@ -114,6 +114,7 @@ export function RoomSearch({
           aria-label={t.searchRoomPlaceholder}
           placeholder={t.searchRoomPlaceholder}
           onChange={(e) => {
+            if (e.target.value.trim() !== query) request.current++;
             setValue(e.target.value);
             onTarget(null);
           }}
