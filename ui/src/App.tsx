@@ -1337,8 +1337,14 @@ export const App: React.FC = () => {
         searchAllWorkspaces={searchAllWorkspaces}
         searchHits={searchHits}
         isSearching={isSearching}
-        onSearchQueryChange={setSearchQuery}
-        onToggleSearchScope={setSearchAllWorkspaces}
+        onSearchQueryChange={(query) => {
+          clearSidebarTarget();
+          setSearchQuery(query);
+        }}
+        onToggleSearchScope={(all) => {
+          clearSidebarTarget();
+          setSearchAllWorkspaces(all);
+        }}
         onSelectSearchHit={(hit) => void handleSelectSearchHit(hit)}
         onSelectRoom={(id) => void handleSelectRoom(id)}
         onOpenCreateGroup={() => setEditingGroup(null)}
