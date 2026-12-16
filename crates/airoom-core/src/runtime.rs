@@ -883,6 +883,16 @@ impl AppRuntime {
         Ok(msgs)
     }
 
+    pub fn list_input_history(
+        &self,
+        workspace_id: &str,
+        room_id: &str,
+        before: &str,
+    ) -> Result<Vec<(String, String)>> {
+        let ws = self.get_or_load_workspace(workspace_id)?;
+        ws.db.list_input_history(room_id, before)
+    }
+
     pub async fn send_message(
         &self,
         workspace_id: &str,

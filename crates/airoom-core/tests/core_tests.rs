@@ -152,6 +152,46 @@ async fn multi_workspace_isolation_and_seeded_chatrooms() {
 }
 
 #[test]
+fn input_history_pages_only_local_user_text_before_the_room_cursor() {
+    let tmp = TempDir::new().unwrap();
+    let templates = GlobalConfig::default().agent_templates;
+    let db = WorkspaceDb::open(&tmp.path().join("chat.db"), &templates, 4, "en").unwrap();
+    let rooms = db.list_rooms().unwrap();
+    let room = &rooms[0].id;
+    let other = &rooms[1].id;
+    for i in 0..160 {
+        db.insert_message(&Message {
+            id: format!("msg-{i}"),
+            room_id: if i == 31 { other } else { room }.clone(),
+            sender_kind: if i < 34 {
+                SenderKind::User
+            } else {
+                SenderKind::Agent
+            },
+            sender_id: (i == 32).then(|| "feishu".into()),
+            sender_name: "Test".into(),
+            content: if i == 33 {
+                " \n".into()
+            } else {
+                format!("line\n{i}")
+            },
+            tool_calls: vec![],
+            attachments: vec![],
+            reply_to_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        })
+        .unwrap();
+    }
+    let recent = db.list_messages(room, 120).unwrap();
+    let page = db.list_input_history(room, &recent[0].id).unwrap();
+    assert_eq!(page.len(), 30);
+    assert_eq!(page[0].1, "line\n30");
+    let last = db.list_input_history(room, &page[29].0).unwrap();
+    assert_eq!(last, vec![("msg-0".into(), "line\n0".into())]);
+    assert!(db.list_input_history(room, "msg-31").unwrap().is_empty());
+}
+
+#[test]
 fn room_search_pages_and_centers_old_messages_without_crossing_rooms() {
     let tmp = TempDir::new().unwrap();
     let templates = GlobalConfig::default().agent_templates;

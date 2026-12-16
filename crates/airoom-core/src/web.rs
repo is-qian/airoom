@@ -714,6 +714,13 @@ async fn dispatch_api(
             Ok((200, serde_json::to_value(msgs)?))
         }
         ("GET", [a, b, ws_id, d, room_id, f])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "input-history" =>
+        {
+            let before = query.get("before").map(String::as_str).unwrap_or("");
+            let history = runtime.list_input_history(ws_id, room_id, before)?;
+            Ok((200, serde_json::to_value(history)?))
+        }
+        ("GET", [a, b, ws_id, d, room_id, f])
             if a == "api" && b == "workspaces" && d == "rooms" && f == "search" =>
         {
             let q = query.get("query").map(String::as_str).unwrap_or("");

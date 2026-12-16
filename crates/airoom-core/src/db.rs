@@ -990,6 +990,21 @@ impl WorkspaceDb {
         Ok(out)
     }
 
+    pub fn list_input_history(&self, room_id: &str, before: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, content FROM messages
+             WHERE room_id = ?1 AND sender_kind = 'user' AND sender_id IS NULL
+               AND trim(content, char(9, 10, 13, 32)) <> ''
+               AND (created_at, rowid) < (
+                   SELECT created_at, rowid FROM messages WHERE room_id = ?1 AND id = ?2
+               )
+             ORDER BY created_at DESC, rowid DESC LIMIT 30",
+        )?;
+        let rows = stmt.query_map(params![room_id, before], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn insert_message(&self, msg: &Message) -> Result<()> {
         let kind_str = match msg.sender_kind {
             SenderKind::User => "user",

@@ -349,6 +349,19 @@ fn list_messages(
 }
 
 #[tauri::command]
+fn list_input_history(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: String,
+    before: String,
+) -> Result<Vec<(String, String)>, String> {
+    state
+        .runtime
+        .list_input_history(&workspace_id, &room_id, &before)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn send_message(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -1145,6 +1158,7 @@ fn main() {
             get_global_config,
             save_global_config,
             list_messages,
+            list_input_history,
             send_message,
             upsert_agent,
             delete_agent,
