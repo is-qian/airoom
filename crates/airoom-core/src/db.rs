@@ -921,42 +921,51 @@ impl WorkspaceDb {
     }
 
     pub fn list_messages(&self, room_id: &str, limit: usize) -> Result<Vec<Message>> {
+        self.list_messages_with_anchor(room_id, limit, None)
+    }
+
+    pub fn list_messages_with_anchor(
+        &self,
+        room_id: &str,
+        limit: usize,
+        anchor: Option<&str>,
+    ) -> Result<Vec<Message>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, room_id, sender_kind, sender_id, sender_name, content, tool_calls_json, attachments_json, reply_to_id, created_at
-             FROM messages
-             WHERE room_id = ?1
-             ORDER BY created_at DESC
-             LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![room_id, limit as i64], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-                row.get::<_, String>(7)?,
-                row.get::<_, Option<String>>(8)?,
-                row.get::<_, String>(9)?,
-            ))
-        })?;
+        let mut stmt;
+        let mut rows = if let Some(id) = anchor {
+            stmt = conn.prepare(
+                "WITH anchor AS (
+                    SELECT created_at, rowid FROM messages WHERE room_id = ?1 AND id = ?2
+                 ), earlier AS (
+                    SELECT rowid FROM messages
+                    WHERE room_id = ?1 AND (created_at, rowid) < (SELECT * FROM anchor)
+                    ORDER BY created_at DESC, rowid DESC LIMIT ?3
+                 ), later AS (
+                    SELECT rowid FROM messages
+                    WHERE room_id = ?1 AND (created_at, rowid) >= (SELECT * FROM anchor)
+                    ORDER BY created_at, rowid LIMIT ?4
+                 )
+                 SELECT id, room_id, sender_kind, sender_id, sender_name, content, tool_calls_json, attachments_json, reply_to_id, created_at
+                 FROM messages WHERE rowid IN (SELECT * FROM earlier UNION ALL SELECT * FROM later)
+                 ORDER BY created_at DESC, rowid DESC",
+            )?;
+            let limit = limit.clamp(1, 121);
+            stmt.query(params![room_id, id, limit / 2, limit - limit / 2])?
+        } else {
+            stmt = conn.prepare(
+                "SELECT id, room_id, sender_kind, sender_id, sender_name, content, tool_calls_json, attachments_json, reply_to_id, created_at
+                 FROM messages
+                 WHERE room_id = ?1
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?2",
+            )?;
+            stmt.query(params![room_id, limit as i64])?
+        };
         let mut out = Vec::new();
-        for row in rows {
-            let (
-                id,
-                room_id,
-                kind_str,
-                sender_id,
-                sender_name,
-                content,
-                tc_json,
-                att_json,
-                reply_to_id,
-                created_at,
-            ) = row?;
+        while let Some(row) = rows.next()? {
+            let kind_str: String = row.get(2)?;
+            let tc_json: String = row.get(6)?;
+            let att_json: String = row.get(7)?;
             let sender_kind = match kind_str.as_str() {
                 "user" => SenderKind::User,
                 "agent" => SenderKind::Agent,
@@ -965,16 +974,16 @@ impl WorkspaceDb {
             let tool_calls: Vec<ToolCallRecord> = serde_json::from_str(&tc_json)?;
             let attachments: Vec<Attachment> = serde_json::from_str(&att_json).unwrap_or_default();
             out.push(Message {
-                id,
-                room_id,
+                id: row.get(0)?,
+                room_id: row.get(1)?,
                 sender_kind,
-                sender_id,
-                sender_name,
-                content,
+                sender_id: row.get(3)?,
+                sender_name: row.get(4)?,
+                content: row.get(5)?,
                 tool_calls,
                 attachments,
-                reply_to_id,
-                created_at,
+                reply_to_id: row.get(8)?,
+                created_at: row.get(9)?,
             });
         }
         out.reverse();
@@ -1035,6 +1044,45 @@ impl WorkspaceDb {
             params![msg.id, msg.room_id, msg.sender_name, msg.content],
         )?;
         Ok(())
+    }
+
+    pub fn search_room_messages(
+        &self,
+        workspace_id: &str,
+        workspace_name: &str,
+        room_id: &str,
+        query: &str,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT m.id, r.name, m.sender_name, m.content, m.created_at
+             FROM messages m JOIN rooms r ON r.id = m.room_id
+             WHERE m.room_id = ?1
+               AND (?3 IS NULL OR (m.created_at, m.rowid) < (
+                   SELECT created_at, rowid FROM messages WHERE room_id = ?1 AND id = ?3
+               ))
+               AND (instr(lower(m.content), lower(?2)) OR instr(lower(m.sender_name), lower(?2)))
+             ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(params![room_id, query, before, limit.min(100)], |row| {
+            Ok(SearchHit {
+                workspace_id: workspace_id.to_owned(),
+                workspace_name: workspace_name.to_owned(),
+                room_id: room_id.to_owned(),
+                room_name: row.get(1)?,
+                message_id: row.get(0)?,
+                sender_name: row.get(2)?,
+                snippet: make_snippet(&row.get::<_, String>(3)?, query),
+                created_at: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn search_messages(
@@ -1513,9 +1561,9 @@ fn make_snippet(content: &str, query: &str) -> String {
     let lower_content = content.to_lowercase();
     let lower_query = query.to_lowercase();
     if let Some(byte_idx) = lower_content.find(&lower_query) {
-        let char_idx = content[..byte_idx].chars().count();
+        let char_idx = lower_content[..byte_idx].chars().count();
         let chars: Vec<char> = content.chars().collect();
-        let start = char_idx.saturating_sub(24);
+        let start = char_idx.saturating_sub(24).min(chars.len());
         let end = (char_idx + query.chars().count() + 56).min(chars.len());
         let mut s = String::new();
         if start > 0 {

@@ -46,6 +46,13 @@ export const zhCnMessages: TranslationMessages = {
   emptyAgentGroup: '拖动员工到这里',
 
   // ChatArea
+  searchRoom: '搜索当前对话',
+  searchRoomPlaceholder: '搜索消息或发送者',
+  moreSearchResults: '加载更早的结果',
+  backToResults: '返回结果',
+  backToLatest: '回到最新',
+  closeSearch: '关闭搜索',
+  historyLoadFailed: '无法加载历史记录，请重试',
   selectOrCreateRoom: '请选择或创建一个工作区聊天室',
   aiCount: (n: number) => `${n} 位 AI`,
   dmTag: '1v1 私聊',
