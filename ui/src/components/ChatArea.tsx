@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   AtSign,
   Check,
   ChevronDown,
@@ -117,11 +118,11 @@ interface ChatAreaProps {
   messages: Message[];
   pendingApprovals: ApprovalRequest[];
   roomAgentStats: RoomAgentStats[];
-  highlightedMessageId: string | null;
+  sidebarTarget: RoomSearchTarget | null;
   insertTextRequest?: { seq: number; text: string; paneId?: string | null } | null;
   isRunning?: boolean;
   onFocusPane?: () => void;
-  onOpenSearch: () => void;
+  onClearSidebarTarget: () => void;
   onSelectPaneRoom?: (roomId: string) => void;
   onSplitPane?: (direction: 'horizontal' | 'vertical') => void;
   onClosePane?: () => void;
@@ -153,11 +154,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   messages,
   pendingApprovals,
   roomAgentStats,
-  highlightedMessageId,
+  sidebarTarget,
   insertTextRequest,
   isRunning = false,
   onFocusPane,
-  onOpenSearch,
+  onClearSidebarTarget,
   onSelectPaneRoom,
   onSplitPane,
   onClosePane,
@@ -242,15 +243,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     ? pendingApprovals.filter((a) => a.room_id === room.id && a.status === 'pending')
     : [];
 
-  const visibleMessages = searchTarget?.context ?? messages;
-  const highlightedId = searchTarget?.id ?? (searchOpen ? null : highlightedMessageId);
+  const target = sidebarTarget ?? searchTarget;
+  const visibleMessages = target?.context ?? messages;
   const closeSearch = () => {
     setSearchOpen(false);
     setSearchTarget(null);
   };
 
   const openSearch = () => {
-    onOpenSearch();
+    onClearSidebarTarget();
     setSearchOpen(true);
     setSearchTarget(null);
     searchInputRef.current?.select();
@@ -258,9 +259,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   React.useLayoutEffect(closeSearch, [workspaceId, currentRoomId]);
 
-  useEffect(() => {
-    if (highlightedMessageId) closeSearch();
-  }, [highlightedMessageId]);
+  React.useLayoutEffect(() => {
+    if (sidebarTarget) closeSearch();
+  }, [sidebarTarget]);
 
   useEffect(() => {
     if (!isFocused || !workspaceId || !currentRoomId) return;
@@ -271,27 +272,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         openSearch();
       } else if (searchOpen && e.key === 'Escape') {
         closeSearch();
+      } else if (sidebarTarget && e.key === 'Escape') {
+        onClearSidebarTarget();
       }
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [isFocused, workspaceId, currentRoomId, searchOpen]);
+  }, [isFocused, workspaceId, currentRoomId, searchOpen, sidebarTarget, onClearSidebarTarget]);
 
   useEffect(() => {
-    if (searchTarget) {
+    if (target) {
       const el = highlightedRef.current;
       (el?.querySelector('mark') ?? el)?.scrollIntoView({ block: 'center', inline: 'nearest' });
     }
-  }, [searchTarget]);
+  }, [target]);
 
   useEffect(() => {
-    if (searchOpen) return;
-    if (highlightedMessageId) {
-      highlightedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    } else {
+    if (!searchOpen && !target) {
       endRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages.length, currentRoomId, highlightedMessageId, searchOpen]);
+  }, [messages.length, currentRoomId, target, searchOpen]);
 
   const handleDraftChange = (value: string) => {
     setRoomDraft(currentRoomId, value);
@@ -808,6 +808,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       </header>
 
+      {sidebarTarget && (
+        <button type="button" onClick={onClearSidebarTarget}
+          className="flex items-center justify-center gap-1 py-2 bg-slate-900 text-xs text-blue-300 hover:text-white cursor-pointer">
+          <ArrowDown className="w-3.5 h-3.5" />{t.backToLatest}
+        </button>
+      )}
       {searchOpen && workspaceId && (
         <RoomSearch
           key={room.id}
@@ -847,8 +853,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               : undefined;
             const isUser = msg.sender_kind === 'user';
             const isSystem = msg.sender_kind === 'system';
-            const isHighlighted = msg.id === highlightedId;
-            const highlight = isHighlighted ? searchTarget?.query : undefined;
+            const isHighlighted = msg.id === target?.id;
+            const highlight = isHighlighted ? target?.query : undefined;
             const msgApprovals = roomPendingApprovals.filter((a) => a.message_id === msg.id);
 
             if (isSystem) {
@@ -912,7 +918,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 >
                   <div className="flex items-center gap-2 mb-1 px-1">
                     <span className="text-xs font-semibold text-slate-200">
-                      {highlightMatches(msg.sender_name, highlight)}
+                      {highlightMatches(msg.sender_name, sidebarTarget && isHighlighted ? highlight : undefined)}
                     </span>
                     {agent && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">

@@ -25,7 +25,7 @@ export const zhCnMessages: TranslationMessages = {
 
   // Sidebar
   noWorkspace: '未选择项目',
-  searchPlaceholder: '查询历史对话...',
+  searchPlaceholder: '搜索历史对话或发送者',
   searchAllProjects: '跨所有项目查询',
   searching: '搜索中...',
   hitsCount: (n: number) => `${n} 条`,
@@ -41,7 +41,7 @@ export const zhCnMessages: TranslationMessages = {
 
   // ChatArea
   searchRoom: '搜索当前对话',
-  searchRoomPlaceholder: '搜索消息或发送者',
+  searchRoomPlaceholder: '搜索当前对话的历史记录',
   moreSearchResults: '加载更早的结果',
   backToResults: '返回结果',
   backToLatest: '回到最新',

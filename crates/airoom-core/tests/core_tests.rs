@@ -177,7 +177,15 @@ fn room_search_pages_and_centers_old_messages_without_crossing_rooms() {
             .unwrap()
     };
     assert!(search(" ", None).is_empty());
-    assert_eq!(search("sender", None)[0].message_id, "msg-159");
+    assert!(search("sender", None).is_empty());
+    let sidebar = |q: &str| db.search_messages("ws", "Test", q, 200).unwrap();
+    let by_sender = sidebar("  sEnDeR ");
+    assert_eq!(by_sender.len(), 161);
+    assert!(by_sender.iter().any(|hit| hit.room_id == *group));
+    assert!(by_sender.iter().any(|hit| hit.room_id == *dm));
+    assert_eq!(sidebar("蓝牙记录").len(), 161);
+    assert_eq!(sidebar("crc_50%").len(), 21);
+    assert_eq!(sidebar("%").len(), 21);
     let first = search(" 记录 crc_50% ", None);
     assert_eq!(first.len(), 12);
     assert_eq!(first[0].message_id, "msg-19");
