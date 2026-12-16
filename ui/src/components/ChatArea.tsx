@@ -25,7 +25,9 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { api } from '../api';
 import { getT, type Lang } from '../i18n';
+import { InputHistory } from '../inputHistory';
 import type {
   Agent,
   ApprovalRequest,
@@ -121,6 +123,7 @@ interface ChatAreaProps {
   sidebarTarget: RoomSearchTarget | null;
   draft: string;
   onDraftChange: (roomId: string, value: string) => void;
+  onHistoryError: () => void;
   insertTextRequest?: {
     seq: number;
     text: string;
@@ -165,6 +168,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   sidebarTarget,
   draft,
   onDraftChange,
+  onHistoryError,
   insertTextRequest,
   onInsertTextHandled,
   isRunning = false,
@@ -204,6 +208,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTarget, setSearchTarget] = useState<RoomSearchTarget | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const historyRef = useRef<InputHistory | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mentionButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const lastInsertSeqRef = useRef(0);
@@ -255,6 +260,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   React.useLayoutEffect(closeSearch, [workspaceId, currentRoomId]);
 
+  const resetHistory = () => {
+    historyRef.current = null;
+  };
+  React.useLayoutEffect(() => resetHistory, [workspaceId, currentRoomId]);
+
   React.useLayoutEffect(() => {
     if (sidebarTarget) closeSearch();
   }, [sidebarTarget]);
@@ -289,7 +299,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   }, [messages.length, currentRoomId, target, searchOpen]);
 
+  const browseHistory = async (key: 'ArrowUp' | 'ArrowDown') => {
+    if (!workspaceId) return;
+    const history = historyRef.current ??= new InputHistory(currentRoomId, messages);
+    try {
+      const text = key === 'ArrowUp'
+        ? await history.older((before) => api.listInputHistory(workspaceId, currentRoomId, before))
+        : history.newer();
+      if (historyRef.current !== history || draftRef.current !== draft) return;
+      if (text === '') resetHistory();
+      if (text !== undefined) onDraftChange(currentRoomId, text);
+    } catch {
+      if (historyRef.current === history) onHistoryError();
+    }
+  };
+
   const handleDraftChange = (value: string) => {
+    resetHistory();
     onDraftChange(currentRoomId, value);
     const cursor = inputRef.current?.selectionStart ?? value.length;
     const before = value.slice(0, cursor);
@@ -370,6 +396,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       data_base64: img.dataUrl,
     }));
     setSending(true);
+    resetHistory();
     closeSearch();
     onDraftChange(targetRoomId, '');
     updateRoomImages(targetRoomId, () => []);
@@ -1141,13 +1168,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             value={draft}
             style={{ height: `${composerHeight}px` }}
             onChange={(e) => handleDraftChange(e.target.value)}
+            onPointerDown={resetHistory}
+            onBlur={resetHistory}
+            onCompositionStart={resetHistory}
             onPaste={handlePaste}
             onKeyDown={(e) => {
-              if (
-                mentionFilter !== null &&
-                filteredMentions.length > 0 &&
-                !e.nativeEvent.isComposing
-              ) {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              if (mentionFilter !== null && filteredMentions.length > 0) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
                   setMentionIndex((prev) => (prev + 1) % filteredMentions.length);
@@ -1174,7 +1201,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   return;
                 }
               }
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (
+                (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+                !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !sending &&
+                e.currentTarget.selectionStart === draft.length &&
+                (historyRef.current?.current === draft || (!draft && e.key === 'ArrowUp'))
+              ) {
+                e.preventDefault();
+                void browseHistory(e.key);
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void submit();
               }

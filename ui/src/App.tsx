@@ -7,6 +7,7 @@ import {
   setRemoteToken,
 } from './api';
 import { ActivitySync, applyActivityEvent, summarizeActivity } from './agentActivity';
+import { ROOM_MESSAGE_LIMIT } from './inputHistory';
 import { getNextLang, getT, normalizeLang } from './i18n';
 import {
   DEMO_DM_MESSAGES,
@@ -423,7 +424,7 @@ export const App: React.FC = () => {
         clearRoomUnread(wsId, rid);
       }
       const loadedPairs = await Promise.all(
-        uniqueRoomIds.map(async (rid) => [rid, await api.listMessages(wsId, rid, 120)] as const),
+        uniqueRoomIds.map(async (rid) => [rid, await api.listMessages(wsId, rid, ROOM_MESSAGE_LIMIT)] as const),
       );
       if (seq !== loadSeqRef.current) return;
       const nextMap: Record<string, Message[]> = {};
@@ -836,7 +837,7 @@ export const App: React.FC = () => {
     setChatLayout((prev) => updateLeafRoom(prev, paneId, roomId));
     rememberWorkspaceRoom(wsId, roomId);
     clearRoomUnread(wsId, roomId);
-    const msgs = await api.listMessages(wsId, roomId, 120);
+    const msgs = await api.listMessages(wsId, roomId, ROOM_MESSAGE_LIMIT);
     if (activeWsRef.current !== wsId) return;
     setMessagesByRoom((prev) => ({ ...prev, [roomId]: msgs }));
     return msgs;
@@ -857,7 +858,7 @@ export const App: React.FC = () => {
       clearRoomUnread(activeWorkspaceId, nextRoomId);
       if (!messagesByRoom[nextRoomId]) {
         const wsId = activeWorkspaceId;
-        const msgs = await api.listMessages(wsId, nextRoomId, 120);
+        const msgs = await api.listMessages(wsId, nextRoomId, ROOM_MESSAGE_LIMIT);
         if (activeWsRef.current === wsId) {
           setMessagesByRoom((prev) => ({ ...prev, [nextRoomId]: msgs }));
         }
@@ -1297,6 +1298,7 @@ export const App: React.FC = () => {
             ? sidebarTarget : null
         }
         draft={paneDraftKey ? (draftsByPaneRoom[paneDraftKey] ?? '') : ''}
+        onHistoryError={showHistoryError}
         onDraftChange={(roomId, value) => {
           if (!activeWorkspaceId || !roomId) return;
           const key = `${activeWorkspaceId}:${node.paneId}:${roomId}`;

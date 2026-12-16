@@ -327,6 +327,13 @@ export const api = {
           `/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/messages${qs({ limit, anchor })}`,
         ),
 
+  listInputHistory: (workspaceId: string, roomId: string, before: string) =>
+    isTauriEnv()
+      ? invoke<[string, string][]>('list_input_history', { workspaceId, roomId, before })
+      : apiFetch<[string, string][]>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/input-history${qs({ before })}`,
+        ),
+
   sendMessage: (
     workspaceId: string,
     roomId: string,
