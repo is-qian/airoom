@@ -80,6 +80,53 @@ fn legacy_config_keeps_bindings_and_rejects_ambiguous_bots() {
     assert!(saved.additional_feishu_bots[0].bindings.is_empty());
 }
 
+#[test]
+fn stale_settings_cannot_overwrite_subscriptions_or_other_bot_changes() {
+    let tmp = TempDir::new().unwrap();
+    let store = ConfigStore::with_global_dir(tmp.path().into()).unwrap();
+    let desktop = AppRuntime::with_config_store(store.clone()).unwrap();
+    let other = AppRuntime::with_config_store(store).unwrap();
+    let mut cfg = desktop.get_global_config().unwrap();
+    cfg.feishu = webhook("first");
+    cfg.additional_feishu_bots.push(webhook("second"));
+    desktop.save_global_config(cfg).unwrap();
+
+    let mut stale = other.get_global_config().unwrap();
+    let mut current = desktop.get_global_config().unwrap();
+    current.additional_feishu_bots[0].subscriptions.push(
+        serde_json::from_value(json!({
+            "workspace_id":"ws", "room_id":"room", "chat_id":"subscriber"
+        }))
+        .unwrap(),
+    );
+    desktop.save_global_config(current).unwrap();
+    stale.feishu.forward_progress = true;
+    assert!(other.save_global_config(stale).is_err());
+
+    let mut fresh = other.get_global_config().unwrap();
+    assert_eq!(fresh.additional_feishu_bots[0].subscriptions.len(), 1);
+    assert!(!fresh.feishu.forward_progress);
+    let revision = fresh.feishu_bindings_revision;
+    fresh.default_max_auto_turns += 1;
+    other.save_global_config(fresh.clone()).unwrap();
+    assert_eq!(
+        desktop
+            .get_global_config()
+            .unwrap()
+            .feishu_bindings_revision,
+        revision
+    );
+    fresh.feishu.forward_progress = true;
+    other.save_global_config(fresh).unwrap();
+    assert!(
+        desktop
+            .get_global_config()
+            .unwrap()
+            .feishu_bindings_revision
+            > revision
+    );
+}
+
 #[tokio::test]
 async fn webhooks_isolate_same_chat_and_event_ids_and_preserve_concurrent_binds() {
     let tmp = TempDir::new().unwrap();
@@ -101,7 +148,8 @@ async fn webhooks_isolate_same_chat_and_event_ids_and_preserve_concurrent_binds(
         bot.default_workspace_id = Some(snap.workspace.id.clone());
         rooms.push((snap.workspace.id, room.id.clone()));
     }
-    rt.save_global_config(cfg.clone()).unwrap();
+    rt.save_global_config(cfg).unwrap();
+    let cfg = rt.get_global_config().unwrap();
     let first = &cfg.feishu;
     let second = &cfg.additional_feishu_bots[0];
     let challenge =
@@ -145,7 +193,8 @@ async fn webhooks_isolate_same_chat_and_event_ids_and_preserve_concurrent_binds(
         .iter()
         .all(|s| s.active_bindings == 1));
     saved.feishu.enabled = false;
-    rt.save_global_config(saved.clone()).unwrap();
+    rt.save_global_config(saved).unwrap();
+    let mut saved = rt.get_global_config().unwrap();
     assert!(rt
         .handle_feishu_webhook(event(first, "disabled", "x"))
         .await
@@ -183,7 +232,8 @@ async fn approval_cards_require_the_originating_bot_and_bound_chat() {
             .unwrap(),
         );
     }
-    rt.save_global_config(cfg.clone()).unwrap();
+    rt.save_global_config(cfg).unwrap();
+    let mut cfg = rt.get_global_config().unwrap();
     let mut readonly = cfg.feishu.bindings[0].clone();
     readonly.chat_id = "subscriber".into();
     cfg.feishu.subscriptions.push(readonly);
@@ -341,6 +391,7 @@ async fn start_mock_bot(rt: &Arc<AppRuntime>, cfg: &mut GlobalConfig) -> TcpList
     cfg.feishu.app_secret = Uuid::new_v4().to_string();
     cfg.feishu.domain = format!("http://{}", api.local_addr().unwrap());
     rt.save_global_config(cfg.clone()).unwrap();
+    *cfg = rt.get_global_config().unwrap();
     rt.start_connectors();
     respond(
         &api,
@@ -389,7 +440,8 @@ async fn default_switch_retargets_live_chats_without_echoing_or_moving_pinned_ch
             .unwrap();
         assert_eq!(rt.get_feishu_status().temporary_bindings[0].room_id, old.id);
         cfg.feishu.default_room_id = Some(new.clone());
-        rt.save_global_config(cfg.clone()).unwrap();
+        rt.save_global_config(cfg).unwrap();
+        let mut cfg = rt.get_global_config().unwrap();
         let status = rt.get_feishu_status();
         assert_eq!(status.active_bindings, 2);
         assert_eq!(status.temporary_bindings[0].room_id, *new);
@@ -405,7 +457,8 @@ async fn default_switch_retargets_live_chats_without_echoing_or_moving_pinned_ch
         assert_eq!(chat, "pinned");
         assert!(body.contains("original target"));
         cfg.feishu.default_room_id = None;
-        rt.save_global_config(cfg.clone()).unwrap();
+        rt.save_global_config(cfg).unwrap();
+        let mut cfg = rt.get_global_config().unwrap();
         assert_eq!(rt.get_feishu_status().temporary_bindings[0].room_id, old.id);
         cfg.feishu.forward_user_messages = false;
         rt.save_global_config(cfg).unwrap();

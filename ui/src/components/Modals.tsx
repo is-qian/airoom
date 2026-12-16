@@ -1257,7 +1257,8 @@ export const SettingsModal: React.FC<{
       });
       onClose();
     } catch (err) {
-      setRemoteError(String(err));
+      const message = String(err);
+      setRemoteError(message.includes('Feishu settings changed') ? t.feishuRoutesChanged : message);
     } finally {
       setSaving(false);
     }

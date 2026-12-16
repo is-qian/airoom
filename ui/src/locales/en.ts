@@ -371,7 +371,7 @@ export const enMessages: TranslationMessages = {
   feishuChooseRoom: 'Select room',
   feishuLoadFailed: 'Could not load rooms. Select the workspace again.',
   feishuBindingHint: 'Temporary chats expire on restart. Pin a room to keep it. Subscriptions receive notifications only. Messages, commands and approvals use the primary room.',
-  feishuRoutesChanged: 'Bindings changed in Feishu. Reopen settings before editing.',
+  feishuRoutesChanged: 'Feishu settings changed elsewhere. Reopen settings before editing.',
   feishuDefaultChange: 'After saving, all temporary chats will receive messages from the new default room.',
   feishuForwardApprovals: 'Primary room approvals (/approve, /reject)',
   feishuMentionsOnly: 'Require @bot mention in Feishu group chats',

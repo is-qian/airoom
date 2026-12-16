@@ -45,7 +45,7 @@ impl ConfigStore {
         fs::create_dir_all(&global_dir)?;
         let store = Self { global_dir };
         if !store.global_config_path().exists() {
-            store.save_global_config(&GlobalConfig::default())?;
+            store.load_global_config()?;
         }
         if !store.registry_path().exists() {
             store.save_registry(&[])?;
@@ -65,11 +65,28 @@ impl ConfigStore {
         self.global_dir.join("workspaces.json")
     }
 
+    // Desktop and standalone server can share the same settings directory.
+    fn lock_global_config(&self) -> Result<fs::File> {
+        let lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.global_dir.join("config.lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
     pub fn load_global_config(&self) -> Result<GlobalConfig> {
+        let _lock = self.lock_global_config()?;
+        self.read_global_config()
+    }
+
+    fn read_global_config(&self) -> Result<GlobalConfig> {
         let path = self.global_config_path();
         if !path.exists() {
             let cfg = GlobalConfig::default();
-            self.save_global_config(&cfg)?;
+            self.write_global_config(&cfg)?;
             return Ok(cfg);
         }
         let raw = fs::read_to_string(path)?;
@@ -91,12 +108,42 @@ impl ConfigStore {
             changed = true;
         }
         if changed {
-            let _ = self.save_global_config(&cfg);
+            let _ = self.write_global_config(&cfg);
         }
         Ok(cfg)
     }
 
     pub fn save_global_config(&self, config: &GlobalConfig) -> Result<()> {
+        self.update_global_config(|current| {
+            *current = config.clone();
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn update_global_config(
+        &self,
+        edit: impl FnOnce(&mut GlobalConfig) -> Result<()>,
+    ) -> Result<GlobalConfig> {
+        let _lock = self.lock_global_config()?;
+        let current = self.read_global_config()?;
+        let mut next = current.clone();
+        edit(&mut next)?;
+        if next.feishu_bindings_revision != current.feishu_bindings_revision {
+            return Err(AiRoomError::InvalidInput(
+                "Feishu settings changed. Reopen settings before saving.".into(),
+            ));
+        }
+        if next.feishu != current.feishu
+            || next.additional_feishu_bots != current.additional_feishu_bots
+        {
+            next.feishu_bindings_revision += 1;
+        }
+        self.write_global_config(&next)?;
+        Ok(next)
+    }
+
+    fn write_global_config(&self, config: &GlobalConfig) -> Result<()> {
         let json = serde_json::to_string_pretty(config)?;
         fs::write(self.global_config_path(), json)?;
         Ok(())

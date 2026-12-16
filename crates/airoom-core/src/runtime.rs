@@ -187,16 +187,6 @@ impl AppRuntime {
             bot.verification_token = bot.verification_token.trim().to_string();
         }
         FeishuBots::validate(&cfg)?;
-        if cfg.feishu_bindings_revision
-            != self
-                .config_store
-                .load_global_config()?
-                .feishu_bindings_revision
-        {
-            return Err(AiRoomError::InvalidInput(
-                "Feishu chat bindings changed. Reopen settings before saving.".into(),
-            ));
-        }
         self.config_store.save_global_config(&cfg)?;
         bots.reconcile(self, &cfg);
         Ok(())
@@ -208,15 +198,15 @@ impl AppRuntime {
         binding: FeishuChatBinding,
     ) -> Result<()> {
         let mut bots = self.feishu_bots.write().unwrap();
-        let mut cfg = self.config_store.load_global_config()?;
-        let bot = cfg
-            .feishu_bots_mut()
-            .find(|bot| manager.is_current(bot))
-            .ok_or_else(|| AiRoomError::InvalidInput("Feishu bot is no longer active".into()))?;
-        bot.bindings.retain(|b| b.chat_id != binding.chat_id);
-        bot.bindings.push(binding);
-        cfg.feishu_bindings_revision += 1;
-        self.config_store.save_global_config(&cfg)?;
+        let cfg = self.config_store.update_global_config(|cfg| {
+            let bot = cfg
+                .feishu_bots_mut()
+                .find(|bot| manager.is_current(bot))
+                .ok_or_else(|| AiRoomError::InvalidInput("Feishu bot is no longer active".into()))?;
+            bot.bindings.retain(|b| b.chat_id != binding.chat_id);
+            bot.bindings.push(binding);
+            Ok(())
+        })?;
         bots.reconcile(self, &cfg);
         Ok(())
     }

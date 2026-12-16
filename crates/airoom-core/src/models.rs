@@ -280,7 +280,7 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeishuChatBinding {
     pub chat_id: String,
     pub workspace_id: String,
@@ -289,7 +289,7 @@ pub struct FeishuChatBinding {
     pub label: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeishuConfig {
     #[serde(default)]
     pub enabled: bool,

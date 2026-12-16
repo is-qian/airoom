@@ -368,7 +368,7 @@ export const zhCnMessages: TranslationMessages = {
   feishuChooseRoom: '选择房间',
   feishuLoadFailed: '房间加载失败，请重新选择项目。',
   feishuBindingHint: '临时会话重启后失效。固定后保留当前房间。额外订阅只接收通知，消息、命令和审批仍使用主房间。',
-  feishuRoutesChanged: '飞书绑定已更新，请重新打开设置再编辑。',
+  feishuRoutesChanged: '飞书设置已在其他地方更新，请重新打开设置后再编辑。',
   feishuDefaultChange: '保存后，所有临时会话都会收到新默认房间的消息。',
   feishuForwardApprovals: '主房间审批（支持 /approve、/reject 或卡片点击）',
   feishuMentionsOnly: '飞书群聊中仅 @机器人 时触发回复（私聊始终响应）',
