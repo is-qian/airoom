@@ -206,6 +206,18 @@ impl RoomOrchestrator {
         images: Vec<SendImageInput>,
         reply_to_id: Option<String>,
     ) -> Result<Message> {
+        self.create_user_message(room_id, content, images, reply_to_id, None)
+            .await
+    }
+
+    pub(crate) async fn create_user_message(
+        self: &Arc<Self>,
+        room_id: &str,
+        content: &str,
+        images: Vec<SendImageInput>,
+        reply_to_id: Option<String>,
+        sender_id: Option<String>,
+    ) -> Result<Message> {
         let room = self
             .db
             .get_room(room_id)?
@@ -229,7 +241,7 @@ impl RoomOrchestrator {
             id: Uuid::new_v4().to_string(),
             room_id: room_id.to_string(),
             sender_kind: SenderKind::User,
-            sender_id: None,
+            sender_id,
             sender_name: "You".to_string(),
             content: content.to_string(),
             tool_calls: Vec::new(),

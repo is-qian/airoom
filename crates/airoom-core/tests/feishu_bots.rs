@@ -58,6 +58,13 @@ fn legacy_config_keeps_bindings_and_rejects_ambiguous_bots() {
     let rt = AppRuntime::with_config_store(store).unwrap();
     let mut cfg = rt.get_global_config().unwrap();
     assert!(cfg.additional_feishu_bots.is_empty());
+    assert!(cfg.feishu.subscriptions.is_empty());
+    assert!(
+        cfg.feishu.forward_agent_replies
+            && cfg.feishu.forward_approvals
+            && cfg.feishu.forward_errors
+    );
+    assert!(!cfg.feishu.forward_user_messages && !cfg.feishu.forward_progress);
     cfg.additional_feishu_bots.push(webhook("second"));
     assert!(rt.save_global_config(cfg.clone()).is_err());
     cfg.feishu.verification_token = cfg.additional_feishu_bots[0].verification_token.clone();
@@ -177,6 +184,10 @@ async fn approval_cards_require_the_originating_bot_and_bound_chat() {
         );
     }
     rt.save_global_config(cfg.clone()).unwrap();
+    let mut readonly = cfg.feishu.bindings[0].clone();
+    readonly.chat_id = "subscriber".into();
+    cfg.feishu.subscriptions.push(readonly);
+    rt.save_global_config(cfg.clone()).unwrap();
     let db = WorkspaceDb::open(
         &ConfigStore::workspace_db_path(&snap.workspace.path),
         &cfg.agent_templates,
@@ -212,6 +223,9 @@ async fn approval_cards_require_the_originating_bot_and_bound_chat() {
         .handle_feishu_webhook(card(&cfg.feishu, "different"))
         .await
         .is_err());
+    let mut forged = card(&cfg.feishu, "subscriber");
+    forged["event"]["action"]["value"]["chat_id"] = json!("subscriber");
+    assert!(rt.handle_feishu_webhook(forged).await.is_err());
     assert_eq!(db.list_pending_approvals().unwrap().len(), 1);
     rt.handle_feishu_webhook(card(&cfg.feishu, "shared"))
         .await
@@ -307,6 +321,175 @@ async fn websocket_dispatch_and_replies_stay_with_the_receiving_bot() {
         rt.save_global_config(cfg).unwrap();
         while let Some(Ok(Message::Binary(_))) = socket.next().await {}
         assert_eq!(rt.get_feishu_statuses().len(), 1);
+    })
+    .await
+    .unwrap();
+}
+
+async fn receive_notice(listener: &TcpListener) -> (String, String) {
+    let request = respond(listener, json!({"code":0})).await;
+    let (_, body) = request.split_once("\r\n\r\n").unwrap();
+    let payload: Value = serde_json::from_str(body).unwrap();
+    (
+        payload["receive_id"].as_str().unwrap().into(),
+        payload["content"].as_str().unwrap().into(),
+    )
+}
+
+async fn start_mock_bot(rt: &Arc<AppRuntime>, cfg: &mut GlobalConfig) -> TcpListener {
+    let api = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    cfg.feishu.app_secret = Uuid::new_v4().to_string();
+    cfg.feishu.domain = format!("http://{}", api.local_addr().unwrap());
+    rt.save_global_config(cfg.clone()).unwrap();
+    rt.start_connectors();
+    respond(
+        &api,
+        json!({"code":0,"tenant_access_token":Uuid::new_v4().to_string()}),
+    )
+    .await;
+    respond(
+        &api,
+        json!({"code":0,"bot":{"open_id":"bot","app_name":"test"}}),
+    )
+    .await;
+    api
+}
+
+#[tokio::test]
+async fn default_switch_retargets_live_chats_without_echoing_or_moving_pinned_chats() {
+    timeout(Duration::from_secs(8), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+        let snap = rt.open_workspace(tmp.path()).unwrap();
+        let ws = &snap.workspace.id;
+        let mut old = snap
+            .rooms
+            .iter()
+            .find(|r| r.kind == RoomKind::Group)
+            .unwrap()
+            .clone();
+        old.member_ids.clear();
+        rt.update_room(ws, old.clone()).unwrap();
+        let new = &snap.agents[0].dm_room_id;
+        rt.set_room_paused(ws, new, true).unwrap();
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("a");
+        cfg.feishu.default_workspace_id = Some(ws.clone());
+        cfg.feishu.forward_user_messages = true;
+        cfg.feishu.bindings.push(
+            serde_json::from_value(json!({
+                "workspace_id":ws,"room_id":old.id,"chat_id":"pinned"
+            }))
+            .unwrap(),
+        );
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        rt.handle_feishu_webhook(event(&cfg.feishu, "first", "hello"))
+            .await
+            .unwrap();
+        assert_eq!(rt.get_feishu_status().temporary_bindings[0].room_id, old.id);
+        cfg.feishu.default_room_id = Some(new.clone());
+        rt.save_global_config(cfg.clone()).unwrap();
+        let status = rt.get_feishu_status();
+        assert_eq!(status.active_bindings, 2);
+        assert_eq!(status.temporary_bindings[0].room_id, *new);
+        assert_eq!(status.fixed_bindings[0].room_id, old.id);
+        rt.send_message(ws, new, "new target", None).await.unwrap();
+        rt.send_message(ws, &old.id, "original target", None)
+            .await
+            .unwrap();
+        let (chat, body) = receive_notice(&api).await;
+        assert_eq!(chat, "shared");
+        assert!(body.contains("new target") && body.contains(&snap.workspace.name));
+        let (chat, body) = receive_notice(&api).await;
+        assert_eq!(chat, "pinned");
+        assert!(body.contains("original target"));
+        cfg.feishu.default_room_id = None;
+        rt.save_global_config(cfg.clone()).unwrap();
+        assert_eq!(rt.get_feishu_status().temporary_bindings[0].room_id, old.id);
+        cfg.feishu.forward_user_messages = false;
+        rt.save_global_config(cfg).unwrap();
+        rt.send_message(ws, &old.id, "disabled", None)
+            .await
+            .unwrap();
+        assert!(timeout(Duration::from_millis(150), api.accept())
+            .await
+            .is_err());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn subscriptions_fan_out_once_and_keep_inbound_messages_in_the_primary_room() {
+    timeout(Duration::from_secs(10), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store.clone()).unwrap());
+        let snap = rt.open_workspace(tmp.path()).unwrap();
+        let ws = &snap.workspace.id;
+        let mut primary = snap
+            .rooms
+            .iter()
+            .find(|r| r.kind == RoomKind::Group)
+            .unwrap()
+            .clone();
+        primary.member_ids.clear();
+        rt.update_room(ws, primary.clone()).unwrap();
+        let other = &snap.agents[0].dm_room_id;
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("a");
+        cfg.feishu.forward_progress = true;
+        let route = |room: &str| {
+            serde_json::from_value(json!({
+                "workspace_id":ws,"room_id":room,"chat_id":"shared"
+            }))
+            .unwrap()
+        };
+        cfg.feishu.bindings.push(route(&primary.id));
+        cfg.feishu.subscriptions = vec![route(other), route(&primary.id)];
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        let (status, (_, body)) = tokio::join!(
+            rt.handle_feishu_webhook(event(&cfg.feishu, "status", "/status")),
+            receive_notice(&api)
+        );
+        status.unwrap();
+        assert!(body.contains("固定绑定") && body.contains("执行进度") && body.contains(other));
+        rt.handle_feishu_webhook(event(&cfg.feishu, "inbound", "inbound text"))
+            .await
+            .unwrap();
+        assert!(rt
+            .list_messages(ws, &primary.id, 10)
+            .unwrap()
+            .iter()
+            .any(|m| m.content.contains("inbound text")));
+        rt.send_message(ws, other, "hello", None).await.unwrap();
+        for expected in ["开始执行", "本轮执行结束", "markdown"] {
+            let (chat, body) = receive_notice(&api).await;
+            assert_eq!(chat, "shared");
+            assert!(body.contains(expected), "missing {expected}");
+            assert!(body.contains(&snap.agents[0].name));
+        }
+        cfg.feishu.forward_agent_replies = false;
+        cfg.feishu.forward_user_messages = true;
+        rt.save_global_config(cfg.clone()).unwrap();
+        rt.send_message(ws, other, "second", None).await.unwrap();
+        for expected in ["second", "开始执行", "本轮执行结束"] {
+            assert!(receive_notice(&api).await.1.contains(expected));
+        }
+        rt.send_message(ws, &primary.id, "only once", None)
+            .await
+            .unwrap();
+        assert!(receive_notice(&api).await.1.contains("only once"));
+        assert!(timeout(Duration::from_millis(150), api.accept())
+            .await
+            .is_err());
+        let reloaded = AppRuntime::with_config_store(store)
+            .unwrap()
+            .get_global_config()
+            .unwrap();
+        assert_eq!(reloaded.feishu.subscriptions[0].room_id, *other);
+        assert!(!reloaded.feishu.forward_agent_replies);
     })
     .await
     .unwrap();

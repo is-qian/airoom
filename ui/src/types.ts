@@ -148,6 +148,11 @@ export interface FeishuConfig {
   default_workspace_id: string | null;
   default_room_id: string | null;
   bindings: FeishuChatBinding[];
+  subscriptions?: FeishuChatBinding[];
+  forward_user_messages?: boolean;
+  forward_agent_replies?: boolean;
+  forward_progress?: boolean;
+  forward_errors?: boolean;
   forward_approvals: boolean;
   auto_reply_group_mentions_only: boolean;
 }

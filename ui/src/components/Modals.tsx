@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api, isTauriEnv, setRemoteToken } from '../api';
 import { getDemoScene } from '../demoData';
+import { FeishuBindings } from './FeishuBindings';
 import { getT, normalizeLang, SUPPORTED_LOCALES, type Lang } from '../i18n';
 import type {
   Agent,
@@ -901,6 +902,11 @@ const emptyFeishuBot = (): FeishuConfig => ({
   default_workspace_id: null,
   default_room_id: null,
   bindings: [],
+  subscriptions: [],
+  forward_user_messages: false,
+  forward_agent_replies: true,
+  forward_errors: true,
+  forward_progress: false,
   forward_approvals: true,
   auto_reply_group_mentions_only: true,
 });
@@ -972,7 +978,7 @@ export const SettingsModal: React.FC<{
   };
   const feishuStatus = statusFor(feishu);
   const savedBot = savedBots.find((bot) => bot?.app_id.trim() === feishu.app_id.trim());
-  const hasRoutes = feishu.bindings.length > 0;
+  const hasRoutes = feishu.bindings.length > 0 || !!feishu.subscriptions?.length;
   const defaultChanged = savedBot?.default_workspace_id !== feishu.default_workspace_id
     || savedBot?.default_room_id !== feishu.default_room_id;
   const routesChanged = statuses.some((status) => {
@@ -1851,66 +1857,47 @@ export const SettingsModal: React.FC<{
           {defaultChanged && !!feishuStatus?.temporary_bindings?.length && (
             <p className="text-amber-300">{t.feishuDefaultChange}</p>
           )}
-          <div className="space-y-1">
-            <label className="flex items-center gap-1.5 cursor-pointer text-slate-300">
-              <input
-                type="checkbox"
-                checked={feishu.forward_approvals}
-                onChange={(e) =>
-                  setFeishu((prev) => ({ ...prev, forward_approvals: e.target.checked }))
-                }
-              />
-              <span>{t.feishuForwardApprovals}</span>
-            </label>
-            <label className="flex items-center gap-1.5 cursor-pointer text-slate-300">
-              <input
-                type="checkbox"
-                checked={feishu.auto_reply_group_mentions_only}
-                onChange={(e) =>
-                  setFeishu((prev) => ({
-                    ...prev,
-                    auto_reply_group_mentions_only: e.target.checked,
-                  }))
-                }
-              />
-              <span>{t.feishuMentionsOnly}</span>
-            </label>
-          </div>
+          <fieldset className="space-y-1.5 text-slate-300">
+            <legend className="font-semibold mb-1">{t.feishuSyncTypes}</legend>
+            {([
+              ['forward_user_messages', t.feishuForwardUsers],
+              ['forward_agent_replies', t.feishuForwardReplies],
+              ['forward_progress', t.feishuForwardProgress],
+              ['forward_errors', t.feishuForwardErrors],
+              ['forward_approvals', t.feishuForwardApprovals],
+            ] as const).map(([field, label]) => (
+              <label key={field} className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={feishu[field]}
+                  onChange={(e) => setFeishu((prev) => ({ ...prev, [field]: e.target.checked }))}
+                />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+          <label className="flex items-center gap-1.5 cursor-pointer text-slate-300">
+            <input
+              type="checkbox"
+              checked={feishu.auto_reply_group_mentions_only}
+              onChange={(e) => setFeishu((prev) => ({
+                ...prev, auto_reply_group_mentions_only: e.target.checked,
+              }))}
+            />
+            {t.feishuMentionsOnly}
+          </label>
 
-          <div className="space-y-1">
-            <div className="text-[11px] font-medium text-slate-300">
-              {t.feishuBindingsTitle(feishu.bindings.length)}
-            </div>
-            {feishu.bindings.length === 0 ? (
-              <div className="text-[11px] text-slate-500">{t.feishuNoBindings}</div>
-            ) : (
-              <div className="space-y-1 max-h-24 overflow-y-auto">
-                {feishu.bindings.map((b) => (
-                  <div
-                    key={b.chat_id}
-                    className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[11px]"
-                  >
-                    <span className="truncate text-slate-200">
-                      <span className="font-mono text-sky-300">{b.chat_id}</span> →{' '}
-                      {b.label || `${b.workspace_id}/${b.room_id}`}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFeishu((prev) => ({
-                          ...prev,
-                          bindings: prev.bindings.filter((x) => x.chat_id !== b.chat_id),
-                        }))
-                      }
-                      className="text-slate-400 hover:text-rose-300 cursor-pointer shrink-0"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <FeishuBindings
+            key={feishu.app_id}
+            t={t}
+            bot={routesChanged && feishuStatus?.fixed_bindings
+              ? { ...feishu, bindings: feishuStatus.fixed_bindings } : feishu}
+            readOnly={routesChanged}
+            temporary={feishuStatus?.temporary_bindings ?? []}
+            workspaces={workspaces}
+            knownRooms={feishuRoomsByWs}
+            onChange={(changes) => setFeishu((prev) => ({ ...prev, ...changes }))}
+          />
 
           <div className="flex items-center justify-between gap-2">
             <button

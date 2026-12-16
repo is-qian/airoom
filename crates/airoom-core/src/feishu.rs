@@ -9,7 +9,7 @@ use dashmap::DashMap;
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
@@ -382,14 +382,19 @@ impl Drop for FeishuBots {
 enum Notice {
     Reply { sender: String, content: String },
     Approval(Box<ApprovalRequest>),
+    User(String),
+    Progress(String),
     Error(String),
 }
 
 impl Notice {
     fn enabled(&self, cfg: &FeishuConfig) -> bool {
         match self {
-            Self::Reply { .. } | Self::Error(_) => true,
+            Self::Reply { .. } => cfg.forward_agent_replies,
             Self::Approval(_) => cfg.forward_approvals,
+            Self::User(_) => cfg.forward_user_messages,
+            Self::Progress(_) => cfg.forward_progress,
+            Self::Error(_) => cfg.forward_errors,
         }
     }
 }
@@ -827,25 +832,41 @@ impl FeishuManager {
                 self.deliver(&rt, delivery).await;
             }
         };
-        tokio::join!(self.collect_notices(events, tx), send);
+        tokio::join!(self.collect_notices(&runtime, events, tx), send);
     }
 
     async fn collect_notices(
         &self,
+        runtime: &Weak<AppRuntime>,
         mut rx: broadcast::Receiver<RuntimeEvent>,
         tx: mpsc::Sender<Delivery>,
     ) {
+        let mut running = HashSet::new();
+        let mut tool_updates = HashMap::<String, Instant>::new();
         loop {
             let ev = match rx.recv().await {
                 Ok(ev) => ev,
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     self.status.write().unwrap().last_error =
                         Some(format!("Feishu missed {n} runtime events"));
+                    running.clear();
                     continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             };
             let (ws_id, room_id, notice) = match ev {
+                RuntimeEvent::MessageCreated {
+                    workspace_id,
+                    message,
+                } if message.sender_kind == SenderKind::User
+                    && message.sender_id.as_deref() != Some("feishu") =>
+                {
+                    let mut text = format!("用户：{}", message.content);
+                    if !message.attachments.is_empty() {
+                        text.push_str(&format!(" [附件 × {}]", message.attachments.len()));
+                    }
+                    (workspace_id, message.room_id, Notice::User(text))
+                }
                 RuntimeEvent::MessageCompleted {
                     workspace_id,
                     message,
@@ -860,6 +881,51 @@ impl FeishuManager {
                             content: message.content,
                         },
                     )
+                }
+                RuntimeEvent::AgentStatusChanged {
+                    workspace_id,
+                    room_id: Some(room_id),
+                    agent_id,
+                    trace_id,
+                    status,
+                } => {
+                    let enabled = self.config.read().unwrap().forward_progress;
+                    let phase = match status.as_str() {
+                        "idle" if running.remove(&trace_id) && enabled => "本轮执行结束",
+                        "thinking" if enabled && running.insert(trace_id.clone()) => "开始执行",
+                        _ => continue,
+                    };
+                    let Some(rt) = runtime.upgrade() else { break };
+                    let name = rt
+                        .get_or_load_workspace(&workspace_id)
+                        .ok()
+                        .and_then(|ws| ws.db.get_agent(&agent_id).ok().flatten())
+                        .map(|a| a.name)
+                        .unwrap_or(agent_id);
+                    (
+                        workspace_id,
+                        room_id,
+                        Notice::Progress(format!("{name} · {phase}")),
+                    )
+                }
+                RuntimeEvent::MessageUpdated {
+                    workspace_id,
+                    message,
+                } if message.sender_kind == SenderKind::Agent
+                    && !message.tool_calls.is_empty()
+                    && self.config.read().unwrap().forward_progress =>
+                {
+                    tool_updates.retain(|_, at| at.elapsed() < Duration::from_secs(30));
+                    if tool_updates.contains_key(&message.id) {
+                        continue;
+                    }
+                    tool_updates.insert(message.id, Instant::now());
+                    let text = format!(
+                        "{} · 本轮已调用工具 {} 次",
+                        message.sender_name,
+                        message.tool_calls.len()
+                    );
+                    (workspace_id, message.room_id, Notice::Progress(text))
                 }
                 RuntimeEvent::ApprovalRequested { approval } => (
                     approval.workspace_id.clone(),
@@ -925,7 +991,7 @@ impl FeishuManager {
                         .await
                 }
                 Notice::Approval(req) => self.send_approval_card(&chat_id, req, &label).await,
-                Notice::Error(text) => {
+                Notice::User(text) | Notice::Progress(text) | Notice::Error(text) => {
                     self.send_notification_text(&chat_id, &label, text).await
                 }
             };
@@ -1266,8 +1332,10 @@ impl FeishuManager {
         }
 
         let forwarded = format!("[飞书] {trimmed}");
-        rt.send_message(&ws_id, &room_id, &forwarded, None).await?;
         let ws = rt.get_or_load_workspace(&ws_id)?;
+        ws.orchestrator
+            .create_user_message(&room_id, &forwarded, vec![], None, Some("feishu".into()))
+            .await?;
 
         if let Ok(Some(rm)) = ws.db.get_room(&room_id) {
             if rm.is_paused {
@@ -1352,6 +1420,9 @@ impl FeishuManager {
         for b in self.dynamic_bindings.iter() {
             collect(b.value());
         }
+        if notice.is_some_and(|n| !matches!(n, Notice::Approval(_))) {
+            cfg.subscriptions.iter().for_each(collect);
+        }
         ids.into_iter().collect()
     }
 
@@ -1407,9 +1478,33 @@ impl FeishuManager {
         } else {
             "尚未绑定，以下为默认房间。发送普通消息建立临时绑定，或用 /bind 固定房间"
         };
+        let subscriptions = cfg
+            .subscriptions
+            .iter()
+            .filter(|b| b.chat_id == chat_id)
+            .map(|b| {
+                if b.label.is_empty() {
+                    b.room_id.as_str()
+                } else {
+                    &b.label
+                }
+            })
+            .collect::<Vec<_>>();
+        let types = [
+            (cfg.forward_user_messages, "用户消息"),
+            (cfg.forward_agent_replies, "AI 回复"),
+            (cfg.forward_progress, "执行进度"),
+            (cfg.forward_errors, "错误"),
+            (cfg.forward_approvals, "审批（仅主房间）"),
+        ]
+        .into_iter()
+        .filter_map(|(on, label)| on.then_some(label))
+        .collect::<Vec<_>>();
         format!(
-            "{}\n项目：{}\n房间：{}\n工作目录分支：{}\n成员：{}\n待处理审批：{}",
+            "{}\n项目：{}\n房间：{}\n工作目录分支：{}\n成员：{}\n待处理审批：{}\n同步类型：{}\n额外订阅：{}",
             mode, ws.info.name, room.name, branch, members.join("、"), pending,
+            if types.is_empty() { "无".into() } else { types.join("、") },
+            if subscriptions.is_empty() { "无".into() } else { subscriptions.join("、") },
         )
     }
 
@@ -1964,6 +2059,53 @@ mod tests {
         let decoded_ev = decode_frame(&encoded_ev).unwrap();
         assert_eq!(decoded_ev, event);
         assert_eq!(decoded_ev.header("message_id"), Some("om_abc"));
+    }
+
+    #[tokio::test]
+    async fn progress_is_throttled_per_message_and_queued_routes_are_rechecked() {
+        let manager = FeishuManager::new(
+            serde_json::from_value(json!({
+                "forward_progress":true,
+                "forward_errors":false,
+                "subscriptions":[{"chat_id":"read","workspace_id":"ws","room_id":"room"}]
+            }))
+            .unwrap(),
+        );
+        let (events, rx) = broadcast::channel(8);
+        let (tx, mut deliveries) = mpsc::channel(8);
+        for id in ["first", "first", "second"] {
+            events.send(RuntimeEvent::MessageUpdated {
+                workspace_id:"ws".into(),
+                message:serde_json::from_value(json!({
+                    "id":id,"room_id":"room","sender_kind":"agent","sender_name":"agent",
+                    "content":"partial","created_at":"now",
+                    "tool_calls":[{"id":"tool","name":"example","arguments":{"arg":"private"},"status":"running"}]
+                })).unwrap(),
+            }).unwrap();
+        }
+        events
+            .send(RuntimeEvent::Error {
+                workspace_id: Some("ws".into()),
+                room_id: Some("room".into()),
+                message: "error".into(),
+            })
+            .unwrap();
+        drop(events);
+        manager.collect_notices(&Weak::new(), rx, tx).await;
+        let first = deliveries.recv().await.unwrap();
+        assert!(
+            matches!(&first.notice, Notice::Progress(text) if text == "agent · 本轮已调用工具 1 次")
+        );
+        assert_eq!(first.chats, ["read"]);
+        assert!(matches!(
+            deliveries.recv().await.unwrap().notice,
+            Notice::Progress(_)
+        ));
+        assert!(deliveries.recv().await.is_none());
+        manager.config.write().unwrap().subscriptions.clear();
+        assert!(manager
+            .chat_ids_for_room("ws", "room", Some(&first.notice))
+            .is_empty());
     }
 
     #[test]

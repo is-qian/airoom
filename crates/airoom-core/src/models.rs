@@ -311,6 +311,16 @@ pub struct FeishuConfig {
     pub default_room_id: Option<String>,
     #[serde(default)]
     pub bindings: Vec<FeishuChatBinding>,
+    #[serde(default)]
+    pub subscriptions: Vec<FeishuChatBinding>,
+    #[serde(default)]
+    pub forward_user_messages: bool,
+    #[serde(default = "default_true")]
+    pub forward_agent_replies: bool,
+    #[serde(default)]
+    pub forward_progress: bool,
+    #[serde(default = "default_true")]
+    pub forward_errors: bool,
     #[serde(default = "default_true")]
     pub forward_approvals: bool,
     #[serde(default = "default_true")]
@@ -330,6 +340,11 @@ impl Default for FeishuConfig {
             default_workspace_id: None,
             default_room_id: None,
             bindings: Vec::new(),
+            subscriptions: Vec::new(),
+            forward_user_messages: false,
+            forward_agent_replies: true,
+            forward_progress: false,
+            forward_errors: true,
             forward_approvals: true,
             auto_reply_group_mentions_only: true,
         }
