@@ -700,8 +700,18 @@ async fn dispatch_api(
                 .get("limit")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(100);
-            let msgs = runtime.list_messages(ws_id, room_id, limit)?;
+            let anchor = query.get("anchor").map(String::as_str);
+            let msgs = runtime.list_messages_with_anchor(ws_id, room_id, limit, anchor)?;
             Ok((200, serde_json::to_value(msgs)?))
+        }
+        ("GET", [a, b, ws_id, d, room_id, f])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "search" =>
+        {
+            let q = query.get("query").map(String::as_str).unwrap_or("");
+            let before = query.get("before").map(String::as_str);
+            let limit = query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(30);
+            let hits = runtime.search_room_messages(ws_id, room_id, q, before, limit)?;
+            Ok((200, serde_json::to_value(hits)?))
         }
         ("POST", [a, b, ws_id, d, room_id, f])
             if a == "api" && b == "workspaces" && d == "rooms" && f == "messages" =>

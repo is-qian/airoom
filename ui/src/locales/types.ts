@@ -38,6 +38,13 @@ export interface TranslationMessages {
   configureAgent: string;
 
   // ChatArea
+  searchRoom: string;
+  searchRoomPlaceholder: string;
+  moreSearchResults: string;
+  backToResults: string;
+  backToLatest: string;
+  closeSearch: string;
+  historyLoadFailed: string;
   selectOrCreateRoom: string;
   aiCount: (n: number) => string;
   dmTag: string;

@@ -1,14 +1,15 @@
 use airoom_core::cli_protocols::claude_stream::build_claude_stream_args;
 use airoom_core::cli_protocols::codex_app_server::map_codex_policies;
 use airoom_core::config::ConfigStore;
+use airoom_core::db::WorkspaceDb;
 use airoom_core::llm::{
     build_agy_exec_args, build_claude_exec_args, build_codex_exec_args,
     parse_claude_json_output, resolve_codex_executable,
 };
 use airoom_core::media::{decode_base64, encode_base64, resolve_attachment_abs_path};
 use airoom_core::models::{
-    CreateRoomInput, ProviderConfig, ProviderKind, RoomKind, RoutingMode, RuntimeEvent,
-    SendImageInput, SenderKind, UpsertAgentInput,
+    CreateRoomInput, GlobalConfig, Message, ProviderConfig, ProviderKind, RoomKind, RoutingMode,
+    RuntimeEvent, SendImageInput, SenderKind, UpsertAgentInput,
 };
 use airoom_core::runtime::AppRuntime;
 use airoom_core::web::start_web_server;
@@ -142,6 +143,61 @@ async fn multi_workspace_isolation_and_seeded_chatrooms() {
     let hits = rt.search_messages(None, "独家串口测试", 20).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].workspace_id, snap1.workspace.id);
+}
+
+#[test]
+fn room_search_pages_and_centers_old_messages_without_crossing_rooms() {
+    let tmp = TempDir::new().unwrap();
+    let templates = GlobalConfig::default().agent_templates;
+    let db = WorkspaceDb::open(&tmp.path().join("chat.db"), &templates, 4, "en").unwrap();
+    let rooms = db.list_rooms().unwrap();
+    let dm = &rooms.iter().find(|r| r.kind == RoomKind::Dm).unwrap().id;
+    let group = &rooms.iter().find(|r| r.kind == RoomKind::Group).unwrap().id;
+    for i in 0..=160 {
+        db.insert_message(&Message {
+            id: format!("msg-{i}"),
+            room_id: if i == 160 { group } else { dm }.clone(),
+            sender_kind: SenderKind::User,
+            sender_id: None,
+            sender_name: "Test Sender".into(),
+            content: if i < 20 || i == 160 {
+                format!("蓝牙记录 CRC_50% {i}")
+            } else {
+                "蓝牙记录 CRCX50".into()
+            },
+            tool_calls: vec![],
+            attachments: vec![],
+            reply_to_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        })
+        .unwrap();
+    }
+    let search = |q: &str, before: Option<&str>| {
+        db.search_room_messages("ws", "Test", dm, q, before, 12)
+            .unwrap()
+    };
+    assert!(search(" ", None).is_empty());
+    assert_eq!(search("sender", None)[0].message_id, "msg-159");
+    let first = search(" 记录 crc_50% ", None);
+    assert_eq!(first.len(), 12);
+    assert_eq!(first[0].message_id, "msg-19");
+    assert!(first.iter().all(|hit| hit.room_id == *dm));
+    let next = search("_50%", Some(&first[11].message_id));
+    assert_eq!(next.len(), 8);
+    assert_eq!(next[0].message_id, "msg-7");
+    assert_eq!(next[7].message_id, "msg-0");
+    assert!(search("%", Some("msg-160")).is_empty());
+    let id = next[0].message_id.as_str();
+    assert!(!db.list_messages(dm, 120).unwrap().iter().any(|m| m.id == id));
+    let context = db.list_messages_with_anchor(dm, 5, Some(id)).unwrap();
+    assert_eq!(context.len(), 5);
+    assert_eq!(context[0].id, "msg-5");
+    assert_eq!(context[2].id, id);
+    assert_eq!(context[4].id, "msg-9");
+    assert!(db
+        .list_messages_with_anchor(group, 5, Some(id))
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]

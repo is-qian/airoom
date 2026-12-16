@@ -40,6 +40,13 @@ export const enMessages: TranslationMessages = {
   configureAgent: 'Configure this AI member',
 
   // ChatArea
+  searchRoom: 'Search this conversation',
+  searchRoomPlaceholder: 'Search messages or senders',
+  moreSearchResults: 'Load older results',
+  backToResults: 'Back to results',
+  backToLatest: 'Jump to latest',
+  closeSearch: 'Close search',
+  historyLoadFailed: 'Could not load chat history. Please try again.',
   selectOrCreateRoom: 'Select or create a workspace chat room',
   aiCount: (n: number) => `${n} AI`,
   dmTag: '1v1 DM',

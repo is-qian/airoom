@@ -299,11 +299,11 @@ export const api = {
           body: JSON.stringify(config),
         }),
 
-  listMessages: (workspaceId: string, roomId: string, limit = 100) =>
+  listMessages: (workspaceId: string, roomId: string, limit = 100, anchor?: string) =>
     isTauriEnv()
-      ? invoke<Message[]>('list_messages', { workspaceId, roomId, limit })
+      ? invoke<Message[]>('list_messages', { workspaceId, roomId, limit, anchor })
       : apiFetch<Message[]>(
-          `/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/messages${qs({ limit })}`,
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/messages${qs({ limit, anchor })}`,
         ),
 
   sendMessage: (
@@ -510,6 +510,13 @@ export const api = {
             method: 'POST',
             body: JSON.stringify({ approved, selected_option: selectedOption }),
           },
+        ),
+
+  searchRoomMessages: (workspaceId: string, roomId: string, query: string, limit: number, before?: string) =>
+    isTauriEnv()
+      ? invoke<SearchHit[]>('search_room_messages', { workspaceId, roomId, query, limit, before })
+      : apiFetch<SearchHit[]>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/search${qs({ query, limit, before })}`,
         ),
 
   searchMessages: (workspaceId: string | null, query: string, limit = 30) =>

@@ -821,9 +821,19 @@ impl AppRuntime {
         room_id: &str,
         limit: usize,
     ) -> Result<Vec<Message>> {
+        self.list_messages_with_anchor(workspace_id, room_id, limit, None)
+    }
+
+    pub fn list_messages_with_anchor(
+        &self,
+        workspace_id: &str,
+        room_id: &str,
+        limit: usize,
+        anchor: Option<&str>,
+    ) -> Result<Vec<Message>> {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
         let ws_root = Path::new(&ws_rt.info.path);
-        let mut msgs = ws_rt.db.list_messages(room_id, limit)?;
+        let mut msgs = ws_rt.db.list_messages_with_anchor(room_id, limit, anchor)?;
         for msg in &mut msgs {
             hydrate_message_attachments(ws_root, msg);
         }
@@ -1125,6 +1135,20 @@ impl AppRuntime {
         ws_rt
             .orchestrator
             .resolve_interaction(approval_id, approved, selected_option)
+    }
+
+    pub fn search_room_messages(
+        &self,
+        workspace_id: &str,
+        room_id: &str,
+        query: &str,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let ws = self.get_or_load_workspace(workspace_id)?;
+        ws.db.search_room_messages(
+            &ws.info.id, &ws.info.name, room_id, query, before, limit,
+        )
     }
 
     pub fn search_messages(

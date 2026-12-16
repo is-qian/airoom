@@ -1212,6 +1212,7 @@ export const App: React.FC = () => {
     return (
       <ChatArea
         key={node.paneId}
+        workspaceId={activeWorkspaceId}
         lang={lang}
         paneId={node.paneId}
         allRooms={allRooms}
@@ -1225,6 +1226,7 @@ export const App: React.FC = () => {
         highlightedMessageId={isFocusedPane ? highlightedMessageId : null}
         insertTextRequest={insertTextRequest}
         isRunning={paneRunning}
+        onOpenSearch={() => setHighlightedMessageId(null)}
         onFocusPane={() => {
           if (focusedPaneId !== node.paneId) {
             setFocusedPaneId(node.paneId);

@@ -14,6 +14,7 @@ import {
   Play,
   Quote,
   Rows2,
+  Search,
   Send,
   ShieldAlert,
   Square,
@@ -35,7 +36,8 @@ import type {
   ToolCallRecord,
 } from '../types';
 import { aggregateAgentStats, formatTokenCount } from './AgentInspectorModal';
-import { MarkdownText } from './MarkdownText';
+import { highlightMatches, MarkdownText } from './MarkdownText';
+import { RoomSearch, type RoomSearchTarget } from './RoomSearch';
 import {
   clampNumber,
   loadStoredNumber,
@@ -105,6 +107,7 @@ function formatQuotedSnippet(
 
 interface ChatAreaProps {
   lang: Lang;
+  workspaceId: string | null;
   paneId?: string;
   allRooms?: Room[];
   isFocused?: boolean;
@@ -118,6 +121,7 @@ interface ChatAreaProps {
   insertTextRequest?: { seq: number; text: string; paneId?: string | null } | null;
   isRunning?: boolean;
   onFocusPane?: () => void;
+  onOpenSearch: () => void;
   onSelectPaneRoom?: (roomId: string) => void;
   onSplitPane?: (direction: 'horizontal' | 'vertical') => void;
   onClosePane?: () => void;
@@ -139,6 +143,7 @@ interface ChatAreaProps {
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
   lang,
+  workspaceId,
   paneId,
   allRooms,
   isFocused = true,
@@ -152,6 +157,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   insertTextRequest,
   isRunning = false,
   onFocusPane,
+  onOpenSearch,
   onSelectPaneRoom,
   onSplitPane,
   onClosePane,
@@ -182,6 +188,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     loadStoredNumber('airoom_composer_height', 132, 84, 440),
   );
   const endRef = useRef<HTMLDivElement>(null);
+  const highlightedRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchTarget, setSearchTarget] = useState<RoomSearchTarget | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mentionButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -232,14 +242,56 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     ? pendingApprovals.filter((a) => a.room_id === room.id && a.status === 'pending')
     : [];
 
+  const visibleMessages = searchTarget?.context ?? messages;
+  const highlightedId = searchTarget?.id ?? (searchOpen ? null : highlightedMessageId);
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchTarget(null);
+  };
+
+  const openSearch = () => {
+    onOpenSearch();
+    setSearchOpen(true);
+    setSearchTarget(null);
+    searchInputRef.current?.select();
+  };
+
+  React.useLayoutEffect(closeSearch, [workspaceId, currentRoomId]);
+
   useEffect(() => {
-    if (!highlightedMessageId) {
-      endRef.current?.scrollIntoView({ behavior: 'smooth' });
-    } else {
-      const el = document.getElementById(`msg-${highlightedMessageId}`);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (highlightedMessageId) closeSearch();
+  }, [highlightedMessageId]);
+
+  useEffect(() => {
+    if (!isFocused || !workspaceId || !currentRoomId) return;
+    const handleShortcut = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        openSearch();
+      } else if (searchOpen && e.key === 'Escape') {
+        closeSearch();
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [isFocused, workspaceId, currentRoomId, searchOpen]);
+
+  useEffect(() => {
+    if (searchTarget) {
+      const el = highlightedRef.current;
+      (el?.querySelector('mark') ?? el)?.scrollIntoView({ block: 'center', inline: 'nearest' });
     }
-  }, [messages.length, room?.id, highlightedMessageId]);
+  }, [searchTarget]);
+
+  useEffect(() => {
+    if (searchOpen) return;
+    if (highlightedMessageId) {
+      highlightedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else {
+      endRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages.length, currentRoomId, highlightedMessageId, searchOpen]);
 
   const handleDraftChange = (value: string) => {
     setRoomDraft(currentRoomId, value);
@@ -322,6 +374,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       data_base64: img.dataUrl,
     }));
     setSending(true);
+    closeSearch();
     setRoomDraft(targetRoomId, '');
     updateRoomImages(targetRoomId, () => []);
     setImageError(null);
@@ -542,9 +595,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       )}
       {/* Room Header */}
-      <header className="px-4 py-2.5 border-b border-slate-800/80 bg-slate-900/70 flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
+      <header className="@container px-4 py-2.5 border-b border-slate-800/80 bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+        <div className={`min-w-0 flex-1 ${dmAgent ? 'basis-[28rem]' : 'basis-48'}`}>
+          <div className="flex flex-wrap items-center gap-2">
             {room.kind === 'group' ? (
               <Hash className="w-4 h-4 text-blue-400 shrink-0" />
             ) : dmAgent ? (
@@ -618,7 +671,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <p className="text-xs text-slate-300 truncate mt-0.5">{room.topic}</p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center flex-wrap gap-1.5 @max-2xl:[&>button>span]:sr-only">
+          <button
+            type="button"
+            title={`${t.searchRoom} (Ctrl+F / ⌘F)`}
+            aria-label={t.searchRoom}
+            aria-expanded={searchOpen}
+            onClick={searchOpen ? closeSearch : openSearch}
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${searchOpen
+              ? 'text-blue-300 bg-blue-500/20'
+              : 'text-slate-400 hover:text-blue-300 hover:bg-slate-800'}`}
+          >
+            <Search className="w-4 h-4" />
+          </button>
           {onOpenGitChanges && (
             <button
               type="button"
@@ -647,7 +712,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 }
               }}
               title={t.routingPolicyTitle}
-              className="bg-slate-950 border border-slate-700/80 rounded-lg px-2 py-1 text-xs text-slate-200 outline-none"
+              className="@max-lg:max-w-32 bg-slate-950 border border-slate-700/80 rounded-lg px-2 py-1 text-xs text-slate-200 outline-none"
             >
               {[4, 8, 16].map((turns) => (
                 <option key={turns} value={`auto_respond:${turns}`}>
@@ -666,6 +731,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
           <button
             type="button"
+            title={room.is_paused ? t.resumeAi : t.pauseSupervision}
             onClick={() => onTogglePause(!room.is_paused)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
               room.is_paused
@@ -742,6 +808,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       </header>
 
+      {searchOpen && workspaceId && (
+        <RoomSearch
+          key={room.id}
+          lang={lang}
+          workspaceId={workspaceId}
+          roomId={room.id}
+          messages={messages}
+          inputRef={searchInputRef}
+          target={searchTarget}
+          onTarget={setSearchTarget}
+          onClose={closeSearch}
+        />
+      )}
+
       {/* Pending Approvals Banner */}
       {roomPendingApprovals.length > 0 && (
         <div className="px-4 py-2 bg-rose-950/50 border-b border-rose-500/30 flex items-center justify-between gap-3">
@@ -754,30 +834,31 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
       {/* Message List */}
       <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-4">
-        {messages.length === 0 ? (
+        {visibleMessages.length === 0 ? (
           <div className="text-center py-12 text-slate-500 text-sm">
             {t.emptyMessagesPrefix}
             <code className="text-blue-400">{t.emptyMessagesMention}</code>
             {t.emptyMessagesSuffix}
           </div>
         ) : (
-          messages.map((msg) => {
+          visibleMessages.map((msg) => {
             const agent = msg.sender_id
               ? agents.find((a) => a.id === msg.sender_id)
               : undefined;
             const isUser = msg.sender_kind === 'user';
             const isSystem = msg.sender_kind === 'system';
-            const isHighlighted = msg.id === highlightedMessageId;
+            const isHighlighted = msg.id === highlightedId;
+            const highlight = isHighlighted ? searchTarget?.query : undefined;
             const msgApprovals = roomPendingApprovals.filter((a) => a.message_id === msg.id);
 
             if (isSystem) {
               return (
                 <div
                   key={msg.id}
-                  id={`msg-${msg.id}`}
-                  className="mx-auto max-w-2xl px-3.5 py-2 rounded-xl bg-slate-800/50 border border-slate-700/50 text-xs text-slate-300 text-center"
+                  ref={isHighlighted ? highlightedRef : undefined}
+                  className={`mx-auto max-w-2xl px-3.5 py-2 rounded-xl bg-slate-800/50 border border-slate-700/50 text-xs text-slate-300 text-center ${isHighlighted ? 'ring-1 ring-blue-400/50' : ''}`}
                 >
-                  {msg.content}
+                  {highlightMatches(msg.content, highlight)}
                 </div>
               );
             }
@@ -785,7 +866,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             return (
               <div
                 key={msg.id}
-                id={`msg-${msg.id}`}
+                ref={isHighlighted ? highlightedRef : undefined}
                 className={`flex gap-3 min-w-0 rounded-xl p-2 transition-colors ${
                   isUser ? 'flex-row-reverse' : ''
                 } ${isHighlighted ? 'bg-blue-500/15 ring-1 ring-blue-400/50' : ''}`}
@@ -831,7 +912,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 >
                   <div className="flex items-center gap-2 mb-1 px-1">
                     <span className="text-xs font-semibold text-slate-200">
-                      {msg.sender_name}
+                      {highlightMatches(msg.sender_name, highlight)}
                     </span>
                     {agent && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
@@ -856,7 +937,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     }`}
                   >
                     {msg.content ? (
-                      <MarkdownText content={msg.content} uiLang={lang} />
+                      <MarkdownText content={msg.content} uiLang={lang} highlight={highlight} />
                     ) : (msg.attachments?.length ?? 0) > 0 ? null : (
                       <span className="text-xs text-slate-400 italic">{t.thinkingPlaceholder}</span>
                     )}

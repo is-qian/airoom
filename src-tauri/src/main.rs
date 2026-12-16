@@ -316,10 +316,11 @@ fn list_messages(
     workspace_id: String,
     room_id: String,
     limit: usize,
+    anchor: Option<String>,
 ) -> Result<Vec<Message>, String> {
     state
         .runtime
-        .list_messages(&workspace_id, &room_id, limit)
+        .list_messages_with_anchor(&workspace_id, &room_id, limit, anchor.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -532,6 +533,21 @@ fn resolve_interaction(
     state
         .runtime
         .resolve_interaction(&workspace_id, &approval_id, approved, selected_option)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn search_room_messages(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: String,
+    query: String,
+    before: Option<String>,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    state
+        .runtime
+        .search_room_messages(&workspace_id, &room_id, &query, before.as_deref(), limit)
         .map_err(|e| e.to_string())
 }
 
@@ -1058,6 +1074,7 @@ fn main() {
             resolve_approval,
             resolve_interaction,
             search_messages,
+            search_room_messages,
             list_agent_traces,
             cancel_agent_trace,
             clear_agent_traces,
