@@ -7,7 +7,6 @@ use crate::models::{
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -194,6 +193,8 @@ impl WorkspaceDb {
 
             CREATE INDEX IF NOT EXISTS idx_messages_room_created
                 ON messages(room_id, created_at);
+
+            CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at);
 
             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                 message_id UNINDEXED,
@@ -1113,89 +1114,25 @@ impl WorkspaceDb {
         }
 
         let conn = self.conn.lock().unwrap();
-        let mut seen = HashSet::new();
-        let mut hits = Vec::new();
-
-        // 1. Try FTS5 query first (great for multi-word English/identifiers)
-        let safe_fts = trimmed.replace('"', "\"\"");
-        let fts_query = format!("\"{safe_fts}\"");
-        if let Ok(mut stmt) = conn.prepare(
+        let mut stmt = conn.prepare(
             "SELECT m.id, m.room_id, r.name, m.sender_name, m.content, m.created_at
-             FROM messages_fts f
-             JOIN messages m ON m.id = f.message_id
-             JOIN rooms r ON r.id = m.room_id
-             WHERE messages_fts MATCH ?1
-               AND (instr(lower(m.content), lower(?3)) OR instr(lower(m.sender_name), lower(?3)))
-             ORDER BY m.created_at DESC, m.rowid DESC
-             LIMIT ?2",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![fts_query, limit as i64, trimmed], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    if seen.insert(row.0.clone()) {
-                        hits.push(SearchHit {
-                            workspace_id: workspace_id.to_string(),
-                            workspace_name: workspace_name.to_string(),
-                            room_id: row.1,
-                            room_name: row.2,
-                            message_id: row.0,
-                            sender_name: row.3,
-                            snippet: make_snippet(&row.4, trimmed),
-                            created_at: row.5,
-                        });
-                    }
-                }
-            }
-        }
-
-        // 2. Match literal substrings inside tokens, including Chinese without word spaces.
-        if hits.len() < limit {
-            let mut stmt = conn.prepare(
-                "SELECT m.id, m.room_id, r.name, m.sender_name, m.content, m.created_at
-                 FROM messages m
-                 JOIN rooms r ON r.id = m.room_id
-                 WHERE instr(lower(m.content), lower(?1)) OR instr(lower(m.sender_name), lower(?1))
-                 ORDER BY m.created_at DESC, m.rowid DESC
-                 LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![trimmed, limit as i64], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            })?;
-            for row in rows.flatten() {
-                if hits.len() >= limit {
-                    break;
-                }
-                if seen.insert(row.0.clone()) {
-                    hits.push(SearchHit {
-                        workspace_id: workspace_id.to_string(),
-                        workspace_name: workspace_name.to_string(),
-                        room_id: row.1,
-                        room_name: row.2,
-                        message_id: row.0,
-                        sender_name: row.3,
-                        snippet: make_snippet(&row.4, trimmed),
-                        created_at: row.5,
-                    });
-                }
-            }
-        }
-
-        Ok(hits)
+             FROM messages m JOIN rooms r ON r.id = m.room_id
+             WHERE instr(lower(m.content), lower(?1)) OR instr(lower(m.sender_name), lower(?1))
+             ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![trimmed, limit], |row| {
+            Ok(SearchHit {
+                workspace_id: workspace_id.to_owned(),
+                workspace_name: workspace_name.to_owned(),
+                room_id: row.get(1)?,
+                room_name: row.get(2)?,
+                message_id: row.get(0)?,
+                sender_name: row.get(3)?,
+                snippet: make_snippet(&row.get::<_, String>(4)?, trimmed),
+                created_at: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn insert_approval(&self, approval: &ApprovalRequest) -> Result<()> {
