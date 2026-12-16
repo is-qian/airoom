@@ -324,6 +324,14 @@ export interface TranslationMessages {
   worktreeSwitchTerminalDirBtn: string;
   worktreeHeaderBtn: string;
   feishuSectionTitle: string;
+  feishuAddBot: string;
+  feishuRemoveBot: string;
+  feishuNewBot: string;
+  feishuDisabled: string;
+  feishuBoundIdHint: string;
+  feishuMissingId: string;
+  feishuDuplicateId: string;
+  feishuTokenConflict: string;
   feishuEnableToggle: string;
   feishuStatusConnected: string;
   feishuStatusDisconnected: string;
@@ -336,6 +344,8 @@ export interface TranslationMessages {
   feishuVerificationTokenLabel: string;
   feishuDefaultRoomLabel: string;
   feishuDefaultRoomAuto: string;
+  feishuRoutesChanged: string;
+  feishuDefaultChange: string;
   feishuForwardApprovals: string;
   feishuMentionsOnly: string;
   feishuTestBtn: string;

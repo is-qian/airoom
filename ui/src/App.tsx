@@ -1127,11 +1127,18 @@ export const App: React.FC = () => {
     setGlobalConfig(cfg);
   };
 
-  const handleToggleLanguage = async () => {
+  // Feishu /bind commands can change the saved settings while the app is open.
+  const withCurrentConfig = async (apply: (cfg: GlobalConfig) => void | Promise<void>) => {
     if (!globalConfig) return;
-    const nextLang = getNextLang(lang);
-    await handleSaveSettings({ ...globalConfig, language: nextLang });
+    try {
+      await apply(getDemoScene() ? globalConfig : await api.getGlobalConfig());
+    } catch (err) {
+      setToastError(String(err));
+    }
   };
+
+  const handleToggleLanguage = () =>
+    withCurrentConfig((cfg) => handleSaveSettings({ ...cfg, language: getNextLang(lang) }));
 
   const handleRemoteLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1365,7 +1372,10 @@ export const App: React.FC = () => {
         onCycleWorkspaceColor={(id, color) => void handleCycleWorkspaceColor(id, color)}
         onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
         onToggleLanguage={() => void handleToggleLanguage()}
-        onOpenSettings={() => setShowSettings(true)}
+        onOpenSettings={() => void withCurrentConfig((cfg) => {
+          setGlobalConfig(cfg);
+          setShowSettings(true);
+        })}
       />
 
       <Sidebar

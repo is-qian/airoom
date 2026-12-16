@@ -1,7 +1,7 @@
 use crate::error::{AiRoomError, Result};
 use crate::models::{
-    ApprovalRequest, FeishuChatBinding, FeishuConfig, FeishuStatus, Message, RoomKind,
-    RuntimeEvent, SenderKind,
+    ApprovalRequest, FeishuChatBinding, FeishuConfig, FeishuStatus, GlobalConfig,
+    RoomKind, RuntimeEvent, SenderKind,
 };
 use crate::runtime::AppRuntime;
 use chrono::Utc;
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_util::sync::CancellationToken;
 
@@ -233,16 +233,182 @@ struct FragmentBuffer {
     created_at: Instant,
 }
 
+pub(crate) struct FeishuBots {
+    managers: Vec<Arc<FeishuManager>>,
+    runtime: Option<Weak<AppRuntime>>,
+    reactor: Option<tokio::runtime::Handle>,
+}
+
+impl FeishuBots {
+    pub fn new(cfg: &GlobalConfig) -> Self {
+        Self {
+            managers: cfg
+                .feishu_bots()
+                .cloned()
+                .map(FeishuManager::new)
+                .map(Arc::new)
+                .collect(),
+            runtime: None,
+            reactor: None,
+        }
+    }
+
+    pub fn validate(cfg: &GlobalConfig) -> Result<()> {
+        let mut ids = HashSet::new();
+        let mut tokens = HashSet::new();
+        for bot in cfg.feishu_bots() {
+            if !cfg.additional_feishu_bots.is_empty() && bot.app_id.trim().is_empty() {
+                return Err(AiRoomError::InvalidInput(
+                    "Each Feishu bot needs an App ID".into(),
+                ));
+            }
+            if !ids.insert(bot.app_id.trim()) {
+                return Err(AiRoomError::InvalidInput("Duplicate Feishu App ID".into()));
+            }
+            if bot.enabled
+                && bot.mode == "webhook"
+                && (!tokens.insert(bot.verification_token.trim())
+                    || (tokens.len() > 1 && tokens.contains("")))
+            {
+                return Err(AiRoomError::InvalidInput(
+                    "Each active Feishu webhook needs a distinct verification token when using multiple webhooks".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn start(&mut self, rt: &Arc<AppRuntime>) {
+        if self.runtime.is_some() {
+            return;
+        }
+        self.runtime = Some(Arc::downgrade(rt));
+        self.reactor = tokio::runtime::Handle::try_current().ok();
+        for mgr in &self.managers {
+            self.spawn(mgr);
+        }
+    }
+
+    fn spawn(&self, mgr: &Arc<FeishuManager>) {
+        let Some(rt) = self.runtime.clone() else {
+            return;
+        };
+        if !mgr.config.read().unwrap().enabled {
+            return;
+        }
+        let Some(events) = rt.upgrade().map(|app| app.subscribe()) else {
+            return;
+        };
+        let worker = Arc::clone(mgr).run_loops(rt, events);
+        if let Some(handle) = &self.reactor {
+            handle.spawn(worker);
+        } else {
+            std::thread::spawn(move || {
+                if let Ok(handle) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    handle.block_on(worker);
+                }
+            });
+        }
+    }
+
+    pub fn reconcile(&mut self, rt: &AppRuntime, cfg: &GlobalConfig) {
+        let mut previous = std::mem::take(&mut self.managers);
+        let mut added = Vec::new();
+        for bot in cfg.feishu_bots() {
+            if let Some(index) = previous.iter().position(|mgr| mgr.same_connection(bot)) {
+                let mgr = previous.swap_remove(index);
+                mgr.update_routes(rt, bot);
+                self.managers.push(mgr);
+            } else {
+                let mgr = Arc::new(FeishuManager::new(bot.clone()));
+                added.push(Arc::clone(&mgr));
+                self.managers.push(mgr);
+            }
+        }
+        for mgr in previous {
+            mgr.cancel.cancel();
+        }
+        for mgr in added {
+            self.spawn(&mgr);
+        }
+    }
+
+    pub fn statuses(&self) -> Vec<FeishuStatus> {
+        self.managers.iter().map(|mgr| mgr.get_status()).collect()
+    }
+
+    pub fn primary(&self) -> Arc<FeishuManager> {
+        Arc::clone(&self.managers[0])
+    }
+
+    pub fn webhook(&self, payload: &Value) -> Result<Arc<FeishuManager>> {
+        let app_id = payload
+            .pointer("/header/app_id")
+            .or_else(|| payload.get("app_id"))
+            .and_then(Value::as_str);
+        let token = payload
+            .pointer("/header/token")
+            .or_else(|| payload.get("token"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let mut matches = self.managers.iter().filter(|mgr| {
+            let cfg = mgr.config.read().unwrap();
+            cfg.enabled
+                && cfg.mode == "webhook"
+                && app_id.is_none_or(|id| id == cfg.app_id.trim())
+                && (cfg.verification_token.trim().is_empty()
+                    || cfg.verification_token.trim() == token)
+        });
+        match (matches.next(), matches.next()) {
+            (Some(mgr), None) => Ok(Arc::clone(mgr)),
+            _ => Err(AiRoomError::Permission(
+                "No unique matching Feishu webhook".into(),
+            )),
+        }
+    }
+}
+
+impl Drop for FeishuBots {
+    fn drop(&mut self) {
+        for mgr in &self.managers {
+            mgr.cancel.cancel();
+        }
+    }
+}
+
+enum Notice {
+    Reply { sender: String, content: String },
+    Approval(Box<ApprovalRequest>),
+    Error(String),
+}
+
+impl Notice {
+    fn enabled(&self, cfg: &FeishuConfig) -> bool {
+        match self {
+            Self::Reply { .. } | Self::Error(_) => true,
+            Self::Approval(_) => cfg.forward_approvals,
+        }
+    }
+}
+
+struct Delivery {
+    workspace_id: String,
+    room_id: String,
+    chats: Vec<String>,
+    notice: Notice,
+}
+
 pub struct FeishuManager {
     http: reqwest::Client,
-    runtime: RwLock<Weak<AppRuntime>>,
-    reactor: RwLock<Option<tokio::runtime::Handle>>,
     config: RwLock<FeishuConfig>,
     status: RwLock<FeishuStatus>,
-    worker_cancel: Mutex<Option<CancellationToken>>,
+    cancel: CancellationToken,
     token_cache: tokio::sync::Mutex<Option<TokenCacheEntry>>,
     seen_events: Mutex<(HashSet<String>, VecDeque<String>)>,
-    dynamic_bindings: DashMap<String, (String, String)>, // chat_id -> (workspace_id, room_id)
+    dynamic_bindings: DashMap<String, FeishuChatBinding>,
 }
 
 impl FeishuManager {
@@ -252,6 +418,7 @@ impl FeishuManager {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let status = FeishuStatus {
+            app_id: initial.app_id.trim().to_string(),
             enabled: initial.enabled,
             mode: initial.mode.clone(),
             connected: false,
@@ -261,159 +428,138 @@ impl FeishuManager {
             last_error: None,
             last_event_at: None,
             active_bindings: initial.bindings.len(),
+            temporary_bindings: Vec::new(),
+            fixed_bindings: Vec::new(),
         };
         Self {
             http,
-            runtime: RwLock::new(Weak::new()),
-            reactor: RwLock::new(tokio::runtime::Handle::try_current().ok()),
             config: RwLock::new(initial),
             status: RwLock::new(status),
-            worker_cancel: Mutex::new(None),
+            cancel: CancellationToken::new(),
             token_cache: tokio::sync::Mutex::new(None),
             seen_events: Mutex::new((HashSet::new(), VecDeque::new())),
             dynamic_bindings: DashMap::new(),
         }
     }
 
-    pub fn bind_runtime(&self, rt: &Arc<AppRuntime>) {
-        if let Ok(mut guard) = self.runtime.write() {
-            *guard = Arc::downgrade(rt);
-        }
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            if let Ok(mut r_guard) = self.reactor.write() {
-                *r_guard = Some(handle);
-            }
-        }
-    }
-
     pub fn get_status(&self) -> FeishuStatus {
-        self.status.read().unwrap().clone()
+        let mut status = self.status.read().unwrap().clone();
+        let cfg = self.config.read().unwrap();
+        status.fixed_bindings = cfg.bindings.clone();
+        status.temporary_bindings = self
+            .dynamic_bindings
+            .iter()
+            .map(|b| b.value().clone())
+            .collect();
+        status
+            .temporary_bindings
+            .sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+        status.active_bindings = status.fixed_bindings.len() + status.temporary_bindings.len();
+        status
     }
 
-    pub fn reconcile_with_config(self: &Arc<Self>, cfg: FeishuConfig) {
-        let domain = normalize_domain(&cfg.domain);
-        let binding_count = cfg.bindings.len() + self.dynamic_bindings.len();
-        let needs_restart = {
-            let prev = self.config.read().unwrap();
-            let has_worker = self
-                .worker_cancel
-                .lock()
-                .map(|g| g.is_some())
-                .unwrap_or(false);
-            prev.enabled != cfg.enabled
-                || prev.mode != cfg.mode
-                || normalize_domain(&prev.domain) != domain
-                || prev.app_id != cfg.app_id
-                || prev.app_secret != cfg.app_secret
-                || (cfg.enabled && !has_worker)
-        };
-        {
-            let mut w = self.config.write().unwrap();
-            *w = cfg.clone();
-        }
-        {
-            let mut st = self.status.write().unwrap();
-            st.enabled = cfg.enabled;
-            st.mode = cfg.mode.clone();
-            st.domain = domain;
-            st.active_bindings = binding_count;
-            if needs_restart {
-                st.connected = false;
-                st.last_error = None;
-            }
-        }
-
-        if !needs_restart {
-            return;
-        }
-
-        if let Ok(mut guard) = self.worker_cancel.lock() {
-            if let Some(prev) = guard.take() {
-                prev.cancel();
-            }
-            if !cfg.enabled {
-                return;
-            }
-            let rt_opt = self.runtime.read().ok().and_then(|w| w.upgrade());
-            let Some(rt) = rt_opt else {
-                return;
-            };
-            let cancel = CancellationToken::new();
-            *guard = Some(cancel.clone());
-            let mgr = Arc::clone(self);
-            let handle_opt = tokio::runtime::Handle::try_current()
-                .ok()
-                .or_else(|| self.reactor.read().ok().and_then(|g| g.clone()));
-            if let Some(handle) = handle_opt {
-                handle.spawn(async move {
-                    mgr.run_loops(rt, cfg, cancel).await;
-                });
-            } else {
-                std::thread::spawn(move || {
-                    if let Ok(rt_tokio) = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    {
-                        rt_tokio.block_on(mgr.run_loops(rt, cfg, cancel));
-                    }
-                });
-            }
-        }
+    pub(crate) fn is_current(&self, cfg: &FeishuConfig) -> bool {
+        cfg.enabled && !self.cancel.is_cancelled() && self.same_connection(cfg)
     }
 
-    pub async fn test_connection(&self, cfg: &FeishuConfig) -> Result<FeishuStatus> {
-        let domain = normalize_domain(&cfg.domain);
-        let token = self
-            .fetch_tenant_token_uncached(&domain, &cfg.app_id, &cfg.app_secret)
-            .await?;
-        let (bot_name, bot_open_id) = self.fetch_bot_info(&domain, &token).await?;
+    fn same_connection(&self, cfg: &FeishuConfig) -> bool {
+        let prev = self.config.read().unwrap();
+        prev.app_id.trim() == cfg.app_id.trim()
+            && prev.enabled == cfg.enabled
+            && prev.mode == cfg.mode
+            && normalize_domain(&prev.domain) == normalize_domain(&cfg.domain)
+            && prev.app_secret == cfg.app_secret
+            && prev.verification_token == cfg.verification_token
+    }
+
+    fn update_routes(&self, rt: &AppRuntime, cfg: &FeishuConfig) {
+        let mut prev = self.config.write().unwrap();
+        for binding in &cfg.bindings {
+            self.dynamic_bindings.remove(&binding.chat_id);
+        }
+        if !self.dynamic_bindings.is_empty()
+            && (prev.default_workspace_id != cfg.default_workspace_id
+                || prev.default_room_id != cfg.default_room_id)
+        {
+            let target = Self::default_target(rt, cfg);
+            self.dynamic_bindings.retain(|_, binding| {
+                let Some(target) = &target else { return false };
+                binding.workspace_id.clone_from(&target.workspace_id);
+                binding.room_id.clone_from(&target.room_id);
+                binding.label.clone_from(&target.label);
+                true
+            });
+        }
+        *prev = cfg.clone();
+    }
+
+    pub async fn test_connection(&self) -> Result<FeishuStatus> {
         let mut st = self.get_status();
-        st.domain = domain;
-        st.bot_name = bot_name;
-        st.bot_open_id = bot_open_id;
+        let token = self.get_tenant_token().await?;
+        (st.bot_name, st.bot_open_id) = self.fetch_bot_info(&st.domain, &token).await?;
         st.last_error = None;
         Ok(st)
     }
 
-    async fn run_loops(self: Arc<Self>, rt: Arc<AppRuntime>, cfg: FeishuConfig, cancel: CancellationToken) {
-        let domain = normalize_domain(&cfg.domain);
-        if !cfg.app_id.trim().is_empty() && !cfg.app_secret.trim().is_empty() {
-            if let Ok(tok) = self.get_tenant_token().await {
-                if let Ok((name, open_id)) = self.fetch_bot_info(&domain, &tok).await {
-                    let mut st = self.status.write().unwrap();
-                    st.bot_name = name;
-                    st.bot_open_id = open_id;
+    async fn refresh_identity(&self) -> bool {
+        let result = self.test_connection().await;
+        let mut st = self.status.write().unwrap();
+        match result {
+            Ok(info) => {
+                st.bot_name = info.bot_name;
+                st.bot_open_id = info.bot_open_id;
+                if st.mode == "webhook" {
+                    st.connected = true;
+                    st.last_error = None;
                 }
+                st.bot_open_id.is_some()
+            }
+            Err(err) => {
+                st.last_error = Some(err.to_string());
+                false
             }
         }
+    }
 
-        let outbound_mgr = Arc::clone(&self);
-        let outbound_rt = Arc::clone(&rt);
-        let outbound_cancel = cancel.clone();
-        let outbound_task = tokio::spawn(async move {
-            outbound_mgr.run_outbound_event_loop(outbound_rt, outbound_cancel).await;
-        });
-
-        if cfg.mode == "websocket" {
-            self.run_websocket_loop(rt, cfg, cancel.clone()).await;
-        } else {
-            // Webhook mode: mark ready when credentials are present and wait for cancellation.
-            {
-                let mut st = self.status.write().unwrap();
-                st.connected = !cfg.app_id.trim().is_empty() && !cfg.app_secret.trim().is_empty();
-            }
-            cancel.cancelled().await;
-        }
-
-        outbound_task.abort();
-        if let Ok(mut st) = self.status.write() {
-            st.connected = false;
+    async fn run_loops(
+        self: Arc<Self>,
+        rt: Weak<AppRuntime>,
+        events: broadcast::Receiver<RuntimeEvent>,
+    ) {
+        let cfg = self.config.read().unwrap().clone();
+        let inbound = async {
+            let identified = self.refresh_identity().await;
+            let retry_identity = async {
+                if !identified {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        if self.refresh_identity().await {
+                            break;
+                        }
+                    }
+                }
+            };
+            let receive = async {
+                if cfg.mode == "websocket" {
+                    self.run_websocket_loop(rt.clone(), cfg, self.cancel.clone())
+                        .await;
+                } else {
+                    self.cancel.cancelled().await;
+                }
+            };
+            tokio::join!(receive, retry_identity);
+        };
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => {}
+            _ = self.run_outbound_event_loop(rt.clone(), events) => {}
+            _ = inbound => {}
         }
     }
 
     async fn run_websocket_loop(
-        &self,
-        rt: Arc<AppRuntime>,
+        self: &Arc<Self>,
+        rt: Weak<AppRuntime>,
         cfg: FeishuConfig,
         cancel: CancellationToken,
     ) {
@@ -457,8 +603,8 @@ impl FeishuManager {
     }
 
     async fn connect_and_serve_ws(
-        &self,
-        rt: &Arc<AppRuntime>,
+        self: &Arc<Self>,
+        rt: &Weak<AppRuntime>,
         domain: &str,
         cfg: &FeishuConfig,
         cancel: &CancellationToken,
@@ -626,11 +772,10 @@ impl FeishuManager {
                                 // Dispatch async without blocking WS ACK (< 3s requirement)
                                 if let Some(payload_bytes) = full_payload {
                                     if let Ok(json_val) = serde_json::from_slice::<Value>(&payload_bytes) {
-                                        let event_type = frame.header("type").unwrap_or("event").to_string();
-                                        let rt_clone = Arc::clone(rt);
-                                        let self_ref = self.clone_handle();
+                                        let Some(rt) = rt.upgrade() else { return Ok(()) };
+                                        let mgr = Arc::clone(self);
                                         tokio::spawn(async move {
-                                            let _ = self_ref.process_event_json(&rt_clone, &event_type, json_val).await;
+                                            let _ = mgr.process_inbound_payload(&rt, json_val).await;
                                         });
                                     }
                                 }
@@ -669,98 +814,144 @@ impl FeishuManager {
         Ok(())
     }
 
-    fn clone_handle(&self) -> FeishuOutboundClient {
-        FeishuOutboundClient {
-            http: self.http.clone(),
-            runtime: self.runtime.read().unwrap().clone(),
-            config: self.config.read().unwrap().clone(),
-            status_bot_open_id: self.status.read().unwrap().bot_open_id.clone(),
-        }
+    async fn run_outbound_event_loop(
+        &self,
+        runtime: Weak<AppRuntime>,
+        events: broadcast::Receiver<RuntimeEvent>,
+    ) {
+        // Drain streaming deltas while Feishu HTTP requests are in flight.
+        let (tx, mut rx) = mpsc::channel(64);
+        let send = async {
+            while let Some(delivery) = rx.recv().await {
+                let Some(rt) = runtime.upgrade() else { break };
+                self.deliver(&rt, delivery).await;
+            }
+        };
+        tokio::join!(self.collect_notices(events, tx), send);
     }
 
-    async fn run_outbound_event_loop(&self, rt: Arc<AppRuntime>, cancel: CancellationToken) {
-        let mut rx = rt.subscribe();
+    async fn collect_notices(
+        &self,
+        mut rx: broadcast::Receiver<RuntimeEvent>,
+        tx: mpsc::Sender<Delivery>,
+    ) {
         loop {
-            let ev = tokio::select! {
-                _ = cancel.cancelled() => break,
-                res = rx.recv() => match res {
-                    Ok(ev) => ev,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
+            let ev = match rx.recv().await {
+                Ok(ev) => ev,
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    self.status.write().unwrap().last_error =
+                        Some(format!("Feishu missed {n} runtime events"));
+                    continue;
                 }
+                Err(broadcast::error::RecvError::Closed) => break,
             };
-
-            match ev {
-                RuntimeEvent::MessageCompleted { workspace_id, message } => {
-                    if message.sender_kind != SenderKind::Agent {
-                        continue;
-                    }
-                    let trimmed = message.content.trim();
-                    if trimmed.is_empty() || trimmed == "[PASS]" {
-                        continue;
-                    }
-                    let chat_ids = self.chat_ids_for_room(&workspace_id, &message.room_id);
-                    if chat_ids.is_empty() {
-                        continue;
-                    }
-                    let room_label = rt
-                        .get_workspace_snapshot(&workspace_id)
-                        .ok()
-                        .and_then(|snap| {
-                            snap.rooms
-                                .into_iter()
-                                .find(|r| r.id == message.room_id)
-                                .map(|r| (r.name, r.worktree_branch))
-                        });
-                    for chat_id in chat_ids {
-                        if let Err(err) = self
-                            .send_agent_message_card(&chat_id, &message, room_label.as_ref())
-                            .await
-                        {
-                            if let Ok(mut st) = self.status.write() {
-                                st.last_error = Some(err.to_string());
-                            }
-                        }
-                    }
+            let (ws_id, room_id, notice) = match ev {
+                RuntimeEvent::MessageCompleted {
+                    workspace_id,
+                    message,
+                } if message.sender_kind == SenderKind::Agent
+                    && !matches!(message.content.trim(), "" | "[PASS]") =>
+                {
+                    (
+                        workspace_id,
+                        message.room_id,
+                        Notice::Reply {
+                            sender: message.sender_name,
+                            content: message.content,
+                        },
+                    )
                 }
-                RuntimeEvent::ApprovalRequested { approval } => {
-                    let forward = self.config.read().unwrap().forward_approvals;
-                    if !forward {
-                        continue;
-                    }
-                    let chat_ids = self.chat_ids_for_room(&approval.workspace_id, &approval.room_id);
-                    if chat_ids.is_empty() {
-                        continue;
-                    }
-                    for chat_id in chat_ids {
-                        if let Err(err) = self.send_approval_card(&chat_id, &approval).await {
-                            if let Ok(mut st) = self.status.write() {
-                                st.last_error = Some(err.to_string());
-                            }
-                        }
-                    }
-                }
+                RuntimeEvent::ApprovalRequested { approval } => (
+                    approval.workspace_id.clone(),
+                    approval.room_id.clone(),
+                    Notice::Approval(Box::new(approval)),
+                ),
                 RuntimeEvent::Error {
                     workspace_id: Some(ws_id),
-                    room_id: Some(rm_id),
+                    room_id: Some(room_id),
                     message,
-                } => {
-                    let chat_ids = self.chat_ids_for_room(&ws_id, &rm_id);
-                    for chat_id in chat_ids {
-                        let txt = format!("⚠️ 执行出错：{message}");
-                        if let Err(err) = self.send_im_message(&chat_id, "text", json!({ "text": txt })).await {
-                            if let Ok(mut st) = self.status.write() {
-                                st.last_error = Some(err.to_string());
-                            }
-                        }
-                    }
-                }
-                _ => {}
+                } => (
+                    ws_id,
+                    room_id,
+                    Notice::Error(format!("⚠️ 执行出错：{message}")),
+                ),
+                _ => continue,
+            };
+            let chats = self.chat_ids_for_room(&ws_id, &room_id, Some(&notice));
+            if chats.is_empty() {
+                continue;
+            }
+            let delivery = Delivery {
+                workspace_id: ws_id,
+                room_id,
+                chats,
+                notice,
+            };
+            if tx.send(delivery).await.is_err() {
+                break;
             }
         }
     }
 
-    pub async fn handle_webhook_payload(&self, rt: &Arc<AppRuntime>, payload: Value) -> Result<Value> {
+    async fn deliver(&self, rt: &AppRuntime, delivery: Delivery) {
+        let Delivery {
+            workspace_id: ws_id,
+            room_id,
+            chats,
+            notice,
+        } = delivery;
+        let label = rt
+            .get_or_load_workspace(&ws_id)
+            .ok()
+            .and_then(|ws| {
+                let room = ws.db.get_room(&room_id).ok()??;
+                let mut label = format!("{} / {}", ws.info.name, room.name);
+                if let Some(branch) = room.worktree_branch {
+                    label.push_str(&format!(" · {branch}"));
+                }
+                Some(label)
+            })
+            .unwrap_or_else(|| format!("{ws_id} / {room_id}"));
+        for chat_id in chats {
+            if !self
+                .chat_ids_for_room(&ws_id, &room_id, Some(&notice))
+                .contains(&chat_id)
+            {
+                continue;
+            }
+            let result = match &notice {
+                Notice::Reply { sender, content } => {
+                    self.send_agent_message_card(&chat_id, sender, content, &label)
+                        .await
+                }
+                Notice::Approval(req) => self.send_approval_card(&chat_id, req, &label).await,
+                Notice::Error(text) => {
+                    self.send_notification_text(&chat_id, &label, text).await
+                }
+            };
+            if let Err(err) = result {
+                self.status.write().unwrap().last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    async fn send_notification_text(&self, chat_id: &str, label: &str, text: &str) -> Result<()> {
+        for part in split_markdown_chunks(text, 4000) {
+            self.send_im_message(
+                chat_id,
+                "text",
+                json!({ "text": format!("[{label}]\n{part}") }),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn handle_webhook_payload(
+        &self,
+        rt: &Arc<AppRuntime>,
+        payload: Value,
+    ) -> Result<Value> {
         if let Some(encrypt) = payload.get("encrypt").and_then(|v| v.as_str()) {
             if !encrypt.is_empty() {
                 return Err(AiRoomError::InvalidInput(
@@ -769,12 +960,7 @@ impl FeishuManager {
             }
         }
 
-        let cfg = self.config.read().unwrap().clone();
         if payload.get("type").and_then(|v| v.as_str()) == Some("url_verification") {
-            let token = payload.get("token").and_then(|v| v.as_str()).unwrap_or("");
-            if !cfg.verification_token.trim().is_empty() && token != cfg.verification_token.trim() {
-                return Err(AiRoomError::Permission("Invalid Feishu verification token".into()));
-            }
             let challenge = payload
                 .get("challenge")
                 .and_then(|v| v.as_str())
@@ -782,21 +968,18 @@ impl FeishuManager {
             return Ok(json!({ "challenge": challenge }));
         }
 
-        if !cfg.verification_token.trim().is_empty() {
-            let hdr_tok = payload
-                .pointer("/header/token")
-                .and_then(|v| v.as_str())
-                .or_else(|| payload.get("token").and_then(|v| v.as_str()))
-                .unwrap_or("");
-            if hdr_tok != cfg.verification_token.trim() {
-                return Err(AiRoomError::Permission("Invalid Feishu verification token".into()));
-            }
-        }
-
         self.process_inbound_payload(rt, payload).await
     }
 
     async fn process_inbound_payload(&self, rt: &Arc<AppRuntime>, payload: Value) -> Result<Value> {
+        let app_id = payload.pointer("/header/app_id").and_then(Value::as_str);
+        if self.cancel.is_cancelled()
+            || app_id.is_some_and(|id| id != self.config.read().unwrap().app_id.trim())
+        {
+            return Err(AiRoomError::Permission(
+                "Inactive or mismatched Feishu bot".into(),
+            ));
+        }
         if let Some(event_id) = payload.pointer("/header/event_id").and_then(|v| v.as_str()) {
             if !self.mark_event_seen(event_id) {
                 return Ok(json!({ "ok": true, "dedup": true }));
@@ -851,6 +1034,37 @@ impl FeishuManager {
             .map(str::to_string);
 
         if !ws_id.is_empty() && !approval_id.is_empty() {
+            let card_chat = val.get("chat_id").and_then(Value::as_str);
+            let chat_id = payload
+                .pointer("/event/context/open_chat_id")
+                .and_then(Value::as_str)
+                .or(card_chat)
+                .unwrap_or("");
+            let status = self.get_status();
+            let forward = self.config.read().unwrap().forward_approvals;
+            let authorized = forward
+                && !chat_id.is_empty()
+                && card_chat.is_none_or(|id| id == chat_id)
+                && val
+                    .get("app_id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| id == status.app_id)
+                && rt
+                    .get_workspace_activity(ws_id)?
+                    .pending_approvals
+                    .iter()
+                    .any(|a| {
+                        a.id == approval_id
+                            && self
+                                .chat_ids_for_room(ws_id, &a.room_id, None)
+                                .iter()
+                                .any(|id| id == chat_id)
+                    });
+            if !authorized {
+                return Err(AiRoomError::Permission(
+                    "Feishu approval does not belong to this chat".into(),
+                ));
+            }
             rt.resolve_interaction(ws_id, approval_id, approved, selected_option.clone())?;
             let status_text = if let Some(opt) = selected_option {
                 format!("已选择：{opt}")
@@ -915,12 +1129,28 @@ impl FeishuManager {
             .cloned()
             .unwrap_or_default();
 
-        if chat_type == "group" && cfg.auto_reply_group_mentions_only && mentions.is_empty() {
-            return Ok(json!({ "ok": true }));
+        let bot_open_id = self.status.read().unwrap().bot_open_id.clone();
+        if chat_type == "group" && cfg.auto_reply_group_mentions_only {
+            let mentioned = match bot_open_id.as_deref() {
+                Some(id) => mentions
+                    .iter()
+                    .any(|m| m.pointer("/id/open_id").and_then(Value::as_str) == Some(id)),
+                None => {
+                    !mentions.is_empty()
+                        && rt
+                            .get_feishu_statuses()
+                            .iter()
+                            .filter(|s| s.enabled)
+                            .count()
+                            == 1
+                }
+            };
+            if !mentioned {
+                return Ok(json!({ "ok": true }));
+            }
         }
 
         let extracted = extract_feishu_message_text(msg_type, raw_content);
-        let bot_open_id = self.status.read().unwrap().bot_open_id.clone();
         let clean_text = strip_feishu_mentions(&extracted, &mentions, bot_open_id.as_deref());
         let trimmed = clean_text.trim();
         if trimmed.is_empty() {
@@ -949,7 +1179,11 @@ impl FeishuManager {
             return Ok(json!({ "ok": true }));
         }
 
-        let Some((ws_id, room_id)) = self.resolve_target_room(rt, &chat_id) else {
+        let is_control = matches!(
+            trimmed,
+            "/stop" | "/pause" | "/resume" | "/approve" | "/reject"
+        ) || trimmed.starts_with("/choose");
+        let Some((ws_id, room_id)) = self.resolve_target_room(rt, &chat_id, !is_control) else {
             let _ = self
                 .reply_text(
                     &chat_id,
@@ -960,6 +1194,15 @@ impl FeishuManager {
             return Ok(json!({ "ok": true }));
         };
 
+        if is_control
+            && !self
+                .chat_ids_for_room(&ws_id, &room_id, None)
+                .contains(&chat_id)
+        {
+            return Err(AiRoomError::Permission(
+                "Feishu controls require a primary room".into(),
+            ));
+        }
         if trimmed == "/stop" {
             let canceled = rt.cancel_room(&ws_id, &room_id).unwrap_or(false);
             let msg = if canceled {
@@ -984,7 +1227,12 @@ impl FeishuManager {
         }
 
         if trimmed == "/approve" || trimmed == "/reject" || trimmed.starts_with("/choose") {
-            let snap = rt.get_workspace_snapshot(&ws_id)?;
+            if !cfg.forward_approvals {
+                return Err(AiRoomError::Permission(
+                    "Feishu approvals require a bound chat".into(),
+                ));
+            }
+            let snap = rt.get_workspace_activity(&ws_id)?;
             let pending = snap
                 .pending_approvals
                 .into_iter()
@@ -1017,70 +1265,98 @@ impl FeishuManager {
             return Ok(json!({ "ok": true }));
         }
 
-        // Remember dynamic route so outbound replies return to this Feishu chat
-        self.dynamic_bindings
-            .insert(chat_id.clone(), (ws_id.clone(), room_id.clone()));
-
         let forwarded = format!("[飞书] {trimmed}");
         rt.send_message(&ws_id, &room_id, &forwarded, None).await?;
+        let ws = rt.get_or_load_workspace(&ws_id)?;
 
-        if let Ok(snap) = rt.get_workspace_snapshot(&ws_id) {
-            if let Some(rm) = snap.rooms.into_iter().find(|r| r.id == room_id) {
-                if rm.is_paused {
-                    let hint = format!(
-                        "提示：房间「{}」当前处于暂停状态，AI 暂未回复。可发送 /resume 恢复执行，或在 airoom 中点击「恢复 AI」。",
-                        rm.name
-                    );
-                    let _ = self.reply_text(&chat_id, &message_id, &hint).await;
-                }
+        if let Ok(Some(rm)) = ws.db.get_room(&room_id) {
+            if rm.is_paused {
+                let hint = format!(
+                    "提示：房间「{}」当前处于暂停状态，AI 暂未回复。可发送 /resume 恢复执行，或在 airoom 中点击「恢复 AI」。",
+                    rm.name
+                );
+                let _ = self.reply_text(&chat_id, &message_id, &hint).await;
             }
         }
         Ok(json!({ "ok": true }))
     }
 
-    fn resolve_target_room(&self, rt: &AppRuntime, chat_id: &str) -> Option<(String, String)> {
-        let cfg = self.config.read().unwrap().clone();
+    fn resolve_target_room(
+        &self,
+        rt: &AppRuntime,
+        chat_id: &str,
+        remember: bool,
+    ) -> Option<(String, String)> {
+        let cfg = self.config.read().unwrap();
         if let Some(b) = cfg.bindings.iter().find(|b| b.chat_id == chat_id) {
             return Some((b.workspace_id.clone(), b.room_id.clone()));
         }
-        if let Some(dyn_b) = self.dynamic_bindings.get(chat_id) {
-            return Some(dyn_b.value().clone());
+        if let Some(b) = self.dynamic_bindings.get(chat_id) {
+            return Some((b.workspace_id.clone(), b.room_id.clone()));
         }
-        if let (Some(ws_id), Some(room_id)) = (cfg.default_workspace_id, cfg.default_room_id) {
-            if !ws_id.trim().is_empty() && !room_id.trim().is_empty() {
-                return Some((ws_id, room_id));
-            }
+        let mut target = Self::default_target(rt, &cfg)?;
+        if remember {
+            target.chat_id = chat_id.to_owned();
+            self.dynamic_bindings
+                .insert(chat_id.to_owned(), target.clone());
         }
-        let workspaces = rt.list_workspaces().ok()?;
-        let first_ws = workspaces.first()?;
-        let snap = rt.get_workspace_snapshot(&first_ws.id).ok()?;
-        let first_room = snap
-            .rooms
-            .iter()
-            .find(|r| r.kind == RoomKind::Group)
-            .or_else(|| snap.rooms.first())?;
-        Some((first_ws.id.clone(), first_room.id.clone()))
+        Some((target.workspace_id, target.room_id))
     }
 
-    fn chat_ids_for_room(&self, workspace_id: &str, room_id: &str) -> Vec<String> {
-        let mut out = Vec::new();
+    fn default_target(rt: &AppRuntime, cfg: &FeishuConfig) -> Option<FeishuChatBinding> {
+        let ws_id = match cfg
+            .default_workspace_id
+            .as_ref()
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => id.clone(),
+            None => rt.list_workspaces().ok()?.first()?.id.clone(),
+        };
+        let ws = rt.get_or_load_workspace(&ws_id).ok()?;
+        let room = match cfg.default_room_id.as_ref().filter(|id| !id.is_empty()) {
+            Some(id) => ws.db.get_room(id).ok()??,
+            None => {
+                let rooms = ws.db.list_rooms().ok()?;
+                rooms
+                    .iter()
+                    .find(|r| r.kind == RoomKind::Group)
+                    .or_else(|| rooms.first())?
+                    .clone()
+            }
+        };
+        Some(FeishuChatBinding {
+            chat_id: String::new(),
+            workspace_id: ws_id,
+            room_id: room.id,
+            label: format!("{} / {}", ws.info.name, room.name),
+        })
+    }
+
+    fn chat_ids_for_room(
+        &self,
+        workspace_id: &str,
+        room_id: &str,
+        notice: Option<&Notice>,
+    ) -> Vec<String> {
         let cfg = self.config.read().unwrap();
-        for b in &cfg.bindings {
-            if b.workspace_id == workspace_id && b.room_id == room_id && !out.contains(&b.chat_id) {
-                out.push(b.chat_id.clone());
-            }
+        if notice.is_some_and(|n| !n.enabled(&cfg)) {
+            return vec![];
         }
-        for entry in self.dynamic_bindings.iter() {
-            let (ws, rm) = entry.value();
-            if ws == workspace_id && rm == room_id && !out.contains(entry.key()) {
-                out.push(entry.key().clone());
+        let mut ids = HashSet::new();
+        let mut collect = |b: &FeishuChatBinding| {
+            if b.workspace_id == workspace_id && b.room_id == room_id {
+                ids.insert(b.chat_id.clone());
             }
+        };
+        cfg.bindings.iter().for_each(&mut collect);
+        for b in self.dynamic_bindings.iter() {
+            collect(b.value());
         }
-        out
+        ids.into_iter().collect()
     }
 
     fn format_help_text(&self, rt: &AppRuntime, chat_id: &str) -> String {
-        let cur = match self.resolve_target_room(rt, chat_id) {
+        let cur = match self.resolve_target_room(rt, chat_id, false) {
             Some((ws, rm)) => format!("{ws} / {rm}"),
             None => "未绑定".into(),
         };
@@ -1098,38 +1374,42 @@ impl FeishuManager {
     }
 
     fn format_chat_status_text(&self, rt: &AppRuntime, chat_id: &str) -> String {
-        let Some((ws_id, room_id)) = self.resolve_target_room(rt, chat_id) else {
+        let Some((ws_id, room_id)) = self.resolve_target_room(rt, chat_id, false) else {
             return "尚未绑定任何 airoom 房间，请发送 /rooms 查看可用房间。".into();
         };
-        let Ok(snap) = rt.get_workspace_snapshot(&ws_id) else {
+        let Ok(ws) = rt.get_or_load_workspace(&ws_id) else {
             return format!("绑定的工作区 {ws_id} 当前不可用。");
         };
-        let room = snap.rooms.iter().find(|r| r.id == room_id);
-        let Some(room) = room else {
+        let Ok(Some(room)) = ws.db.get_room(&room_id) else {
             return format!("绑定的房间 {room_id} 不存在。");
         };
-        let branch = room
-            .worktree_branch
-            .as_deref()
-            .unwrap_or("主工作区");
-        let members: Vec<String> = snap
-            .agents
+        let branch = room.worktree_branch.as_deref().unwrap_or("主工作区");
+        let members: Vec<String> = ws
+            .db
+            .list_sidebar_agents()
+            .unwrap_or_default()
             .iter()
             .filter(|a| room.member_ids.contains(&a.id))
             .map(|a| format!("@{}({})", a.name, a.role))
             .collect();
-        let pending = snap
-            .pending_approvals
+        let pending = ws
+            .db
+            .list_pending_approvals()
+            .unwrap_or_default()
             .iter()
-            .filter(|a| a.room_id == room.id && a.status == crate::models::ApprovalStatus::Pending)
+            .filter(|a| a.room_id == room.id)
             .count();
+        let cfg = self.config.read().unwrap();
+        let mode = if cfg.bindings.iter().any(|b| b.chat_id == chat_id) {
+            "固定绑定"
+        } else if self.dynamic_bindings.contains_key(chat_id) {
+            "临时绑定，跟随默认房间"
+        } else {
+            "尚未绑定，以下为默认房间。发送普通消息建立临时绑定，或用 /bind 固定房间"
+        };
         format!(
-            "项目：{}\n房间：{}\n工作目录分支：{}\n成员：{}\n待处理审批：{}",
-            snap.workspace.name,
-            room.name,
-            branch,
-            members.join("、"),
-            pending
+            "{}\n项目：{}\n房间：{}\n工作目录分支：{}\n成员：{}\n待处理审批：{}",
+            mode, ws.info.name, room.name, branch, members.join("、"), pending,
         )
     }
 
@@ -1137,8 +1417,8 @@ impl FeishuManager {
         let mut list = Vec::new();
         if let Ok(workspaces) = rt.list_workspaces() {
             for ws in workspaces {
-                if let Ok(snap) = rt.get_workspace_snapshot(&ws.id) {
-                    for rm in snap.rooms {
+                if let Ok(rooms) = rt.list_rooms(&ws.id) {
+                    for rm in rooms {
                         list.push((
                             ws.id.clone(),
                             ws.name.clone(),
@@ -1193,18 +1473,14 @@ impl FeishuManager {
             return format!("未找到匹配「{target}」的房间，请发送 /rooms 查看编号。");
         };
 
-        self.dynamic_bindings
-            .insert(chat_id.to_string(), (ws_id.clone(), rm_id.clone()));
-
-        if let Ok(mut cfg) = rt.get_global_config() {
-            cfg.feishu.bindings.retain(|b| b.chat_id != chat_id);
-            cfg.feishu.bindings.push(FeishuChatBinding {
-                chat_id: chat_id.to_string(),
-                workspace_id: ws_id.clone(),
-                room_id: rm_id.clone(),
-                label: format!("{ws_name} / {rm_name}"),
-            });
-            let _ = rt.save_global_config_internal_only(cfg);
+        let binding = FeishuChatBinding {
+            chat_id: chat_id.to_string(),
+            workspace_id: ws_id.clone(),
+            room_id: rm_id.clone(),
+            label: format!("{ws_name} / {rm_name}"),
+        };
+        if rt.bind_feishu_chat(self, binding).is_err() {
+            return "保存绑定失败，请检查机器人配置后重试。".into();
         }
 
         format!("已绑定当前飞书会话到「{ws_name} / {rm_name}」。")
@@ -1232,18 +1508,6 @@ impl FeishuManager {
             expires_at: Instant::now() + Duration::from_secs(ttl),
         });
         Ok(token)
-    }
-
-    async fn fetch_tenant_token_uncached(
-        &self,
-        domain: &str,
-        app_id: &str,
-        app_secret: &str,
-    ) -> Result<String> {
-        let (tok, _) = self
-            .fetch_tenant_token_with_ttl(domain, app_id, app_secret)
-            .await?;
-        Ok(tok)
     }
 
     async fn fetch_tenant_token_with_ttl(
@@ -1396,20 +1660,16 @@ impl FeishuManager {
     async fn send_agent_message_card(
         &self,
         chat_id: &str,
-        message: &Message,
-        room_meta: Option<&(String, Option<String>)>,
+        sender: &str,
+        content: &str,
+        subtitle: &str,
     ) -> Result<()> {
-        let subtitle = match room_meta {
-            Some((rm, Some(branch))) => format!("{} · {}", rm, branch),
-            Some((rm, None)) => rm.clone(),
-            None => "airoom".into(),
-        };
-        let chunks = split_markdown_chunks(&message.content, 5500);
+        let chunks = split_markdown_chunks(content, 5500);
         for (idx, chunk) in chunks.iter().enumerate() {
             let title = if chunks.len() > 1 {
-                format!("{} ({}/{}) · {}", message.sender_name, idx + 1, chunks.len(), subtitle)
+                format!("{} ({}/{}) · {}", sender, idx + 1, chunks.len(), subtitle)
             } else {
-                format!("{} · {}", message.sender_name, subtitle)
+                format!("{} · {}", sender, subtitle)
             };
             let card = json!({
                 "config": { "wide_screen_mode": true },
@@ -1424,17 +1684,25 @@ impl FeishuManager {
                     }
                 ]
             });
-            if self.send_im_message(chat_id, "interactive", card).await.is_err() {
-                let fallback = format!("[{}]\n{}", message.sender_name, chunk);
-                let _ = self
-                    .send_im_message(chat_id, "text", json!({ "text": fallback }))
-                    .await;
+            if self
+                .send_im_message(chat_id, "interactive", card)
+                .await
+                .is_err()
+            {
+                let fallback = format!("[{} · {subtitle}]\n{}", sender, chunk);
+                self.send_im_message(chat_id, "text", json!({ "text": fallback }))
+                    .await?;
             }
         }
         Ok(())
     }
 
-    async fn send_approval_card(&self, chat_id: &str, approval: &ApprovalRequest) -> Result<()> {
+    async fn send_approval_card(
+        &self,
+        chat_id: &str,
+        approval: &ApprovalRequest,
+        label: &str,
+    ) -> Result<()> {
         let mut actions = Vec::new();
         if approval.kind == "choice" && !approval.options.is_empty() {
             for (idx, opt) in approval.options.iter().take(4).enumerate() {
@@ -1473,6 +1741,12 @@ impl FeishuManager {
             }));
         }
 
+        let app_id = self.config.read().unwrap().app_id.trim().to_owned();
+        for action in &mut actions {
+            action["value"]["app_id"] = json!(app_id);
+            action["value"]["chat_id"] = json!(chat_id);
+        }
+
         let cmd_hint = if approval.kind == "choice" && !approval.options.is_empty() {
             let list: Vec<String> = approval
                 .options
@@ -1480,7 +1754,11 @@ impl FeishuManager {
                 .enumerate()
                 .map(|(i, o)| format!("{}. {}", i + 1, o.label))
                 .collect();
-            format!("{}\n回复 `/choose <序号>` 选择：\n{}", approval.description, list.join("\n"))
+            format!(
+                "{}\n回复 `/choose <序号>` 选择：\n{}",
+                approval.description,
+                list.join("\n")
+            )
         } else {
             format!(
                 "**工具**：`{}`\n**说明**：{}\n\n也可直接回复 `/approve` 或 `/reject`。",
@@ -1492,7 +1770,7 @@ impl FeishuManager {
             "config": { "wide_screen_mode": true },
             "header": {
                 "template": "orange",
-                "title": { "tag": "plain_text", "content": format!("{} 请求确认 · {}", approval.agent_name, approval.tool_name) }
+                "title": { "tag": "plain_text", "content": format!("{} 请求确认 · {} · {label}", approval.agent_name, approval.tool_name) }
             },
             "elements": [
                 { "tag": "markdown", "content": cmd_hint },
@@ -1500,32 +1778,14 @@ impl FeishuManager {
             ]
         });
 
-        if self.send_im_message(chat_id, "interactive", card).await.is_err() {
-            let _ = self
-                .send_im_message(chat_id, "text", json!({ "text": cmd_hint }))
-                .await;
+        if self
+            .send_im_message(chat_id, "interactive", card)
+            .await
+            .is_err()
+        {
+            self.send_notification_text(chat_id, label, &cmd_hint)
+                .await?;
         }
-        Ok(())
-    }
-}
-
-#[derive(Clone)]
-struct FeishuOutboundClient {
-    http: reqwest::Client,
-    runtime: Weak<AppRuntime>,
-    config: FeishuConfig,
-    status_bot_open_id: Option<String>,
-}
-
-impl FeishuOutboundClient {
-    async fn process_event_json(
-        &self,
-        rt: &Arc<AppRuntime>,
-        _frame_type: &str,
-        payload: Value,
-    ) -> Result<()> {
-        let _ = (&self.http, &self.runtime, &self.config, &self.status_bot_open_id);
-        let _ = rt.feishu_manager().process_inbound_payload(rt, payload).await?;
         Ok(())
     }
 }
@@ -1639,8 +1899,19 @@ fn split_markdown_chunks(text: &str, max_chars: usize) -> Vec<String> {
             chunks.push(std::mem::take(&mut cur));
             cur_len = 0;
         }
-        cur.push_str(line);
-        cur_len += line_len;
+        if line_len > max_chars {
+            for ch in line.chars() {
+                if cur_len == max_chars {
+                    chunks.push(std::mem::take(&mut cur));
+                    cur_len = 0;
+                }
+                cur.push(ch);
+                cur_len += 1;
+            }
+        } else {
+            cur.push_str(line);
+            cur_len += line_len;
+        }
     }
     if !cur.is_empty() {
         chunks.push(cur);
@@ -1693,6 +1964,14 @@ mod tests {
         let decoded_ev = decode_frame(&encoded_ev).unwrap();
         assert_eq!(decoded_ev, event);
         assert_eq!(decoded_ev.header("message_id"), Some("om_abc"));
+    }
+
+    #[test]
+    fn long_lines_split_without_losing_unicode() {
+        let text = "开头\n测试长文本12345\n结束";
+        let parts = split_markdown_chunks(text, 4);
+        assert!(parts.iter().all(|part| part.chars().count() <= 4));
+        assert_eq!(parts.concat(), text);
     }
 
     #[test]

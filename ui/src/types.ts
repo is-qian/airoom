@@ -153,6 +153,7 @@ export interface FeishuConfig {
 }
 
 export interface FeishuStatus {
+  app_id: string;
   enabled: boolean;
   mode: string;
   connected: boolean;
@@ -162,6 +163,8 @@ export interface FeishuStatus {
   last_error: string | null;
   last_event_at: string | null;
   active_bindings: number;
+  temporary_bindings?: FeishuChatBinding[];
+  fixed_bindings?: FeishuChatBinding[];
 }
 
 export interface GlobalConfig {
@@ -169,6 +172,8 @@ export interface GlobalConfig {
   remote_access?: RemoteAccessConfig;
   update?: UpdateConfig;
   feishu?: FeishuConfig;
+  additional_feishu_bots?: FeishuConfig[];
+  feishu_bindings_revision?: number;
   providers: ProviderConfig[];
   agent_templates: AgentTemplate[];
   default_max_auto_turns: number;

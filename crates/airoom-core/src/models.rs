@@ -338,6 +338,7 @@ impl Default for FeishuConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeishuStatus {
+    pub app_id: String,
     pub enabled: bool,
     pub mode: String,
     pub connected: bool,
@@ -347,6 +348,10 @@ pub struct FeishuStatus {
     pub last_error: Option<String>,
     pub last_event_at: Option<String>,
     pub active_bindings: usize,
+    #[serde(default)]
+    pub temporary_bindings: Vec<FeishuChatBinding>,
+    #[serde(default)]
+    pub fixed_bindings: Vec<FeishuChatBinding>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -359,9 +364,23 @@ pub struct GlobalConfig {
     pub update: UpdateConfig,
     #[serde(default)]
     pub feishu: FeishuConfig,
+    #[serde(default)]
+    pub additional_feishu_bots: Vec<FeishuConfig>,
+    #[serde(default)]
+    pub feishu_bindings_revision: u64,
     pub providers: Vec<ProviderConfig>,
     pub agent_templates: Vec<AgentTemplate>,
     pub default_max_auto_turns: usize,
+}
+
+impl GlobalConfig {
+    pub fn feishu_bots(&self) -> impl Iterator<Item = &FeishuConfig> {
+        std::iter::once(&self.feishu).chain(&self.additional_feishu_bots)
+    }
+
+    pub fn feishu_bots_mut(&mut self) -> impl Iterator<Item = &mut FeishuConfig> {
+        std::iter::once(&mut self.feishu).chain(&mut self.additional_feishu_bots)
+    }
 }
 
 impl Default for GlobalConfig {
@@ -371,6 +390,8 @@ impl Default for GlobalConfig {
             remote_access: RemoteAccessConfig::default(),
             update: UpdateConfig::default(),
             feishu: FeishuConfig::default(),
+            additional_feishu_bots: Vec::new(),
+            feishu_bindings_revision: 0,
             providers: vec![
                 ProviderConfig {
                     id: "mock".to_string(),

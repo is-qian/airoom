@@ -138,6 +138,11 @@ export const api = {
           `/api/workspaces/${encodeURIComponent(workspaceId)}/snapshot`,
         ),
 
+  listRooms: (workspaceId: string) =>
+    isTauriEnv()
+      ? invoke<Room[]>('list_rooms', { workspaceId })
+      : apiFetch<Room[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/rooms`),
+
   getWorkspaceActivity: (workspaceId: string) =>
     isTauriEnv()
       ? invoke<WorkspaceActivity>('get_workspace_activity', { workspaceId })
@@ -728,10 +733,10 @@ export const api = {
         ),
 
   // Feishu / Lark connector management
-  getFeishuStatus: () =>
+  getFeishuStatuses: () =>
     isTauriEnv()
-      ? invoke<FeishuStatus>('get_feishu_status')
-      : apiFetch<FeishuStatus>('/api/connectors/feishu/status'),
+      ? invoke<FeishuStatus[]>('get_feishu_statuses')
+      : apiFetch<FeishuStatus[]>('/api/connectors/feishu/statuses'),
 
   testFeishuConnection: (config: FeishuConfig) =>
     isTauriEnv()

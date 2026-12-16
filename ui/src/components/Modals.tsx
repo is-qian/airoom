@@ -890,6 +890,21 @@ export const GroupModal: React.FC<{
   );
 };
 
+const emptyFeishuBot = (): FeishuConfig => ({
+  enabled: false,
+  domain: 'https://open.feishu.cn',
+  mode: 'websocket',
+  app_id: '',
+  app_secret: '',
+  verification_token: '',
+  encrypt_key: '',
+  default_workspace_id: null,
+  default_room_id: null,
+  bindings: [],
+  forward_approvals: true,
+  auto_reply_group_mentions_only: true,
+});
+
 export const SettingsModal: React.FC<{
   lang: Lang;
   config: GlobalConfig;
@@ -910,24 +925,78 @@ export const SettingsModal: React.FC<{
   const [language, setLanguage] = useState<Lang>(normalizeLang(config.language ?? lang));
   const t = getT(language);
   const [providers, setProviders] = useState<ProviderConfig[]>(config.providers);
-  const [feishu, setFeishu] = useState<FeishuConfig>(() => ({
-    enabled: config.feishu?.enabled ?? false,
-    domain: config.feishu?.domain || 'https://open.feishu.cn',
-    mode: config.feishu?.mode ?? 'websocket',
-    app_id: config.feishu?.app_id ?? '',
-    app_secret: config.feishu?.app_secret ?? '',
-    verification_token: config.feishu?.verification_token ?? '',
-    encrypt_key: config.feishu?.encrypt_key ?? '',
-    default_workspace_id: config.feishu?.default_workspace_id ?? null,
-    default_room_id: config.feishu?.default_room_id ?? null,
-    bindings: config.feishu?.bindings ?? [],
-    forward_approvals: config.feishu?.forward_approvals ?? true,
-    auto_reply_group_mentions_only: config.feishu?.auto_reply_group_mentions_only ?? true,
-  }));
-  const [feishuStatus, setFeishuStatus] = useState<FeishuStatus | null>(null);
-  const [feishuTesting, setFeishuTesting] = useState(false);
-  const [feishuTestMsg, setFeishuTestMsg] = useState<string | null>(null);
-  const [feishuError, setFeishuError] = useState<string | null>(null);
+  const [bots, setBots] = useState<FeishuConfig[]>(() => [
+    { ...emptyFeishuBot(), ...config.feishu },
+    ...(config.additional_feishu_bots ?? []).map((bot) => ({ ...emptyFeishuBot(), ...bot })),
+  ]);
+  const [botIndex, setBotIndex] = useState(0);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [statuses, setStatuses] = useState<FeishuStatus[]>([]);
+  const [test, setTest] = useState<{
+    bot: FeishuConfig;
+    pending?: boolean;
+    message?: string;
+    error?: string;
+  } | null>(null);
+  const feishu = bots[botIndex];
+  const setFeishu = (edit: (prev: FeishuConfig) => FeishuConfig) => {
+    const next = edit(feishu);
+    setBots(bots.map((bot, i) => (i === botIndex ? next : bot)));
+  };
+  const selectBot = (index: number) => {
+    setBotIndex(index);
+    setConfirmRemove(false);
+    setTest(null);
+  };
+  const removeBot = () => {
+    const remaining = bots.filter((_, i) => i !== botIndex);
+    setBots(remaining.length ? remaining : [emptyFeishuBot()]);
+    selectBot(Math.max(0, botIndex - 1));
+  };
+  const savedBots = [config.feishu, ...(config.additional_feishu_bots ?? [])];
+  const statusFor = (bot: FeishuConfig) => {
+    const saved = savedBots.find((item) => item?.app_id.trim() === bot.app_id.trim());
+    if (
+      !saved ||
+      saved.enabled !== bot.enabled ||
+      saved.mode !== bot.mode ||
+      saved.domain !== bot.domain ||
+      saved.app_secret !== bot.app_secret ||
+      saved.verification_token !== bot.verification_token
+    ) return;
+    return statuses.find((st) => st.app_id === bot.app_id.trim());
+  };
+  const botState = (bot: FeishuConfig, status?: FeishuStatus) => {
+    if (!bot.enabled) return t.feishuDisabled;
+    return status?.connected ? t.feishuStatusConnected : t.feishuStatusDisconnected;
+  };
+  const feishuStatus = statusFor(feishu);
+  const savedBot = savedBots.find((bot) => bot?.app_id.trim() === feishu.app_id.trim());
+  const hasRoutes = feishu.bindings.length > 0;
+  const defaultChanged = savedBot?.default_workspace_id !== feishu.default_workspace_id
+    || savedBot?.default_room_id !== feishu.default_room_id;
+  const routesChanged = statuses.some((status) => {
+    const saved = savedBots.find((b) => b?.app_id.trim() === status.app_id);
+    const live = status.fixed_bindings;
+    return saved && live && (live.length !== saved.bindings.length || live.some((b, i) => {
+      const original = saved.bindings[i];
+      return b.chat_id !== original.chat_id || b.workspace_id !== original.workspace_id
+        || b.room_id !== original.room_id;
+    }));
+  });
+  const feishuTesting = test?.bot === feishu && test.pending;
+  const feishuTestMsg = test?.bot === feishu && test.message;
+  const feishuError = test?.bot === feishu && test.error;
+  const ids = bots.map((bot) => bot.app_id.trim());
+  const tokens = bots.filter((bot) => bot.enabled && bot.mode === 'webhook')
+    .map((bot) => bot.verification_token.trim());
+  const botError = bots.some((bot) => (bot.enabled || bots.length > 1) && !bot.app_id.trim())
+    ? t.feishuMissingId
+    : new Set(ids).size !== ids.length
+      ? t.feishuDuplicateId
+      : tokens.length > 1 && (tokens.includes('') || new Set(tokens).size !== tokens.length)
+        ? t.feishuTokenConflict
+        : routesChanged ? t.feishuRoutesChanged : null;
   const [feishuRoomsByWs, setFeishuRoomsByWs] = useState<Record<string, Room[]>>(() =>
     activeWorkspaceId ? { [activeWorkspaceId]: activeRooms } : {},
   );
@@ -974,10 +1043,6 @@ export const SettingsModal: React.FC<{
           }
         })
         .catch(() => {});
-      void api
-        .getFeishuStatus()
-        .then((st) => setFeishuStatus(st))
-        .catch(() => {});
     }
     if (!isTauriEnv()) return;
     void api
@@ -992,14 +1057,29 @@ export const SettingsModal: React.FC<{
   }, []);
 
   useEffect(() => {
+    if (getDemoScene()) return;
+    let active = true;
+    const refresh = async () => {
+      const result = await api.getFeishuStatuses().catch(() => []);
+      if (active) setStatuses(result);
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
     const wsId = feishu.default_workspace_id;
     if (!wsId || feishuRoomsByWs[wsId] || getDemoScene()) return;
     let cancelled = false;
     void api
-      .getWorkspaceSnapshot(wsId)
-      .then((snap) => {
+      .listRooms(wsId)
+      .then((rooms) => {
         if (!cancelled) {
-          setFeishuRoomsByWs((prev) => ({ ...prev, [wsId]: snap.rooms }));
+          setFeishuRoomsByWs((prev) => ({ ...prev, [wsId]: rooms }));
         }
       })
       .catch(() => {});
@@ -1009,17 +1089,13 @@ export const SettingsModal: React.FC<{
   }, [feishu.default_workspace_id, feishuRoomsByWs]);
 
   const handleTestFeishu = async () => {
-    setFeishuTesting(true);
-    setFeishuTestMsg(null);
-    setFeishuError(null);
+    setTest({ bot: feishu, pending: true });
     try {
       const st = await api.testFeishuConnection(feishu);
-      setFeishuStatus((prev) => ({ ...(prev ?? st), ...st }));
-      setFeishuTestMsg(t.feishuTestOk(st.bot_name || st.bot_open_id || feishu.app_id));
+      const message = t.feishuTestOk(st.bot_name || st.bot_open_id || feishu.app_id);
+      setTest((prev) => prev?.bot === feishu ? { bot: feishu, message } : prev);
     } catch (err) {
-      setFeishuError(String(err));
-    } finally {
-      setFeishuTesting(false);
+      setTest((prev) => prev?.bot === feishu ? { bot: feishu, error: String(err) } : prev);
     }
   };
 
@@ -1138,6 +1214,7 @@ export const SettingsModal: React.FC<{
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (botError) return;
     setSaving(true);
     setRemoteError(null);
     try {
@@ -1168,7 +1245,8 @@ export const SettingsModal: React.FC<{
           mirror_prefix: updateMirror.trim(),
           include_prereleases: includePrereleases,
         },
-        feishu,
+        feishu: bots[0],
+        additional_feishu_bots: bots.slice(1),
         providers,
       });
       onClose();
@@ -1574,6 +1652,57 @@ export const SettingsModal: React.FC<{
             <div className="flex items-center gap-1.5 font-semibold text-slate-200">
               <MessageSquare className="w-3.5 h-3.5 text-sky-400" />
               <span>{t.feishuSectionTitle}</span>
+            </div>
+            <button
+              type="button"
+              disabled={ids.includes('')}
+              onClick={() => {
+                setBots([...bots, emptyFeishuBot()]);
+                selectBot(bots.length);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-white hover:bg-sky-500 disabled:opacity-40 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> {t.feishuAddBot}
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              aria-label={t.feishuSectionTitle}
+              value={botIndex}
+              onChange={(e) => selectBot(Number(e.target.value))}
+              className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100"
+            >
+              {bots.map((bot, i) => {
+                const st = statusFor(bot);
+                return (
+                  <option key={i} value={i}>
+                    {i + 1}. {st?.bot_name ? st.bot_name + ' · ' : ''}{bot.app_id || t.feishuNewBot} · {botState(bot, st)}
+                  </option>
+                );
+              })}
+            </select>
+            {confirmRemove ? (
+              <>
+                <button type="button" className="text-rose-300 cursor-pointer" onClick={removeBot}>
+                  {t.deleteBtn}
+                </button>
+                <button type="button" onClick={() => setConfirmRemove(false)} className="text-slate-300 cursor-pointer">
+                  {t.cancel}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmRemove(true)}
+                className="inline-flex items-center gap-1 text-slate-400 hover:text-rose-300 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> {t.feishuRemoveBot}
+              </button>
+            )}
+          </div>
+          {botError && <div role="alert" className="text-rose-300">{botError}</div>}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-200">
               <span
                 className={`ml-1 px-1.5 py-0.5 rounded text-[10px] border ${
                   feishuStatus?.connected
@@ -1581,7 +1710,7 @@ export const SettingsModal: React.FC<{
                     : 'bg-slate-800 text-slate-400 border-slate-700'
                 }`}
               >
-                {feishuStatus?.connected ? t.feishuStatusConnected : t.feishuStatusDisconnected}
+                {botState(feishu, feishuStatus)}
                 {feishuStatus?.bot_name ? ` · ${feishuStatus.bot_name}` : ''}
               </span>
             </div>
@@ -1632,10 +1761,14 @@ export const SettingsModal: React.FC<{
               <label className="block text-slate-300 mb-1">{t.feishuAppIdLabel}</label>
               <input
                 value={feishu.app_id}
+                readOnly={hasRoutes && !!savedBot?.app_id}
                 onChange={(e) => setFeishu((prev) => ({ ...prev, app_id: e.target.value }))}
                 placeholder="cli_xxxxxxxxxxxx"
-                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono outline-none"
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono outline-none read-only:text-slate-400"
               />
+              {hasRoutes && (
+                <p className="mt-1 text-[11px] text-slate-400">{t.feishuBoundIdHint}</p>
+              )}
             </div>
             <div>
               <label className="block text-slate-300 mb-1">{t.feishuAppSecretLabel}</label>
@@ -1656,6 +1789,7 @@ export const SettingsModal: React.FC<{
                   {t.feishuVerificationTokenLabel}
                 </label>
                 <input
+                  type="password"
                   value={feishu.verification_token}
                   onChange={(e) =>
                     setFeishu((prev) => ({ ...prev, verification_token: e.target.value }))
@@ -1714,6 +1848,9 @@ export const SettingsModal: React.FC<{
             </div>
           </div>
 
+          {defaultChanged && !!feishuStatus?.temporary_bindings?.length && (
+            <p className="text-amber-300">{t.feishuDefaultChange}</p>
+          )}
           <div className="space-y-1">
             <label className="flex items-center gap-1.5 cursor-pointer text-slate-300">
               <input
@@ -1916,6 +2053,9 @@ export const SettingsModal: React.FC<{
           ))}
         </div>
 
+        {(botError || remoteError) && (
+          <div role="alert" className="text-rose-300 break-words">{botError || remoteError}</div>
+        )}
         <div className="flex items-center justify-between pt-2">
           <button
             type="button"
@@ -1935,8 +2075,8 @@ export const SettingsModal: React.FC<{
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer"
+              disabled={saving || !!botError}
+              className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer disabled:opacity-40"
             >
               {saving ? t.saving : t.saveSettingsBtn}
             </button>

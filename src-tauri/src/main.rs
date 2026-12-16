@@ -168,6 +168,14 @@ fn get_workspace_snapshot(
 }
 
 #[tauri::command]
+fn list_rooms(state: State<'_, DesktopState>, workspace_id: String) -> Result<Vec<Room>, String> {
+    state
+        .runtime
+        .list_rooms(&workspace_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_workspace_activity(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -906,6 +914,11 @@ fn get_feishu_status(state: State<'_, DesktopState>) -> FeishuStatus {
 }
 
 #[tauri::command]
+fn get_feishu_statuses(state: State<'_, DesktopState>) -> Vec<FeishuStatus> {
+    state.runtime.get_feishu_statuses()
+}
+
+#[tauri::command]
 async fn test_feishu_connection(
     state: State<'_, DesktopState>,
     config: FeishuConfig,
@@ -1117,6 +1130,7 @@ fn main() {
             open_workspace,
             get_workspace_snapshot,
             get_workspace_activity,
+            list_rooms,
             list_project_directory,
             read_project_file,
             import_project_paths,
@@ -1169,6 +1183,7 @@ fn main() {
             get_remote_status,
             configure_remote_access,
             get_feishu_status,
+            get_feishu_statuses,
             test_feishu_connection,
             set_unread_badge,
             send_system_notification,

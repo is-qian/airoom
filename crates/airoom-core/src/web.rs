@@ -825,6 +825,9 @@ async fn dispatch_api(
             let deleted = runtime.clear_agent_traces(ws_id, agent_id, trace_id)?;
             Ok((200, json!({ "deleted": deleted })))
         }
+        ("GET", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "rooms" => {
+            Ok((200, serde_json::to_value(runtime.list_rooms(ws_id)?)?))
+        }
         ("POST", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "rooms" => {
             let input: CreateRoomInput = parse_json_body(body)?;
             let room = runtime.create_room(ws_id, input)?;
@@ -1076,6 +1079,11 @@ async fn dispatch_api(
         {
             let st = runtime.get_feishu_status();
             Ok((200, serde_json::to_value(st)?))
+        }
+        ("GET", [a, b, c, d])
+            if a == "api" && b == "connectors" && c == "feishu" && d == "statuses" =>
+        {
+            Ok((200, serde_json::to_value(runtime.get_feishu_statuses())?))
         }
         ("POST", [a, b, c, d])
             if a == "api" && b == "connectors" && c == "feishu" && d == "test" =>
