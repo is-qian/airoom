@@ -13,6 +13,16 @@ export interface RoomSearchTarget {
   context?: Message[];
 }
 
+export async function resolveSearchTarget(
+  hit: SearchHit, query: string, messages: Message[],
+): Promise<RoomSearchTarget> {
+  const id = hit.message_id;
+  if (messages.some((m) => m.id === id)) return { id, query };
+  const context = await api.listMessages(hit.workspace_id, hit.room_id, 41, id);
+  if (!context.some((m) => m.id === id)) throw new Error('Message unavailable');
+  return { id, query, context };
+}
+
 interface RoomSearchProps {
   lang: Lang;
   workspaceId: string;
@@ -78,15 +88,9 @@ export function RoomSearch({
     setBusy(true);
     setFailed(false);
     try {
-      const context = messages.some((m) => m.id === hit.message_id)
-        ? undefined
-        : await api.listMessages(workspaceId, roomId, 41, hit.message_id);
+      const selected = await resolveSearchTarget(hit, query, messages);
       if (request.current !== seq) return;
-      if (context && !context.some((m) => m.id === hit.message_id)) {
-        setFailed(true);
-        return;
-      }
-      onTarget({ id: hit.message_id, query, context });
+      onTarget(selected);
       inputRef.current?.focus();
     } catch {
       if (request.current === seq) setFailed(true);
@@ -156,7 +160,7 @@ export function RoomSearch({
             className={`block w-full px-4 py-2 text-left cursor-pointer hover:bg-slate-800 ${i === index ? 'bg-blue-500/15' : ''}`}
           >
             <span className="flex items-center justify-between gap-2 mb-1">
-              <span className="truncate text-blue-300">{highlightMatches(hit.sender_name, query)}</span>
+              <span className="truncate text-blue-300">{hit.sender_name}</span>
               <time className="shrink-0 text-[11px] text-slate-400">{new Date(hit.created_at).toLocaleString(lang)}</time>
             </span>
             <span className="line-clamp-2 break-words text-slate-200">{highlightMatches(hit.snippet, query)}</span>

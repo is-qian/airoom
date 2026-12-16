@@ -25,7 +25,7 @@ export const enMessages: TranslationMessages = {
 
   // Sidebar
   noWorkspace: 'No project selected',
-  searchPlaceholder: 'Search chat history...',
+  searchPlaceholder: 'Search chat history or senders',
   searchAllProjects: 'Search all projects',
   searching: 'Searching...',
   hitsCount: (n: number) => `${n} hits`,
@@ -47,7 +47,7 @@ export const enMessages: TranslationMessages = {
 
   // ChatArea
   searchRoom: 'Search this conversation',
-  searchRoomPlaceholder: 'Search messages or senders',
+  searchRoomPlaceholder: 'Search this conversation’s history',
   moreSearchResults: 'Load older results',
   backToResults: 'Back to results',
   backToLatest: 'Jump to latest',

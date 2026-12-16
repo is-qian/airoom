@@ -25,6 +25,7 @@ import {
 import { ChatArea } from './components/ChatArea';
 import { AgentModal, GroupModal, RemoteDirModal, SettingsModal } from './components/Modals';
 import { RightPanel, type RightPanelTab } from './components/RightPanel';
+import { resolveSearchTarget, type RoomSearchTarget } from './components/RoomSearch';
 import { Sidebar } from './components/Sidebar';
 import { WorkspaceRail } from './components/WorkspaceRail';
 import {
@@ -211,7 +212,14 @@ export const App: React.FC = () => {
   const [searchAllWorkspaces, setSearchAllWorkspaces] = useState(false);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [isSearching, setIsSearching] = useState(false);
-  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [sidebarTarget, setSidebarTarget] = useState<
+    (RoomSearchTarget & { workspaceId: string; roomId: string }) | null
+  >(null);
+  const sidebarRequest = useRef(0);
+  const clearSidebarTarget = useCallback(() => {
+    sidebarRequest.current++;
+    setSidebarTarget(null);
+  }, []);
   const [insertTextRequest, setInsertTextRequest] = useState<{
     seq: number;
     text: string;
@@ -350,9 +358,12 @@ export const App: React.FC = () => {
 
   const loadWorkspace = useCallback(async (wsId: string, preferredRoomId?: string) => {
     const seq = ++loadSeqRef.current;
+    clearSidebarTarget();
+    const searchSeq = sidebarRequest.current;
     setInsertTextRequest(null);
     const snap = await api.getWorkspaceSnapshot(wsId);
     if (seq !== loadSeqRef.current) return;
+    if (preferredRoomId && searchSeq !== sidebarRequest.current) return;
 
     setSnapshot(snap);
     setActiveWorkspaceId(wsId);
@@ -413,10 +424,11 @@ export const App: React.FC = () => {
         nextMap[rid] = list;
       }
       setMessagesByRoom(nextMap);
+      if (preferredRoomId) return nextMap[preferredRoomId];
     } else {
       setMessagesByRoom({});
     }
-  }, [clearRoomUnread, rememberWorkspaceRoom, restoreAgentActivity]);
+  }, [clearRoomUnread, rememberWorkspaceRoom, restoreAgentActivity, clearSidebarTarget]);
 
   const refreshPorts = useCallback(async () => {
     try {
@@ -827,22 +839,32 @@ export const App: React.FC = () => {
     };
   }, [loadWorkspace, refreshPorts, bumpRoomUnread, refreshAgentActivity, remoteAuthRequired]);
 
-  // Search debounce
+  const lang = useMemo(() => normalizeLang(globalConfig?.language), [globalConfig?.language]);
+  const t = getT(lang);
+  const searchWorkspaceId = searchAllWorkspaces ? null : activeWorkspaceId;
+  const showHistoryError = useCallback(() => {
+    setToastError(t.historyLoadFailed);
+    window.setTimeout(() => setToastError((error) => error === t.historyLoadFailed ? null : error), 5000);
+  }, [t]);
   useEffect(() => {
+    if (getDemoScene()) return;
     const q = searchQuery.trim();
-    if (!q || Boolean(getDemoScene())) {
-      if (!getDemoScene()) setSearchHits([]);
-      return;
-    }
+    setSearchHits([]);
+    setIsSearching(Boolean(q));
+    if (!q) return;
+    let cancelled = false;
     const timer = setTimeout(() => {
-      setIsSearching(true);
       void api
-        .searchMessages(searchAllWorkspaces ? null : activeWorkspaceId, q, 40)
-        .then((hits) => setSearchHits(hits))
-        .finally(() => setIsSearching(false));
+        .searchMessages(searchWorkspaceId, q, 40)
+        .then((hits) => { if (!cancelled) setSearchHits(hits); })
+        .catch(() => { if (!cancelled) showHistoryError(); })
+        .finally(() => { if (!cancelled) setIsSearching(false); });
     }, 200);
-    return () => clearTimeout(timer);
-  }, [searchQuery, searchAllWorkspaces, activeWorkspaceId]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchQuery, searchWorkspaceId, showHistoryError]);
 
   const activeRoom: Room | null = useMemo(() => {
     if (!snapshot || !activeRoomId) return null;
@@ -853,7 +875,7 @@ export const App: React.FC = () => {
     if (!activeWorkspaceId) return;
     const wsId = activeWorkspaceId;
     const paneId = targetPaneId ?? focusedPaneId;
-    setHighlightedMessageId(null);
+    clearSidebarTarget();
     setFocusedPaneId(paneId);
     setChatLayout((prev) => updateLeafRoom(prev, paneId, roomId));
     rememberWorkspaceRoom(wsId, roomId);
@@ -861,6 +883,7 @@ export const App: React.FC = () => {
     const msgs = await api.listMessages(wsId, roomId, 120);
     if (activeWsRef.current !== wsId) return;
     setMessagesByRoom((prev) => ({ ...prev, [roomId]: msgs }));
+    return msgs;
   };
 
   const handleSplitPane = async (paneId: string, direction: SplitDirection) => {
@@ -870,6 +893,7 @@ export const App: React.FC = () => {
     const otherAny = rooms.find((r) => r.id !== curRoomId);
     const nextRoomId = otherHidden?.id ?? otherAny?.id ?? curRoomId;
 
+    clearSidebarTarget();
     const { tree, newPaneId } = splitPaneNode(chatLayout, paneId, direction, nextRoomId);
     setChatLayout(tree);
     setFocusedPaneId(newPaneId);
@@ -886,6 +910,7 @@ export const App: React.FC = () => {
   };
 
   const handleClosePane = (paneId: string) => {
+    if (focusedPaneId === paneId) clearSidebarTarget();
     setChatLayout((prev) => {
       const next = closePaneNode(prev, paneId);
       const remaining = collectLeaves(next);
@@ -955,12 +980,23 @@ export const App: React.FC = () => {
   };
 
   const handleSelectSearchHit = async (hit: SearchHit) => {
-    if (hit.workspace_id !== activeWorkspaceId) {
-      await loadWorkspace(hit.workspace_id, hit.room_id);
-    } else if (hit.room_id !== activeRoomId) {
-      await handleSelectRoom(hit.room_id);
+    clearSidebarTarget();
+    const roomMessages = hit.workspace_id !== activeWorkspaceId
+      ? loadWorkspace(hit.workspace_id, hit.room_id)
+      : hit.room_id !== activeRoomId
+        ? handleSelectRoom(hit.room_id)
+        : messagesByRoom[hit.room_id];
+    const seq = sidebarRequest.current;
+    try {
+      const latest = await roomMessages;
+      if (seq !== sidebarRequest.current) return;
+      const target = await resolveSearchTarget(hit, searchQuery.trim(), latest ?? []);
+      if (seq === sidebarRequest.current) {
+        setSidebarTarget({ ...target, workspaceId: hit.workspace_id, roomId: hit.room_id });
+      }
+    } catch {
+      if (seq === sidebarRequest.current) showHistoryError();
     }
-    setHighlightedMessageId(hit.message_id);
   };
 
   const handleSendMessage = async (
@@ -977,7 +1013,7 @@ export const App: React.FC = () => {
     ) {
       void window.Notification.requestPermission().catch(() => {});
     }
-    setHighlightedMessageId(null);
+    clearSidebarTarget();
     await api.sendMessage(activeWorkspaceId, roomId, content, null, images);
   };
 
@@ -1130,9 +1166,6 @@ export const App: React.FC = () => {
       await handleSelectRoom(room.id);
     }
   };
-
-  const lang = useMemo(() => normalizeLang(globalConfig?.language), [globalConfig?.language]);
-  const t = getT(lang);
 
   const handleSaveSettings = async (cfg: GlobalConfig) => {
     if (!getDemoScene()) {
@@ -1323,7 +1356,10 @@ export const App: React.FC = () => {
         messages={paneMessages}
         pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
         roomAgentStats={snapshot?.room_agent_stats ?? []}
-        highlightedMessageId={isFocusedPane ? highlightedMessageId : null}
+        sidebarTarget={
+          isFocusedPane && sidebarTarget?.workspaceId === activeWorkspaceId && sidebarTarget.roomId === paneRoomId
+            ? sidebarTarget : null
+        }
         draft={paneDraftKey ? (draftsByPaneRoom[paneDraftKey] ?? '') : ''}
         onDraftChange={(roomId, value) => {
           if (!activeWorkspaceId || !roomId) return;
@@ -1343,9 +1379,10 @@ export const App: React.FC = () => {
           setInsertTextRequest((prev) => (prev?.seq === seq ? null : prev))
         }
         isRunning={paneRunning}
-        onOpenSearch={() => setHighlightedMessageId(null)}
+        onClearSidebarTarget={clearSidebarTarget}
         onFocusPane={() => {
           if (focusedPaneId !== node.paneId) {
+            clearSidebarTarget();
             setFocusedPaneId(node.paneId);
           }
           if (activeWorkspaceId && paneRoomId) {

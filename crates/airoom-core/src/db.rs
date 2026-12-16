@@ -1067,7 +1067,7 @@ impl WorkspaceDb {
                AND (?3 IS NULL OR (m.created_at, m.rowid) < (
                    SELECT created_at, rowid FROM messages WHERE room_id = ?1 AND id = ?3
                ))
-               AND (instr(lower(m.content), lower(?2)) OR instr(lower(m.sender_name), lower(?2)))
+               AND instr(lower(m.content), lower(?2))
              ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?4",
         )?;
         let rows = stmt.query_map(params![room_id, query, before, limit.min(100)], |row| {
@@ -1110,10 +1110,11 @@ impl WorkspaceDb {
              JOIN messages m ON m.id = f.message_id
              JOIN rooms r ON r.id = m.room_id
              WHERE messages_fts MATCH ?1
-             ORDER BY m.created_at DESC
+               AND (instr(lower(m.content), lower(?3)) OR instr(lower(m.sender_name), lower(?3)))
+             ORDER BY m.created_at DESC, m.rowid DESC
              LIMIT ?2",
         ) {
-            if let Ok(rows) = stmt.query_map(params![fts_query, limit as i64], |row| {
+            if let Ok(rows) = stmt.query_map(params![fts_query, limit as i64, trimmed], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -1140,18 +1141,17 @@ impl WorkspaceDb {
             }
         }
 
-        // 2. Substring LIKE fallback (essential for Chinese text without word spaces)
+        // 2. Match literal substrings inside tokens, including Chinese without word spaces.
         if hits.len() < limit {
-            let like_pattern = format!("%{}%", trimmed);
             let mut stmt = conn.prepare(
                 "SELECT m.id, m.room_id, r.name, m.sender_name, m.content, m.created_at
                  FROM messages m
                  JOIN rooms r ON r.id = m.room_id
-                 WHERE m.content LIKE ?1 OR m.sender_name LIKE ?1
-                 ORDER BY m.created_at DESC
+                 WHERE instr(lower(m.content), lower(?1)) OR instr(lower(m.sender_name), lower(?1))
+                 ORDER BY m.created_at DESC, m.rowid DESC
                  LIMIT ?2",
             )?;
-            let rows = stmt.query_map(params![like_pattern, limit as i64], |row| {
+            let rows = stmt.query_map(params![trimmed, limit as i64], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,

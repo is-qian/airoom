@@ -10,6 +10,7 @@ import {
 import { getT, type Lang } from '../i18n';
 import type { Agent, AgentGroup, Room, RoomAgentStats, SearchHit, WorkspaceInfo } from '../types';
 import { AgentList } from './AgentList';
+import { highlightMatches } from './MarkdownText';
 import { resolveWorkspaceColor } from './WorkspaceRail';
 
 interface SidebarProps {
@@ -106,6 +107,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchQueryChange(e.target.value)}
+            aria-label={t.searchPlaceholder}
             placeholder={t.searchPlaceholder}
             className="w-full bg-slate-950/90 border border-slate-700 focus:border-blue-500 rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-white placeholder-slate-400 outline-none"
           />
@@ -134,7 +136,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             searchHits.map((hit) => (
               <button
-                key={hit.message_id}
+                key={`${hit.workspace_id}:${hit.message_id}`}
                 type="button"
                 onClick={() => onSelectSearchHit(hit)}
                 className="w-full text-left p-2 rounded-lg bg-slate-950/70 hover:bg-slate-800/80 border border-slate-800/70 transition-colors cursor-pointer"
@@ -145,9 +147,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-300 font-medium mt-0.5">
-                  {hit.sender_name}
+                  {highlightMatches(hit.sender_name, searchQuery.trim())}
                 </div>
-                <div className="text-xs text-slate-400 line-clamp-2 mt-0.5">{hit.snippet}</div>
+                <div className="text-xs text-slate-400 line-clamp-2 mt-0.5 break-words">
+                  {highlightMatches(hit.snippet, searchQuery.trim())}
+                </div>
               </button>
             ))
           )}
