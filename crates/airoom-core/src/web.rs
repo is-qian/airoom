@@ -584,6 +584,10 @@ async fn dispatch_api(
             let snap = runtime.get_workspace_snapshot(ws_id)?;
             Ok((200, serde_json::to_value(snap)?))
         }
+        ("GET", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "activity" => {
+            let activity = runtime.get_workspace_activity(ws_id)?;
+            Ok((200, serde_json::to_value(activity)?))
+        }
         ("GET", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "project" => {
             let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);
             let listing = runtime.list_project_directory_in_room(

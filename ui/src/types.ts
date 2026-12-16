@@ -477,19 +477,23 @@ export interface TerminalStatus {
 }
 
 export interface AgentActivity {
+  trace_id?: string;
   agent_id: string;
   room_id: string;
   status: string;
 }
 
-export interface WorkspaceSnapshot {
+export interface WorkspaceActivity {
+  pending_approvals: ApprovalRequest[];
+  agent_activity?: AgentActivity[];
+}
+
+export interface WorkspaceSnapshot extends WorkspaceActivity {
   workspace: WorkspaceInfo;
   agents: Agent[];
   agent_groups?: AgentGroup[];
   available_skills?: SkillDefinition[];
   rooms: Room[];
-  pending_approvals: ApprovalRequest[];
-  agent_activity?: AgentActivity[];
   serial_status: SerialSessionStatus | null;
   room_agent_stats?: RoomAgentStats[];
 }
@@ -500,7 +504,7 @@ export type RuntimeEvent =
   | { type: 'message_delta'; workspace_id: string; room_id: string; message_id: string; delta: string }
   | { type: 'message_updated'; workspace_id: string; message: Message }
   | { type: 'message_completed'; workspace_id: string; message: Message }
-  | { type: 'agent_status_changed'; workspace_id: string; agent_id: string; status: string; room_id: string | null }
+  | { type: 'agent_status_changed'; workspace_id: string; trace_id?: string; agent_id: string; status: string; room_id: string | null }
   | { type: 'agent_usage_updated'; workspace_id: string; stats: RoomAgentStats }
   | { type: 'approval_requested'; approval: ApprovalRequest }
   | { type: 'approval_resolved'; workspace_id: string; approval_id: string; status: ApprovalStatus }

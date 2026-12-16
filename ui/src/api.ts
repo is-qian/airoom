@@ -31,6 +31,7 @@ import type {
   UpdateCheckResult,
   UploadProjectFileInput,
   UpsertAgentInput,
+  WorkspaceActivity,
   WorkspaceInfo,
   WorkspaceSnapshot,
 } from './types';
@@ -135,6 +136,14 @@ export const api = {
       ? invoke<WorkspaceSnapshot>('get_workspace_snapshot', { workspaceId })
       : apiFetch<WorkspaceSnapshot>(
           `/api/workspaces/${encodeURIComponent(workspaceId)}/snapshot`,
+        ),
+
+  getWorkspaceActivity: (workspaceId: string) =>
+    isTauriEnv()
+      ? invoke<WorkspaceActivity>('get_workspace_activity', { workspaceId })
+      : apiFetch<WorkspaceActivity>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/activity`,
+          { signal: AbortSignal.timeout(10000) },
         ),
 
   listProjectDirectory: (workspaceId: string, path = '', roomId?: string | null) =>

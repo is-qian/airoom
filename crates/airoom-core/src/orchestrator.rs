@@ -12,7 +12,7 @@ use crate::media::{load_attachment_base64, save_image_attachment};
 use crate::models::{
     Agent, AgentActivity, AgentTurnTrace, ApprovalRequest, ApprovalStatus, ContextMessageSnapshot,
     Message, ProviderConfig, ProviderKind, Room, RoomKind, RoutingMode, RuntimeEvent,
-    SendImageInput, SenderKind, TokenUsage, ToolCallRecord, TraceStep,
+    SendImageInput, SenderKind, TokenUsage, ToolCallRecord, TraceStep, WorkspaceActivity,
 };
 use crate::skills::SkillCatalog;
 use crate::tools;
@@ -35,7 +35,7 @@ pub struct RoomOrchestrator {
     config_store: ConfigStore,
     serial_manager: SerialManager,
     event_tx: broadcast::Sender<RuntimeEvent>,
-    active_cancels: Arc<DashMap<String, CancellationToken>>,
+    active_cancels: Arc<DashMap<String, Arc<CancellationToken>>>,
     trace_cancels: Arc<DashMap<String, (String, String, CancellationToken)>>,
     pending_interactions: Arc<DashMap<String, oneshot::Sender<InteractionDecision>>>,
 }
@@ -126,34 +126,35 @@ impl RoomOrchestrator {
         stopped
     }
 
-    pub fn agent_activity(&self) -> Vec<AgentActivity> {
-        let pending: HashSet<(String, String)> = self
-            .db
-            .list_pending_approvals()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|approval| (approval.agent_id, approval.room_id))
-            .collect();
-        let mut activity: Vec<AgentActivity> = self
+    pub fn workspace_activity(&self) -> Result<WorkspaceActivity> {
+        let pending_approvals = self.db.list_pending_approvals()?;
+        let mut agent_activity: Vec<_> = self
             .trace_cancels
             .iter()
             .filter(|entry| !entry.value().2.is_cancelled())
             .map(|entry| {
                 let (room_id, agent_id, _) = entry.value();
+                let waiting = pending_approvals
+                    .iter()
+                    .any(|req| req.agent_id == *agent_id && req.room_id == *room_id);
                 AgentActivity {
+                    trace_id: entry.key().clone(),
                     agent_id: agent_id.clone(),
                     room_id: room_id.clone(),
-                    status: if pending.contains(&(agent_id.clone(), room_id.clone())) {
-                        "waiting_approval".to_string()
+                    status: if waiting {
+                        "waiting_approval"
                     } else {
-                        "thinking".to_string()
-                    },
+                        "thinking"
+                    }
+                    .to_string(),
                 }
             })
             .collect();
-        activity.sort_by(|a, b| (&a.agent_id, &a.room_id).cmp(&(&b.agent_id, &b.room_id)));
-        activity.dedup_by(|a, b| a.agent_id == b.agent_id && a.room_id == b.room_id);
-        activity
+        agent_activity.sort_by(|a, b| a.trace_id.cmp(&b.trace_id));
+        Ok(WorkspaceActivity {
+            agent_activity,
+            pending_approvals,
+        })
     }
 
     pub fn resolve_approval(&self, approval_id: &str, approved: bool) -> Result<()> {
@@ -254,8 +255,12 @@ impl RoomOrchestrator {
             } else {
                 content.to_string()
             };
+            let cancel = self.register_room_loop(room_id);
             tokio::spawn(async move {
-                if let Err(e) = orch.run_room_loop(&room_id_owned, &initial_text).await {
+                if let Err(e) = orch
+                    .run_room_loop(&room_id_owned, &initial_text, cancel)
+                    .await
+                {
                     let _ = orch.event_tx.send(RuntimeEvent::Error {
                         workspace_id: Some(orch.workspace_id.clone()),
                         room_id: Some(room_id_owned),
@@ -280,19 +285,37 @@ impl RoomOrchestrator {
         let last_text = msgs.last().map(|m| m.content.clone()).unwrap_or_default();
         let orch = Arc::clone(self);
         let room_id_owned = room_id.to_string();
+        let cancel = self.register_room_loop(room_id);
         tokio::spawn(async move {
-            let _ = orch.run_room_loop(&room_id_owned, &last_text).await;
+            let _ = orch.run_room_loop(&room_id_owned, &last_text, cancel).await;
         });
         Ok(())
     }
 
-    async fn run_room_loop(&self, room_id: &str, trigger_text: &str) -> Result<()> {
-        let cancel = CancellationToken::new();
-        self.active_cancels.insert(room_id.to_string(), cancel.clone());
+    fn register_room_loop(&self, room_id: &str) -> Arc<CancellationToken> {
+        let cancel = Arc::new(CancellationToken::new());
+        if let Some(previous) = self
+            .active_cancels
+            .insert(room_id.to_string(), cancel.clone())
+        {
+            previous.cancel();
+        }
+        cancel
+    }
 
-        let result = self.run_room_loop_inner(room_id, trigger_text, &cancel).await;
+    async fn run_room_loop(
+        &self,
+        room_id: &str,
+        trigger_text: &str,
+        cancel: Arc<CancellationToken>,
+    ) -> Result<()> {
+        let result = self
+            .run_room_loop_inner(room_id, trigger_text, &cancel)
+            .await;
 
-        self.active_cancels.remove(room_id);
+        // A replacement loop may already own the room while this one drains.
+        self.active_cancels
+            .remove_if(room_id, |_, current| Arc::ptr_eq(current, &cancel));
         if cancel.is_cancelled() {
             return Ok(());
         }
@@ -395,8 +418,11 @@ impl RoomOrchestrator {
         agent: &Agent,
         cancel: &CancellationToken,
     ) -> Result<Option<Message>> {
-        let trace_id = Uuid::new_v4().to_string();
         let turn_cancel = cancel.child_token();
+        if turn_cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let trace_id = Uuid::new_v4().to_string();
         self.trace_cancels.insert(
             trace_id.clone(),
             (room.id.clone(), agent.id.clone(), turn_cancel.clone()),
@@ -404,6 +430,7 @@ impl RoomOrchestrator {
 
         let _ = self.event_tx.send(RuntimeEvent::AgentStatusChanged {
             workspace_id: self.workspace_id.clone(),
+            trace_id: trace_id.clone(),
             agent_id: agent.id.clone(),
             status: "thinking".to_string(),
             room_id: Some(room.id.clone()),
@@ -417,6 +444,7 @@ impl RoomOrchestrator {
 
         let _ = self.event_tx.send(RuntimeEvent::AgentStatusChanged {
             workspace_id: self.workspace_id.clone(),
+            trace_id,
             agent_id: agent.id.clone(),
             status: "idle".to_string(),
             room_id: Some(room.id.clone()),
@@ -882,6 +910,7 @@ impl RoomOrchestrator {
 
                     let _ = self.event_tx.send(RuntimeEvent::AgentStatusChanged {
                         workspace_id: self.workspace_id.clone(),
+                        trace_id: trace_id.clone(),
                         agent_id: agent.id.clone(),
                         status: "waiting_approval".to_string(),
                         room_id: Some(room.id.clone()),
@@ -900,6 +929,7 @@ impl RoomOrchestrator {
 
                     let _ = self.event_tx.send(RuntimeEvent::AgentStatusChanged {
                         workspace_id: self.workspace_id.clone(),
+                        trace_id: trace_id.clone(),
                         agent_id: agent.id.clone(),
                         status: "thinking".to_string(),
                         room_id: Some(room.id.clone()),
@@ -1256,6 +1286,7 @@ impl RoomOrchestrator {
                         let _ = ev_tx.send(RuntimeEvent::ApprovalRequested { approval: req });
                         let _ = ev_tx.send(RuntimeEvent::AgentStatusChanged {
                             workspace_id: ws_id.clone(),
+                            trace_id: live_trace.id.clone(),
                             agent_id: agent_clone.id.clone(),
                             status: "waiting_approval".to_string(),
                             room_id: Some(rm_id.clone()),

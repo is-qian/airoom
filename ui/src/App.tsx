@@ -6,6 +6,7 @@ import {
   onRemoteAuthRequired,
   setRemoteToken,
 } from './api';
+import { ActivitySync, applyActivityEvent, summarizeActivity } from './agentActivity';
 import { getNextLang, getT, normalizeLang } from './i18n';
 import {
   DEMO_DM_MESSAGES,
@@ -192,7 +193,7 @@ export const App: React.FC = () => {
   >({});
   const [terminalOutputByWs, setTerminalOutputByWs] = useState<Record<string, string>>({});
 
-  const [runningAgentsByRoom, setRunningAgentsByRoom] = useState<Record<string, string[]>>({});
+  const [activitySync] = useState(() => new ActivitySync());
   const [unreadByWsAndRoom, setUnreadByWsAndRoom] = useState<
     Record<string, Record<string, number>>
   >({});
@@ -320,36 +321,43 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const restoreAgentActivity = useCallback((wsId: string, snap: WorkspaceSnapshot) => {
-    setRunningAgentsByRoom((prev) => {
-      const prefix = `${wsId}:`;
-      const next = Object.fromEntries(
-        Object.entries(prev).filter(([key]) => !key.startsWith(prefix)),
-      );
-      for (const activity of snap.agent_activity ?? []) {
-        if (activity.status === 'idle' || activity.status === 'error') continue;
-        const key = `${wsId}:${activity.room_id}`;
-        const agents = next[key] ?? [];
-        if (!agents.includes(activity.agent_id)) {
-          next[key] = [...agents, activity.agent_id];
+  const refreshAgentActivity = useCallback(async (reconnected = false) => {
+    const wsId = activeWsRef.current;
+    if (!wsId || getDemoScene() || activitySync.isReading(wsId)) return;
+    try {
+      if (reconnected) {
+        const snap = await activitySync.read(wsId, api.getWorkspaceSnapshot);
+        if (snap) setSnapshot((prev) => prev?.workspace.id === wsId ? snap : prev);
+      } else {
+        const activity = await activitySync.read(wsId, api.getWorkspaceActivity);
+        if (activity) {
+          setSnapshot((prev) => {
+            if (prev?.workspace.id !== wsId) return prev;
+            if (
+              !prev.agent_activity?.length && !activity.agent_activity?.length &&
+              !prev.pending_approvals.length && !activity.pending_approvals.length
+            ) return prev;
+            return { ...prev, ...activity };
+          });
         }
       }
-      return next;
-    });
-  }, []);
-
-  const refreshAgentActivity = useCallback(async () => {
-    const wsId = activeWsRef.current;
-    if (!wsId || getDemoScene()) return;
-    try {
-      const snap = await api.getWorkspaceSnapshot(wsId);
-      if (activeWsRef.current !== wsId) return;
-      setSnapshot(snap);
-      restoreAgentActivity(wsId, snap);
     } catch {
-      // The next event-stream reconnect will retry.
+      // Keep the last known state until the next refresh.
     }
-  }, [restoreAgentActivity]);
+  }, [activitySync]);
+
+  useEffect(() => {
+    if (!activeWorkspaceId || remoteAuthRequired || getDemoScene()) return;
+    const refresh = () => {
+      if (!document.hidden) void refreshAgentActivity();
+    };
+    const timer = window.setInterval(refresh, 15000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [activeWorkspaceId, remoteAuthRequired, refreshAgentActivity]);
 
   useEffect(() => {
     if (!activeWorkspaceId || getDemoScene()) return;
@@ -361,14 +369,13 @@ export const App: React.FC = () => {
     clearSidebarTarget();
     const searchSeq = sidebarRequest.current;
     setInsertTextRequest(null);
-    const snap = await api.getWorkspaceSnapshot(wsId);
-    if (seq !== loadSeqRef.current) return;
+    const snap = await activitySync.read(wsId, api.getWorkspaceSnapshot);
+    if (!snap || seq !== loadSeqRef.current) return;
     if (preferredRoomId && searchSeq !== sidebarRequest.current) return;
 
     setSnapshot(snap);
     setActiveWorkspaceId(wsId);
     setSerialStatus(snap.serial_status);
-    restoreAgentActivity(wsId, snap);
     saveStoredValue(LAST_WORKSPACE_STORAGE_KEY, wsId);
 
     const savedRoomId = lastRoomByWsRef.current[wsId];
@@ -428,7 +435,7 @@ export const App: React.FC = () => {
     } else {
       setMessagesByRoom({});
     }
-  }, [clearRoomUnread, rememberWorkspaceRoom, restoreAgentActivity, clearSidebarTarget]);
+  }, [clearRoomUnread, rememberWorkspaceRoom, activitySync, clearSidebarTarget]);
 
   const refreshPorts = useCallback(async () => {
     try {
@@ -631,37 +638,24 @@ export const App: React.FC = () => {
           );
         };
 
-        if (ev.type === 'agent_status_changed') {
-          setRunningAgentsByRoom((prev) => {
-            const next = { ...prev };
-            const targetKey = ev.room_id ? `${ev.workspace_id}:${ev.room_id}` : null;
-            for (const [key, list] of Object.entries(prev)) {
-              if (!key.startsWith(`${ev.workspace_id}:`)) continue;
-              if (targetKey && key !== targetKey) continue;
-              const filtered = list.filter((id) => id !== ev.agent_id);
-              if (filtered.length > 0) {
-                next[key] = filtered;
-              } else {
-                delete next[key];
-              }
-            }
-            if (ev.status !== 'idle' && ev.status !== 'error' && targetKey) {
-              next[targetKey] = [...(next[targetKey] ?? []), ev.agent_id];
-            }
-            return next;
-          });
-          return;
-        }
-
-        // Workspace-scoped unread handling for inactive workspaces
-        if (ev.type === 'approval_requested' && ev.approval.workspace_id !== activeWsRef.current) {
-          bumpRoomUnread(ev.approval.workspace_id, ev.approval.room_id);
-          notifyIncoming(
-            ev.approval.workspace_id,
-            ev.approval.room_id,
-            `${ev.approval.agent_name} · ${ev.approval.tool_name}`,
-            ev.approval.description,
+        if (
+          ev.type === 'agent_status_changed' ||
+          ev.type === 'approval_requested' ||
+          ev.type === 'approval_resolved'
+        ) {
+          const wsId = activitySync.record(ev);
+          setSnapshot((prev) =>
+            prev?.workspace.id === wsId ? applyActivityEvent(prev, ev) : prev,
           );
+          if (ev.type === 'approval_requested' && !isViewingRoom(wsId, ev.approval.room_id)) {
+            bumpRoomUnread(wsId, ev.approval.room_id);
+            notifyIncoming(
+              wsId,
+              ev.approval.room_id,
+              `${ev.approval.agent_name} · ${ev.approval.tool_name}`,
+              ev.approval.description,
+            );
+          }
           return;
         }
 
@@ -742,44 +736,6 @@ export const App: React.FC = () => {
             }
             break;
           }
-          case 'approval_requested': {
-            if (ev.approval.workspace_id === activeWsRef.current) {
-              setSnapshot((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      pending_approvals: [
-                        ...prev.pending_approvals.filter((a) => a.id !== ev.approval.id),
-                        ev.approval,
-                      ],
-                    }
-                  : prev,
-              );
-              if (!isViewingRoom(ev.approval.workspace_id, ev.approval.room_id)) {
-                bumpRoomUnread(ev.approval.workspace_id, ev.approval.room_id);
-                notifyIncoming(
-                  ev.approval.workspace_id,
-                  ev.approval.room_id,
-                  `${ev.approval.agent_name} · ${ev.approval.tool_name}`,
-                  ev.approval.description,
-                );
-              }
-            }
-            break;
-          }
-          case 'approval_resolved': {
-            setSnapshot((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    pending_approvals: prev.pending_approvals.filter(
-                      (a) => a.id !== ev.approval_id,
-                    ),
-                  }
-                : prev,
-            );
-            break;
-          }
           case 'room_updated': {
             setGitRefreshSignal((n) => n + 1);
             setSnapshot((prev) =>
@@ -815,7 +771,7 @@ export const App: React.FC = () => {
             break;
           }
         }
-      }, () => void refreshAgentActivity())
+      }, () => void refreshAgentActivity(true))
       .then((fn) => {
         unlistenEvents = fn;
       });
@@ -837,7 +793,7 @@ export const App: React.FC = () => {
       unlistenEvents?.();
       unlistenSwitch?.();
     };
-  }, [loadWorkspace, refreshPorts, bumpRoomUnread, refreshAgentActivity, remoteAuthRequired]);
+  }, [loadWorkspace, refreshPorts, bumpRoomUnread, activitySync, refreshAgentActivity, remoteAuthRequired]);
 
   const lang = useMemo(() => normalizeLang(globalConfig?.language), [globalConfig?.language]);
   const t = getT(lang);
@@ -1029,14 +985,8 @@ export const App: React.FC = () => {
 
   const handleStopExecution = async (roomId: string) => {
     if (!activeWorkspaceId || !roomId) return;
-    const roomKey = `${activeWorkspaceId}:${roomId}`;
-    setRunningAgentsByRoom((prev) => {
-      if (!(roomKey in prev)) return prev;
-      const next = { ...prev };
-      delete next[roomKey];
-      return next;
-    });
     await api.cancelRoom(activeWorkspaceId, roomId);
+    if (activeWsRef.current === activeWorkspaceId) void refreshAgentActivity();
   };
 
   const handleChangeRoutingMode = async (
@@ -1076,7 +1026,8 @@ export const App: React.FC = () => {
     if (!activeWorkspaceId) return;
     const isNew = !input.id;
     const saved = await api.upsertAgent(activeWorkspaceId, input);
-    const snap = await api.getWorkspaceSnapshot(activeWorkspaceId);
+    const snap = await activitySync.read(activeWorkspaceId, api.getWorkspaceSnapshot);
+    if (!snap || activeWsRef.current !== activeWorkspaceId) return;
     setSnapshot(snap);
     if (isNew) {
       await handleSelectRoom(saved.dm_room_id);
@@ -1156,12 +1107,14 @@ export const App: React.FC = () => {
         routing_mode: input.routing_mode,
         max_auto_turns: input.max_auto_turns ?? existingRoom.max_auto_turns,
       });
-      const snap = await api.getWorkspaceSnapshot(activeWorkspaceId);
+      const snap = await activitySync.read(activeWorkspaceId, api.getWorkspaceSnapshot);
+      if (!snap || activeWsRef.current !== activeWorkspaceId) return;
       setSnapshot(snap);
       await handleSelectRoom(updated.id);
     } else {
       const room = await api.createRoom(activeWorkspaceId, input);
-      const snap = await api.getWorkspaceSnapshot(activeWorkspaceId);
+      const snap = await activitySync.read(activeWorkspaceId, api.getWorkspaceSnapshot);
+      if (!snap || activeWsRef.current !== activeWorkspaceId) return;
       setSnapshot(snap);
       await handleSelectRoom(room.id);
     }
@@ -1201,24 +1154,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const agentStatuses = useMemo(() => {
-    const statuses: Record<string, string> = {};
-    const prefix = `${activeWorkspaceId}:`;
-    for (const agent of snapshot?.agents ?? []) {
-      const active = Object.entries(runningAgentsByRoom).some(
-        ([key, agents]) => key.startsWith(prefix) && agents.includes(agent.id),
-      );
-      const waiting = (snapshot?.pending_approvals ?? []).some(
-        (approval) => approval.agent_id === agent.id && approval.status === 'pending',
-      );
-      statuses[agent.id] = waiting
-        ? 'waiting_approval'
-        : active
-          ? 'thinking'
-          : 'idle';
-    }
-    return statuses;
-  }, [activeWorkspaceId, runningAgentsByRoom, snapshot?.agents, snapshot?.pending_approvals]);
+  const { agentStatuses, runningRooms } = useMemo(() => summarizeActivity(snapshot), [snapshot]);
 
   const pendingApprovalRoomIds = useMemo(() => {
     const map: Record<string, number> = {};
@@ -1333,14 +1269,7 @@ export const App: React.FC = () => {
       : '';
     const isFocusedPane = node.paneId === focusedPaneId || paneCount === 1;
     const paneMessages = paneRoomId ? (messagesByRoom[paneRoomId] ?? []) : [];
-    const paneRunning = Boolean(
-      activeWorkspaceId &&
-        paneRoomId &&
-        ((runningAgentsByRoom[`${activeWorkspaceId}:${paneRoomId}`]?.length ?? 0) > 0 ||
-          (snapshot?.pending_approvals ?? []).some(
-            (a) => a.room_id === paneRoomId && a.status === 'pending',
-          )),
-    );
+    const paneRunning = runningRooms.has(paneRoomId);
 
     return (
       <ChatArea

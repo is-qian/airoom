@@ -898,6 +898,10 @@ for raw in sys.stdin:
     assert_eq!(approval.kind, "choice");
     assert_eq!(approval.options.len(), 2);
 
+    let activity = rt.get_workspace_activity(&snap.workspace.id).unwrap();
+    assert_eq!(activity.pending_approvals[0].id, approval.id);
+    assert_eq!(activity.agent_activity[0].status, "waiting_approval");
+
     timeout(Duration::from_secs(3), async {
         loop {
             let traces = rt
@@ -2248,13 +2252,19 @@ else:
         .await
         .unwrap();
 
-    // Wait until streaming delta starts so turn is genuinely in-flight
-    timeout(Duration::from_secs(5), async {
+    let first_id = timeout(Duration::from_secs(5), async {
+        let mut started = None;
         loop {
-            if let Ok(RuntimeEvent::MessageDelta { room_id, .. }) = rx.recv().await {
-                if room_id == agent.dm_room_id {
-                    break;
+            match rx.recv().await.unwrap() {
+                RuntimeEvent::AgentStatusChanged {
+                    trace_id, status, ..
+                } if status == "thinking" => {
+                    started = Some(trace_id);
                 }
+                RuntimeEvent::MessageDelta { room_id, .. } if room_id == agent.dm_room_id => {
+                    break started.unwrap();
+                }
+                _ => {}
             }
         }
     })
@@ -2265,10 +2275,51 @@ else:
     assert!(active_snap.agent_activity.iter().any(|activity| {
         activity.agent_id == agent.id
             && activity.room_id == agent.dm_room_id
+            && activity.trace_id == first_id
             && activity.status == "thinking"
     }));
 
-    assert!(rt.cancel_room(&snap.workspace.id, &agent.dm_room_id).unwrap());
+    // Replace the turn without waiting for cancellation to finish.
+    rt.send_message(&snap.workspace.id, &agent.dm_room_id, "SLOW again", None)
+        .await
+        .unwrap();
+    let second_id = timeout(Duration::from_secs(5), async {
+        let mut started = None;
+        let mut first_finished = false;
+        let mut streaming = false;
+        while !first_finished || !streaming {
+            match rx.recv().await.unwrap() {
+                RuntimeEvent::AgentStatusChanged {
+                    trace_id, status, ..
+                } if status == "thinking" => {
+                    assert_ne!(trace_id, first_id);
+                    started = Some(trace_id);
+                }
+                RuntimeEvent::AgentStatusChanged {
+                    trace_id, status, ..
+                } if status == "idle" => {
+                    assert_eq!(trace_id, first_id);
+                    first_finished = true;
+                }
+                RuntimeEvent::MessageDelta { room_id, .. } if room_id == agent.dm_room_id => {
+                    streaming = true;
+                }
+                RuntimeEvent::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        started.unwrap()
+    })
+    .await
+    .unwrap();
+    let active = rt.get_workspace_activity(&snap.workspace.id).unwrap();
+    assert_eq!(active.agent_activity.len(), 1);
+    assert_eq!(active.agent_activity[0].trace_id, second_id);
+    assert_eq!(active.agent_activity[0].status, "thinking");
+
+    assert!(rt
+        .cancel_room(&snap.workspace.id, &agent.dm_room_id)
+        .unwrap());
 
     // Ensure agent returns to idle without emitting RuntimeEvent::Error
     let got_idle = timeout(Duration::from_secs(5), async {
@@ -2278,11 +2329,13 @@ else:
                     panic!("unexpected RuntimeEvent::Error on manual cancel: {message}");
                 }
                 Ok(RuntimeEvent::AgentStatusChanged {
+                    trace_id,
                     agent_id,
                     status,
                     room_id,
                     ..
-                }) if agent_id == agent.id
+                }) if trace_id == second_id
+                    && agent_id == agent.id
                     && status == "idle"
                     && room_id.as_deref() == Some(agent.dm_room_id.as_str()) =>
                 {
@@ -2758,6 +2811,21 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
     })
     .await
     .unwrap();
+
+    let activity: airoom_core::models::WorkspaceActivity = client
+        .get(format!(
+            "{base_url}/api/workspaces/{}/activity",
+            snap.workspace.id
+        ))
+        .bearer_auth(&srv.status.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(activity.agent_activity.len(), 1);
+    assert_eq!(activity.agent_activity[0].trace_id, second_trace_id);
 
     let cancel_resp: serde_json::Value = client
         .post(format!(

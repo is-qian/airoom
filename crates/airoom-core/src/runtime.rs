@@ -13,7 +13,7 @@ use crate::models::{
     ProjectDirectory, ProjectEntry, ProjectFilePreview, ProviderKind, Room, RoomAgentStats,
     RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus,
     UpdateCheckResult, UpdateConfig, UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo,
-    WorkspaceSnapshot,
+    WorkspaceActivity, WorkspaceSnapshot,
 };
 use crate::orchestrator::RoomOrchestrator;
 use crate::skills::SkillCatalog;
@@ -217,6 +217,12 @@ impl AppRuntime {
         let ws_rt = self.get_or_load_workspace(workspace_id)?;
         self.unread_counts.insert(workspace_id.to_string(), 0);
         self.snapshot_from_runtime(&ws_rt)
+    }
+
+    pub fn get_workspace_activity(&self, workspace_id: &str) -> Result<WorkspaceActivity> {
+        self.get_or_load_workspace(workspace_id)?
+            .orchestrator
+            .workspace_activity()
     }
 
     fn resolve_effective_root(
@@ -731,8 +737,10 @@ impl AppRuntime {
         let agent_groups = ws_rt.db.list_agent_groups()?;
         let available_skills = SkillCatalog::load(self.config_store.global_dir()).into_skills();
         let rooms = ws_rt.db.list_rooms()?;
-        let pending_approvals = ws_rt.db.list_pending_approvals()?;
-        let agent_activity = ws_rt.orchestrator.agent_activity();
+        let WorkspaceActivity {
+            pending_approvals,
+            agent_activity,
+        } = ws_rt.orchestrator.workspace_activity()?;
         let serial_status = self.serial_manager.status_for_workspace(&ws_rt.info.id);
         let mut room_agent_stats = ws_rt.db.list_room_agent_stats()?;
         let global_cfg = self.config_store.load_global_config()?;

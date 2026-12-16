@@ -932,9 +932,17 @@ pub struct GitMergeResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentActivity {
+    #[serde(default)]
+    pub trace_id: String,
     pub agent_id: String,
     pub room_id: String,
     pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceActivity {
+    pub agent_activity: Vec<AgentActivity>,
+    pub pending_approvals: Vec<ApprovalRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -980,6 +988,8 @@ pub enum RuntimeEvent {
     },
     AgentStatusChanged {
         workspace_id: String,
+        #[serde(default)]
+        trace_id: String,
         agent_id: String,
         status: String,
         room_id: Option<String>,

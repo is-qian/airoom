@@ -5,7 +5,7 @@ use airoom_core::models::{
     FeishuStatus, GitDiffFile, GitMergeResult, GitStatusResponse, GlobalConfig, Message,
     ProjectDirectory, ProjectEntry, ProjectFilePreview, RemoteServerStatus, Room, SearchHit,
     SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus, UpdateCheckResult,
-    UploadProjectFileInput, UpsertAgentInput, WorkspaceInfo, WorkspaceSnapshot,
+    UploadProjectFileInput, UpsertAgentInput, WorkspaceActivity, WorkspaceInfo, WorkspaceSnapshot,
 };
 use airoom_core::runtime::AppRuntime;
 use airoom_core::web::{
@@ -164,6 +164,17 @@ fn get_workspace_snapshot(
     state
         .runtime
         .get_workspace_snapshot(&workspace_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_workspace_activity(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+) -> Result<WorkspaceActivity, String> {
+    state
+        .runtime
+        .get_workspace_activity(&workspace_id)
         .map_err(|e| e.to_string())
 }
 
@@ -1105,6 +1116,7 @@ fn main() {
             get_startup_workspace_id,
             open_workspace,
             get_workspace_snapshot,
+            get_workspace_activity,
             list_project_directory,
             read_project_file,
             import_project_paths,
