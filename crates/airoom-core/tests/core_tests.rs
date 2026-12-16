@@ -146,6 +146,38 @@ async fn multi_workspace_isolation_and_seeded_chatrooms() {
 }
 
 #[test]
+fn sidebar_search_limits_after_ordering_all_literal_matches() {
+    let tmp = TempDir::new().unwrap();
+    let db = WorkspaceDb::open(&tmp.path().join("chat.db"), &[], 4, "en").unwrap();
+    let room = &db.list_rooms().unwrap()[0].id;
+    for i in 0..42 {
+        db.insert_message(&Message {
+            id: format!("msg-{i}"),
+            room_id: room.clone(),
+            sender_kind: SenderKind::User,
+            sender_id: None,
+            sender_name: if i == 41 { "蓝牙测试" } else { "Test" }.into(),
+            content: match i {
+                40 => "蓝牙记录",
+                41 => "hello",
+                _ => "蓝牙",
+            }
+            .into(),
+            tool_calls: vec![],
+            attachments: vec![],
+            reply_to_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        })
+        .unwrap();
+    }
+    let hits = db.search_messages("ws", "Test", "蓝牙", 40).unwrap();
+    assert_eq!(hits.len(), 40);
+    for (i, hit) in hits.iter().enumerate() {
+        assert_eq!(hit.message_id, format!("msg-{}", 41 - i));
+    }
+}
+
+#[test]
 fn room_search_pages_and_centers_old_messages_without_crossing_rooms() {
     let tmp = TempDir::new().unwrap();
     let templates = GlobalConfig::default().agent_templates;
