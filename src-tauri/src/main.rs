@@ -2,7 +2,7 @@
 
 use airoom_core::models::{
     Agent, AgentGroup, AgentTemplate, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput, FeishuConfig,
-    FeishuStatus, GitDiffFile, GitMergeResult, GitStatusResponse, GlobalConfig, Message,
+    FeishuStatus, GitDiffFile, GitMergeResult, GitStatusResponse, GlobalConfig, Message, ModelOption,
     ProjectDirectory, ProjectEntry, ProjectFilePreview, RemoteServerStatus, Room, SearchHit,
     SendImageInput, SerialPortInfo, SerialSessionStatus, TerminalStatus, UpdateCheckResult,
     UploadProjectFileInput, UpsertAgentInput, WorkspaceActivity, WorkspaceInfo, WorkspaceSnapshot,
@@ -316,6 +316,18 @@ fn reorder_workspaces(
 #[tauri::command]
 fn get_agent_templates(language: String) -> Vec<AgentTemplate> {
     airoom_core::db::built_in_agent_templates(&language)
+}
+
+#[tauri::command]
+async fn list_provider_models(
+    state: State<'_, DesktopState>,
+    provider_id: String,
+) -> Result<Vec<ModelOption>, String> {
+    state
+        .runtime
+        .list_provider_models(&provider_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1155,6 +1167,7 @@ fn main() {
             set_workspace_color,
             reorder_workspaces,
             get_agent_templates,
+            list_provider_models,
             get_global_config,
             save_global_config,
             list_messages,

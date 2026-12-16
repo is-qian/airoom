@@ -693,6 +693,10 @@ async fn dispatch_api(
             let templates = crate::db::built_in_agent_templates(language);
             Ok((200, serde_json::to_value(templates)?))
         }
+        ("GET", [a, b, provider_id, d]) if a == "api" && b == "providers" && d == "models" => {
+            let models = runtime.list_provider_models(provider_id).await?;
+            Ok((200, serde_json::to_value(models)?))
+        }
         ("GET", [a, b]) if a == "api" && b == "config" => {
             let cfg = runtime.get_global_config()?;
             Ok((200, serde_json::to_value(cfg)?))

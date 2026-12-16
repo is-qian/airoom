@@ -10,8 +10,8 @@ use crate::media::{
 use crate::models::{
     Agent, AgentGroup, AgentTurnTrace, AppUpdateInfo, ApplyUpdateResult, CreateRoomInput,
     FeishuChatBinding, FeishuConfig, FeishuStatus, GitDiffFile, GitMergeResult, GitStatusResponse,
-    GlobalConfig, Message, ProjectDirectory, ProjectEntry, ProjectFilePreview, ProviderKind, Room,
-    RoomAgentStats, RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus,
+    GlobalConfig, Message, ModelOption, ProjectDirectory, ProjectEntry, ProjectFilePreview, ProviderKind,
+    Room, RoomAgentStats, RuntimeEvent, SearchHit, SendImageInput, SerialPortInfo, SerialSessionStatus,
     TerminalStatus, UpdateCheckResult, UpdateConfig, UploadProjectFileInput, UpsertAgentInput,
     WorkspaceActivity, WorkspaceInfo, WorkspaceSnapshot,
 };
@@ -178,6 +178,16 @@ impl AppRuntime {
 
     pub fn get_global_config(&self) -> Result<GlobalConfig> {
         self.config_store.load_global_config()
+    }
+
+    pub async fn list_provider_models(&self, provider_id: &str) -> Result<Vec<ModelOption>> {
+        let provider = self
+            .get_global_config()?
+            .providers
+            .into_iter()
+            .find(|p| p.id == provider_id)
+            .ok_or_else(|| AiRoomError::NotFound("Provider".into()))?;
+        crate::model_catalog::list(&provider, self.config_store.global_dir()).await
     }
 
     pub fn save_global_config(&self, mut cfg: GlobalConfig) -> Result<()> {

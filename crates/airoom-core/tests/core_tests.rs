@@ -1070,6 +1070,49 @@ for raw in sys.stdin:
 }
 
 #[tokio::test]
+async fn model_lookup_uses_saved_provider_and_deduplicates_results() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let (_g, _ws, _ws2, rt) = make_runtime();
+    let mut cfg = rt.get_global_config().unwrap();
+    let provider = cfg.providers.iter_mut().find(|p| p.id == "openai").unwrap();
+    provider.base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let key = uuid::Uuid::new_v4().to_string();
+    provider.api_key = key.clone();
+    rt.save_global_config(cfg).unwrap();
+    assert!(rt.list_provider_models("missing").await.is_err());
+
+    let server = tokio::spawn(async move {
+        let body = r#"{"data":[{"id":" a ","name":"A"},{"id":"a"},{"id":""},{"id":"b"}]}"#;
+        for (status, body) in [("200 OK", body), ("403 Forbidden", key.as_str())] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(socket.read_line(&mut headers).await.unwrap() > 0);
+            }
+            assert!(headers.starts_with("GET /v1/models HTTP/"));
+            assert!(headers.to_lowercase().contains(&format!("authorization: bearer {key}")));
+            let data = format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n{body}");
+            socket.get_mut().write_all(data.as_bytes()).await.unwrap();
+        }
+    });
+    let models = rt.list_provider_models("openai").await.unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "a");
+    assert_eq!(models[0].name, "A");
+    assert_eq!(models[1].id, "b");
+    assert_eq!(models[1].name, "b");
+    let err = rt.list_provider_models("openai").await.unwrap_err();
+    assert_eq!(err.to_string(), "Model lookup failed");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn compatible_api_uses_each_agents_effort_and_omits_the_default() {
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::net::TcpListener;
@@ -2048,6 +2091,16 @@ async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
     assert_eq!(authed.status().as_u16(), 200);
     let body_text = authed.text().await.unwrap();
     assert!(body_text.contains(&snap.workspace.id));
+
+    let models = client
+        .get(format!("{base}/api/providers/mock/models"))
+        .bearer_auth(&srv.status.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(models.status().as_u16(), 200);
+    let models = models.json::<serde_json::Value>().await.unwrap();
+    assert_eq!(models[0]["id"], "mock-collab-v1");
 
     let templates = client
         .get(format!("{base}/api/agent-templates?language=zh-CN"))

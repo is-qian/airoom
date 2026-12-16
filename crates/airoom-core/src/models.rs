@@ -11,6 +11,12 @@ pub enum ProviderKind {
     Mock,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ModelOption {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub id: String,

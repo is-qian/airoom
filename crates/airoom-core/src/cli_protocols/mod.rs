@@ -210,6 +210,7 @@ pub(crate) async fn spawn_ndjson_cli(
 
     let mut cmd = Command::new(&resolved_bin);
     cmd.args(args)
+        .kill_on_drop(true)
         .current_dir(workspace_root)
         .env("PATH", &child_path)
         .stdin(Stdio::piped())

@@ -6,6 +6,7 @@ pub mod feishu;
 pub mod git;
 pub mod llm;
 pub mod media;
+mod model_catalog;
 pub mod models;
 pub mod orchestrator;
 pub mod runtime;

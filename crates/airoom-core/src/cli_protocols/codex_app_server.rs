@@ -7,17 +7,12 @@ use crate::error::{AiRoomError, Result};
 use crate::models::{PromptOption, TokenUsage, ToolCallRecord};
 use serde_json::{json, Value};
 
-pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
-    let raw_bin = if ctx.provider.base_url.trim().is_empty() {
-        "codex"
-    } else {
-        ctx.provider.base_url.trim()
-    };
-
-    let custom_tokens = effective_cli_tokens(ctx.provider, ctx.extra_cli_args);
-    let model = effective_model(ctx.provider, ctx.model);
-
-    let (approval_policy, sandbox_mode) = map_codex_policies(&custom_tokens);
+pub(crate) async fn start_server(
+    raw_bin: &str,
+    custom_tokens: &[String],
+    workspace_root: &std::path::Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(super::SpawnedCli, String)> {
     let mut spawn_args = vec!["app-server".to_string()];
     // Forward user `-c key=value` overrides if specified
     let mut iter = custom_tokens.iter();
@@ -31,7 +26,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     }
 
     let cli_command = format!("{raw_bin} {}", spawn_args.join(" "));
-    let mut proc = spawn_ndjson_cli(raw_bin, &spawn_args, ctx.workspace_root, true).await?;
+    let mut proc = spawn_ndjson_cli(raw_bin, &spawn_args, workspace_root, true).await?;
 
     // 1. initialize
     write_ndjson(
@@ -54,7 +49,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     )
     .await?;
 
-    wait_for_response(&mut proc.stdout_lines, 1, &ctx.cancel).await?;
+    wait_for_response(&mut proc.stdout_lines, 1, cancel).await?;
 
     // 2. initialized notification
     write_ndjson(
@@ -66,6 +61,23 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         }),
     )
     .await?;
+
+    Ok((proc, cli_command))
+}
+
+pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
+    let raw_bin = if ctx.provider.base_url.trim().is_empty() {
+        "codex"
+    } else {
+        ctx.provider.base_url.trim()
+    };
+
+    let custom_tokens = effective_cli_tokens(ctx.provider, ctx.extra_cli_args);
+    let model = effective_model(ctx.provider, ctx.model);
+
+    let (approval_policy, sandbox_mode) = map_codex_policies(&custom_tokens);
+    let (mut proc, cli_command) =
+        start_server(raw_bin, &custom_tokens, ctx.workspace_root, &ctx.cancel).await?;
 
     // 3. thread/start
     let sys_prompt = ctx
@@ -654,7 +666,7 @@ pub fn map_codex_policies(tokens: &[String]) -> (&'static str, &'static str) {
     ("on-request", sandbox)
 }
 
-async fn wait_for_response(
+pub(crate) async fn wait_for_response(
     lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
     expected_id: i64,
     cancel: &tokio_util::sync::CancellationToken,
