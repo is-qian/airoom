@@ -236,6 +236,9 @@ async fn approval_cards_require_the_originating_bot_and_bound_chat() {
     let mut cfg = rt.get_global_config().unwrap();
     let mut readonly = cfg.feishu.bindings[0].clone();
     readonly.chat_id = "subscriber".into();
+    cfg.feishu.subscriptions.push(readonly.clone());
+    readonly.workspace_id = "*".into();
+    readonly.room_id = "*".into();
     cfg.feishu.subscriptions.push(readonly);
     rt.save_global_config(cfg.clone()).unwrap();
     let db = WorkspaceDb::open(
@@ -468,6 +471,61 @@ async fn default_switch_retargets_live_chats_without_echoing_or_moving_pinned_ch
         assert!(timeout(Duration::from_millis(150), api.accept())
             .await
             .is_err());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn wildcard_subscriptions_follow_new_workspaces_and_deduplicate_overlaps() {
+    timeout(Duration::from_secs(10), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store.clone()).unwrap());
+        let snap = rt.open_workspace(tmp.path()).unwrap();
+        let ws = &snap.workspace.id;
+        let room = &snap.agents[0].dm_room_id;
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("a");
+        cfg.feishu.forward_user_messages = true;
+        cfg.feishu.subscriptions = serde_json::from_value(json!([
+            {"chat_id":"project","workspace_id":ws,"room_id":"*"},
+            {"chat_id":"shared","workspace_id":"*","room_id":"*"},
+            {"chat_id":"shared","workspace_id":ws,"room_id":"*"},
+            {"chat_id":"shared","workspace_id":ws,"room_id":room}
+        ]))
+        .unwrap();
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        rt.set_room_paused(ws, room, true).unwrap();
+        rt.send_message(ws, room, "first", None).await.unwrap();
+        let mut chats = Vec::new();
+        for _ in 0..2 {
+            let (chat, body) = receive_notice(&api).await;
+            assert!(body.contains("first"));
+            chats.push(chat);
+        }
+        chats.sort();
+        assert_eq!(chats, ["project", "shared"]);
+
+        let next = TempDir::new().unwrap();
+        let snap = rt.open_workspace(next.path()).unwrap();
+        let ws = &snap.workspace.id;
+        let room = &snap.agents[0].dm_room_id;
+        rt.set_room_paused(ws, room, true).unwrap();
+        rt.send_message(ws, room, "new workspace", None)
+            .await
+            .unwrap();
+        let (chat, body) = receive_notice(&api).await;
+        assert_eq!(chat, "shared");
+        assert!(body.contains("new workspace"));
+        assert!(timeout(Duration::from_millis(150), api.accept())
+            .await
+            .is_err());
+        let saved = AppRuntime::with_config_store(store)
+            .unwrap()
+            .get_global_config()
+            .unwrap();
+        assert_eq!(saved.feishu.subscriptions, cfg.feishu.subscriptions);
     })
     .await
     .unwrap();

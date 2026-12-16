@@ -16,6 +16,7 @@ interface Props {
 }
 
 const selectStyle = 'min-w-0 w-full rounded bg-slate-950 border border-slate-700 px-1.5 py-1 disabled:opacity-50';
+const ALL = '*';
 
 export function FeishuBindings({ t, bot, readOnly, temporary, workspaces, knownRooms, onChange }: Props) {
   const [editing, setEditing] = useState<string>();
@@ -26,7 +27,7 @@ export function FeishuBindings({ t, bot, readOnly, temporary, workspaces, knownR
   const rooms = knownRooms[workspace] ?? loaded[workspace];
   useEffect(() => {
     setFailed(false);
-    if (!workspace || rooms || getDemoScene()) return;
+    if (!editing || !workspace || workspace === ALL || rooms || getDemoScene()) return;
     let active = true;
     void api.listRooms(workspace).then((result) => {
       if (active) setLoaded((prev) => ({ ...prev, [workspace]: result }));
@@ -34,21 +35,20 @@ export function FeishuBindings({ t, bot, readOnly, temporary, workspaces, knownR
       if (active) setFailed(true);
     });
     return () => { active = false; };
-  }, [workspace, rooms]);
+  }, [editing, workspace, rooms]);
 
   const subscriptions = bot.subscriptions ?? [];
   const chats = new Set([...bot.bindings, ...temporary, ...subscriptions].map((b) => b.chat_id));
-  const label = (b: FeishuChatBinding) => {
+  const label = (b: Pick<FeishuChatBinding, 'workspace_id' | 'room_id'> & { label?: string }) => {
     const ws = workspaces.find((w) => w.id === b.workspace_id);
+    if (b.workspace_id === ALL) return `${t.feishuAllWorkspaces} / ${t.feishuAllRooms}`;
+    if (b.room_id === ALL) return `${ws?.name ?? b.workspace_id} / ${t.feishuAllRooms}`;
     const rm = (knownRooms[b.workspace_id] ?? loaded[b.workspace_id])?.find((r) => r.id === b.room_id);
     return ws && rm ? `${ws.name} / ${rm.name}` : b.label || `${b.workspace_id} / ${b.room_id}`;
   };
   const add = (chat_id: string) => {
-    const ws = workspaces.find((w) => w.id === workspace);
-    const rm = rooms?.find((r) => r.id === room);
-    if (!ws || !rm) return;
-    const item = { chat_id, workspace_id: ws.id, room_id: rm.id, label: `${ws.name} / ${rm.name}` };
-    onChange({ subscriptions: [...subscriptions, item] });
+    const item = { chat_id, workspace_id: workspace, room_id: room };
+    onChange({ subscriptions: [...subscriptions, { ...item, label: label(item) }] });
     setEditing(undefined);
   };
   const removeButton = (binding: FeishuChatBinding, remove: () => void) => (
@@ -66,20 +66,25 @@ export function FeishuBindings({ t, bot, readOnly, temporary, workspaces, knownR
         const fixed = bot.bindings.find((b) => b.chat_id === chat);
         const primary = fixed ?? temporary.find((b) => b.chat_id === chat);
         const extra = subscriptions.filter((b) => b.chat_id === chat);
+        const covered = (id: string) => extra.some((b) => b.workspace_id === id && b.room_id === ALL);
         const available = rooms?.filter((r) =>
           ![primary, ...extra].some((b) => b?.workspace_id === workspace && b.room_id === r.id));
+        const canAdd = workspace === ALL || (workspaces.some((w) => w.id === workspace) &&
+          !covered(workspace) && (room === ALL || available?.some((r) => r.id === room)));
         return (
           <div key={chat} className="bg-slate-900 border border-slate-800 rounded-lg p-2 space-y-1.5 text-[11px]">
             <div className="flex items-center justify-between gap-2">
               <code className="truncate text-sky-300 select-all" title={chat}>{chat}</code>
-              <button type="button" className="inline-flex items-center gap-1 shrink-0 text-sky-300 cursor-pointer"
-                onClick={() => {
-                  setEditing(editing === chat ? undefined : chat);
-                  setWorkspace(primary?.workspace_id ?? '');
-                  setRoom('');
-                }}>
-                {editing === chat ? t.cancel : <><Plus className="w-3 h-3" />{t.feishuSubscribe}</>}
-              </button>
+              {!covered(ALL) && (
+                <button type="button" className="inline-flex items-center gap-1 shrink-0 text-sky-300 cursor-pointer"
+                  onClick={() => {
+                    setEditing(editing === chat ? undefined : chat);
+                    setWorkspace(primary && !covered(primary.workspace_id) ? primary.workspace_id : '');
+                    setRoom('');
+                  }}>
+                  {editing === chat ? t.cancel : <><Plus className="w-3 h-3" />{t.feishuSubscribe}</>}
+                </button>
+              )}
             </div>
             {primary && (
               <div className="flex gap-2 items-center">
@@ -105,20 +110,23 @@ export function FeishuBindings({ t, bot, readOnly, temporary, workspaces, knownR
             {editing === chat && (
               <div className="grid gap-1.5 sm:grid-cols-[1fr_1fr_auto]">
                 <select aria-label={t.feishuChooseWorkspace} className={selectStyle} value={workspace}
-                  onChange={(e) => { setWorkspace(e.target.value); setRoom(''); }}>
+                  onChange={(e) => { setWorkspace(e.target.value); setRoom(e.target.value === ALL ? ALL : ''); }}>
                   <option value="">{t.feishuChooseWorkspace}</option>
-                  {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                  <option value={ALL}>{t.feishuAllWorkspaces}</option>
+                  {workspaces.map((w) => <option key={w.id} value={w.id} disabled={covered(w.id)}>{w.name}</option>)}
                 </select>
                 <select aria-label={t.feishuChooseRoom} className={selectStyle} value={room}
-                  disabled={!rooms} onChange={(e) => setRoom(e.target.value)}>
+                  disabled={!workspace || workspace === ALL} onChange={(e) => setRoom(e.target.value)}>
                   <option value="">{t.feishuChooseRoom}</option>
+                  <option value={ALL}>{t.feishuAllRooms}</option>
                   {available?.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                 </select>
-                <button type="button" disabled={!available?.some((r) => r.id === room)}
+                <button type="button" disabled={!canAdd}
                   onClick={() => add(chat)} className="bg-sky-600 text-white rounded px-2 py-1 disabled:opacity-40 cursor-pointer">
                   {t.feishuSubscribe}
                 </button>
-                {failed && <span role="alert" className="col-span-full text-rose-300">{t.feishuLoadFailed}</span>}
+                {room === ALL && <span className="col-span-full text-amber-300">{t.feishuAllHint}</span>}
+                {failed && room !== ALL && <span role="alert" className="col-span-full text-rose-300">{t.feishuLoadFailed}</span>}
               </div>
             )}
           </div>

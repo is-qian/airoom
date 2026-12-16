@@ -1421,7 +1421,16 @@ impl FeishuManager {
             collect(b.value());
         }
         if notice.is_some_and(|n| !matches!(n, Notice::Approval(_))) {
-            cfg.subscriptions.iter().for_each(collect);
+            for sub in &cfg.subscriptions {
+                let matches = match (sub.workspace_id.as_str(), sub.room_id.as_str()) {
+                    ("*", "*") => true,
+                    (ws, "*") => ws == workspace_id,
+                    (ws, room) => ws == workspace_id && room == room_id,
+                };
+                if matches {
+                    ids.insert(sub.chat_id.clone());
+                }
+            }
         }
         ids.into_iter().collect()
     }
@@ -1483,10 +1492,14 @@ impl FeishuManager {
             .iter()
             .filter(|b| b.chat_id == chat_id)
             .map(|b| {
-                if b.label.is_empty() {
-                    b.room_id.as_str()
+                if b.workspace_id == "*" && b.room_id == "*" {
+                    "所有项目 / 所有对话".to_owned()
+                } else if !b.label.is_empty() {
+                    b.label.clone()
+                } else if b.room_id == "*" {
+                    format!("{} / 所有对话", b.workspace_id)
                 } else {
-                    &b.label
+                    b.room_id.clone()
                 }
             })
             .collect::<Vec<_>>();

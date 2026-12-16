@@ -360,6 +360,9 @@ export interface TranslationMessages {
   feishuSubscribe: string;
   feishuSubscription: string;
   feishuChooseWorkspace: string;
+  feishuAllWorkspaces: string;
+  feishuAllRooms: string;
+  feishuAllHint: string;
   feishuChooseRoom: string;
   feishuLoadFailed: string;
   feishuBindingHint: string;
