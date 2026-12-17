@@ -519,6 +519,7 @@ export interface WorkspaceSnapshot extends WorkspaceActivity {
 }
 
 export type RuntimeEvent =
+  | { type: 'bmad_changed'; workspace_id: string; room_id: string }
   | { type: 'workspace_opened'; workspace: WorkspaceInfo }
   | { type: 'message_created'; workspace_id: string; message: Message }
   | { type: 'message_delta'; workspace_id: string; room_id: string; message_id: string; delta: string }
@@ -535,3 +536,32 @@ export type RuntimeEvent =
   | { type: 'terminal_status_changed'; status: TerminalStatus }
   | { type: 'workspace_unread'; workspace_id: string; unread_count: number }
   | { type: 'error'; workspace_id: string | null; room_id: string | null; message: string };
+
+export type BmadFlow = 'feature' | 'fix' | 'review';
+export type BmadStage = 'analyze' | 'design' | 'build' | 'review';
+export interface BmadSpec {
+  goal: string;
+  criteria: string[];
+  flow: BmadFlow;
+  members: string[];
+  auto_fix_limit: number;
+}
+export interface BmadTask {
+  id: string;
+  room_id: string;
+  spec: BmadSpec;
+  retries: number;
+  revision: number;
+  version: number;
+  step: number;
+  status: 'ready' | 'running' | 'confirm' | 'paused' | 'blocked' | 'changes' | 'acceptance' | 'done' | 'dropped';
+  demo: boolean;
+  evidence: string[];
+  error: string;
+  reports: { revision: number; stage: BmadStage; author: string; content: string }[];
+}
+export type BmadAction =
+  | { action: 'create' | 'edit'; spec: BmadSpec }
+  | { action: 'start' | 'confirm' | 'pause' | 'accept' | 'drop' }
+  | { action: 'save'; evidence: string[] }
+  | { action: 'rework'; reason: string };

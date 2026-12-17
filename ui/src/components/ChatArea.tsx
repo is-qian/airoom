@@ -25,6 +25,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { BmadPanel, formatBmadReport } from './BmadPanel';
 import { api } from '../api';
 import { getT, type Lang } from '../i18n';
 import { InputHistory } from '../inputHistory';
@@ -135,6 +136,7 @@ interface ChatAreaProps {
     roomId?: string | null;
   } | null;
   onInsertTextHandled?: (seq: number) => void;
+  bmadUpdate?: number;
   isRunning?: boolean;
   onFocusPane?: () => void;
   onClearSidebarTarget: () => void;
@@ -175,6 +177,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onHistoryError,
   insertTextRequest,
   onInsertTextHandled,
+  bmadUpdate,
   isRunning = false,
   onFocusPane,
   onClearSidebarTarget,
@@ -202,6 +205,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [messageContextMenu, setMessageContextMenu] =
     useState<MessageContextMenuState | null>(null);
+  const [taskSeed, setTaskSeed] = useState<{ text?: string; room: string } | null>(null);
+  const [taskToolbar, setTaskToolbar] = useState<HTMLDivElement | null>(null);
   const [copyToastVisible, setCopyToastVisible] = useState(false);
   const [composerHeight, setComposerHeight] = useState(() =>
     loadStoredNumber('airoom_composer_height', 132, 84, 440),
@@ -435,7 +440,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setImageError(null);
     setIsDraggingFile(false);
     setMessageContextMenu(null);
-  }, [room?.id]);
+  }, [workspaceId, room?.id]);
 
   useEffect(() => {
     if (!messageContextMenu) return;
@@ -504,6 +509,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     });
   };
 
+  function openTaskDraft(text: string) {
+    if (!room) return;
+    if (room.kind === 'group') setTaskSeed({ room: room.id, text });
+    setMessageContextMenu(null);
+  }
+
   const handleBubbleContextMenu = (
     e: React.MouseEvent<HTMLDivElement>,
     msg: Message,
@@ -514,6 +525,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       selection &&
       !selection.isCollapsed &&
       selection.anchorNode &&
+      selection.focusNode &&
+      e.currentTarget.contains(selection.focusNode) &&
       e.currentTarget.contains(selection.anchorNode)
         ? selection.toString().trim()
         : '';
@@ -526,7 +539,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     e.stopPropagation();
 
     const menuWidth = 216;
-    const menuHeight = 200;
+    const menuHeight = 248;
     const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
     const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
     setMessageContextMenu({
@@ -725,6 +738,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           >
             <Search className="w-4 h-4" />
           </button>
+          <div ref={setTaskToolbar} className="empty:hidden" />
           {onOpenGitChanges && (
             <button
               type="button"
@@ -984,7 +998,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     }`}
                   >
                     {msg.content ? (
-                      <MarkdownText content={msg.content} uiLang={lang} highlight={highlight} />
+                      <MarkdownText
+                        content={msg.sender_kind === 'agent' ? formatBmadReport(msg.content, lang) : msg.content}
+                        uiLang={lang}
+                        highlight={highlight}
+                      />
                     ) : (msg.attachments?.length ?? 0) > 0 ? null : (
                       <span className="text-xs text-slate-400 italic">{t.thinkingPlaceholder}</span>
                     )}
@@ -1070,6 +1088,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         >
           <span className="w-12 h-1 rounded-full bg-slate-700/80 group-hover:bg-blue-400 transition-colors" />
         </div>
+        {workspaceId && (
+          <BmadPanel
+            key={workspaceId + ':' + room.id}
+            lang={lang}
+            workspaceId={workspaceId}
+            room={room}
+            members={roomMembers}
+            toolbar={taskToolbar}
+            update={bmadUpdate}
+            draft={draft}
+            seed={taskSeed?.room === room.id ? taskSeed : null}
+            clearSeed={() => setTaskSeed(null)}
+            waiting={roomPendingApprovals.length > 0}
+          />
+        )}
         {mentionFilter !== null && filteredMentions.length > 0 && (
           <div
             role="listbox"
@@ -1267,6 +1300,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           onContextMenu={(e) => e.preventDefault()}
           className="fixed z-50 w-52 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1 text-xs text-slate-200"
         >
+          {workspaceId && room.kind === 'group' && (messageContextMenu.selectedText || messageContextMenu.message.content.trim()) && (
+            <button
+              type="button"
+              className="w-full text-left px-3 py-2 text-sky-300 hover:bg-slate-800 cursor-pointer"
+              onClick={() => {
+                const { message, selectedText } = messageContextMenu;
+                const text = message.sender_kind === 'agent'
+                  ? message.content.replace(/\n\s*\[BMAD_(OK|FIX|BLOCKED)\]\s*$/, '')
+                  : message.content;
+                openTaskDraft(selectedText || text);
+              }}
+            >
+              {lang.startsWith('zh') ? '转为 BMAD 任务' : 'Create BMAD task'}
+            </button>
+          )}
           {messageContextMenu.selectedText && (
             <>
               <button

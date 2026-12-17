@@ -241,6 +241,7 @@ export const App: React.FC = () => {
     tab: RightPanelTab;
   } | null>(null);
   const rightTabSeqRef = useRef(0);
+  const [bmadUpdates, setBmadUpdates] = useState<Record<string, number>>({});
   const [gitRefreshSignal, setGitRefreshSignal] = useState(0);
 
   // Modals
@@ -736,6 +737,9 @@ export const App: React.FC = () => {
         }
 
         switch (ev.type) {
+          case 'bmad_changed':
+            setBmadUpdates((prev) => ({ ...prev, [ev.room_id]: (prev[ev.room_id] ?? 0) + 1 }));
+            break;
           case 'message_created': {
             const rid = ev.message.room_id;
             setMessagesByRoom((prev) => {
@@ -1379,6 +1383,7 @@ export const App: React.FC = () => {
         onInsertTextHandled={(seq) =>
           setInsertTextRequest((prev) => (prev?.seq === seq ? null : prev))
         }
+        bmadUpdate={bmadUpdates[paneRoomId]}
         isRunning={paneRunning}
         onClearSidebarTarget={clearSidebarTarget}
         onFocusPane={() => {

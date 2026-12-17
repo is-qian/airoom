@@ -8,6 +8,8 @@ import type {
   AgentTurnTrace,
   AppUpdateInfo,
   ApplyUpdateResult,
+  BmadTask,
+  BmadAction,
   CreateRoomInput,
   FeishuConfig,
   FeishuStatus,
@@ -324,6 +326,18 @@ export const api = {
       : apiFetch<void>('/api/config', {
           method: 'POST',
           body: JSON.stringify(config),
+        }),
+
+  bmadTasks: (workspaceId: string, roomId: string) =>
+    isTauriEnv()
+      ? invoke<BmadTask[]>('bmad_tasks', { workspaceId, roomId })
+      : apiFetch<BmadTask[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/bmad`),
+
+  bmadCommand: (workspaceId: string, roomId: string, command: BmadAction & { id?: string; version?: number }) =>
+    isTauriEnv()
+      ? invoke<void>('bmad_command', { workspaceId, roomId, command })
+      : apiFetch<void>(`/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/bmad`, {
+          method: 'POST', body: JSON.stringify(command),
         }),
 
   listMessages: (workspaceId: string, roomId: string, limit = 100, anchor?: string) =>
