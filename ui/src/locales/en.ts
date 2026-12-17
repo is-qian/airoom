@@ -415,7 +415,7 @@ export const enMessages: TranslationMessages = {
   feishuTestOk: (name: string) => `Verified bot: ${name}`,
   feishuWebhookPathHint: 'Webhook endpoint: POST /api/connectors/feishu/webhook',
   feishuBindingsTitle: (count: number) => `Chat Bindings (${count})`,
-  feishuNoBindings: 'Send a message to the bot, or use /rooms and /bind <number> in Feishu to pin a room.',
+  feishuNoBindings: 'Send a message to the bot, or use /rooms to list projects, then /rooms <project> to see conversations and their /bind commands.',
   feishuQuickGuide:
     'Tip: In Feishu Open Platform enable Bot capability, subscribe im.message.receive_v1, and choose Long Connection (WebSocket) mode.',
   inspectorStopTurn: 'Stop Turn',

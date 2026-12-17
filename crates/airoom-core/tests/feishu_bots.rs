@@ -1,7 +1,9 @@
 use airoom_core::config::ConfigStore;
 use airoom_core::db::WorkspaceDb;
 use airoom_core::feishu::{encode_frame, PbFrame};
-use airoom_core::models::{FeishuConfig, GlobalConfig, RoomKind, SenderKind};
+use airoom_core::models::{
+    CreateRoomInput, FeishuConfig, GlobalConfig, RoomKind, RoutingMode, SenderKind,
+};
 use airoom_core::runtime::AppRuntime;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -407,6 +409,110 @@ async fn start_mock_bot(rt: &Arc<AppRuntime>, cfg: &mut GlobalConfig) -> TcpList
     )
     .await;
     api
+}
+
+async fn command_reply(
+    rt: &Arc<AppRuntime>,
+    api: &TcpListener,
+    bot: &FeishuConfig,
+    command: &str,
+) -> String {
+    let payload = event(bot, &Uuid::new_v4().to_string(), command);
+    let request = rt.handle_feishu_webhook(payload);
+    tokio::pin!(request);
+    let mut text = String::new();
+    loop {
+        tokio::select! {
+            result = &mut request => {
+                result.unwrap();
+                return text;
+            }
+            (chat, content) = receive_notice(api) => {
+                assert_eq!(chat, "shared");
+                let body: Value = serde_json::from_str(&content).unwrap();
+                let part = body["text"].as_str().unwrap();
+                assert!(part.chars().count() <= 4000);
+                text.push_str(part);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn rooms_browses_projects_then_lists_and_binds_their_conversations() {
+    timeout(Duration::from_secs(8), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("a");
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        let bot = &cfg.feishu;
+        assert!(command_reply(&rt, &api, bot, "/rooms")
+            .await
+            .contains("暂无项目"));
+
+        let open = |name: &str| {
+            let path = tmp.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            rt.open_workspace(&path).unwrap()
+        };
+        let first = open("Alpha");
+        let second = open("Beta 测试");
+        let projects = command_reply(&rt, &api, bot, "/rooms").await;
+        assert_eq!(
+            projects.lines().skip(1).collect::<Vec<_>>(),
+            ["1. Alpha", "2. Beta 测试"]
+        );
+        let rooms = command_reply(&rt, &api, bot, "/rooms   beta 测试").await;
+        assert_eq!(rooms, command_reply(&rt, &api, bot, "/rooms 2").await);
+        assert_eq!(rooms.lines().count(), second.rooms.len() + 1);
+        assert!(rooms.contains("[群聊]") && rooms.contains("[私聊]"));
+        assert!(!rooms.contains("/bind 1:"));
+        assert!(command_reply(&rt, &api, bot, "/rooms unknown")
+            .await
+            .contains("未找到项目"));
+        assert_eq!(rt.get_feishu_status().active_bindings, 0);
+        command_reply(&rt, &api, bot, "/bind 2:1").await;
+        assert_eq!(
+            rt.get_feishu_status().fixed_bindings[0].room_id,
+            second.rooms[0].id
+        );
+
+        open("other/Alpha");
+        assert!(command_reply(&rt, &api, bot, "/rooms Alpha")
+            .await
+            .contains("多个"));
+        for i in 1..=32 {
+            rt.create_room(
+                &first.workspace.id,
+                CreateRoomInput {
+                    name: format!("测试群{i}{}", "长".repeat(130)),
+                    topic: String::new(),
+                    member_ids: vec![],
+                    routing_mode: RoutingMode::MentionsOnly,
+                    max_auto_turns: None,
+                    create_worktree: false,
+                    worktree_branch: None,
+                },
+            )
+            .unwrap();
+        }
+        let all = command_reply(&rt, &api, bot, "/rooms 1").await;
+        assert!(all.contains("[群聊] 测试群32") && all.contains("[私聊]"));
+        assert_eq!(all.lines().count(), first.rooms.len() + 33);
+        assert_eq!(
+            rt.get_feishu_status().fixed_bindings[0].room_id,
+            second.rooms[0].id
+        );
+        command_reply(&rt, &api, bot, "/bind 1").await;
+        assert_eq!(
+            rt.get_feishu_status().fixed_bindings[0].room_id,
+            first.rooms[0].id
+        );
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

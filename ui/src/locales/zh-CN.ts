@@ -412,7 +412,7 @@ export const zhCnMessages: TranslationMessages = {
   feishuTestOk: (name: string) => `连接验证成功，机器人：${name}`,
   feishuWebhookPathHint: 'Webhook 回调路径：POST /api/connectors/feishu/webhook',
   feishuBindingsTitle: (count: number) => `已绑定飞书会话 (${count})`,
-  feishuNoBindings: '暂无会话。请先给机器人发送一条普通消息，或发送 /rooms 查看房间后用 /bind <序号> 固定绑定。',
+  feishuNoBindings: '暂无会话。可先给机器人发消息，或用 /rooms 查看项目，再用 /rooms <项目> 查看对话，发送对应的 /bind 命令固定绑定。',
   feishuQuickGuide:
     '飞书开放平台开启「机器人」能力，事件订阅选择「使用长连接接收事件」并添加 im.message.receive_v1 即可本地直连。',
   inspectorStopTurn: '停止此轮',
