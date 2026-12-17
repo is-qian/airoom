@@ -177,6 +177,15 @@ impl WorkspaceDb {
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS bmad_tasks (
+                id TEXT PRIMARY KEY,
+                room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                version INTEGER NOT NULL,
+                closed INTEGER NOT NULL,
+                data TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS bmad_active_room ON bmad_tasks(room_id) WHERE closed = 0;
+
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY,
                 room_id TEXT NOT NULL,
@@ -831,6 +840,38 @@ impl WorkspaceDb {
             });
         }
         Ok(rooms)
+    }
+
+    pub fn bmad_tasks(&self, room_id: &str) -> Result<Vec<crate::bmad::Task>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT data FROM bmad_tasks WHERE room_id = ?1 ORDER BY rowid DESC LIMIT 11",
+        )?;
+        let rows = stmt.query_map([room_id], |row| row.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    pub fn save_bmad_task(&self, task: &mut crate::bmad::Task) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let previous = task.version;
+        task.version += 1;
+        let data = serde_json::to_string(task)?;
+        let changed = if previous == 0 {
+            conn.execute(
+                "INSERT OR IGNORE INTO bmad_tasks(id, room_id, version, closed, data) VALUES (?1, ?2, 1, 0, ?3)",
+                params![task.id, task.room_id, data],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE bmad_tasks SET version = ?1, closed = ?2, data = ?3
+                 WHERE id = ?4 AND room_id = ?5 AND version = ?6 AND closed = 0",
+                params![task.version, task.closed(), data, task.id, task.room_id, previous],
+            )?
+        };
+        if changed == 0 {
+            return Err(crate::bmad::invalid("任务已变化或当前会话已有任务，请刷新"));
+        }
+        Ok(())
     }
 
     pub fn get_room(&self, room_id: &str) -> Result<Option<Room>> {

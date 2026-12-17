@@ -1,3 +1,4 @@
+pub mod bmad;
 pub mod cli_protocols;
 pub mod config;
 pub mod db;
