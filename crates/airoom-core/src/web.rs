@@ -976,6 +976,34 @@ async fn dispatch_api(
             let ports = runtime.list_serial_ports()?;
             Ok((200, serde_json::to_value(ports)?))
         }
+        ("GET", [a, b, c]) if a == "api" && b == "serial" && c == "monitor_supported" => {
+            Ok((200, json!(runtime.serial_monitor_supported())))
+        }
+        ("POST", [a, b, ws_id, d, e, f])
+            if a == "api" && b == "workspaces" && d == "serial" && e == "monitor" && f == "stop" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                session_id: String,
+            }
+            let req: Body = parse_json_body(body)?;
+            runtime.stop_serial_monitor(ws_id, &req.session_id).await?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("POST", [a, b, ws_id, d, e, f])
+            if a == "api" && b == "workspaces" && d == "serial" && e == "monitor" && f == "start" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                port_name: String,
+                baud_rate: u32,
+            }
+            let req: Body = parse_json_body(body)?;
+            let st = runtime
+                .start_serial_monitor(ws_id, &req.port_name, req.baud_rate)
+                .await?;
+            Ok((200, serde_json::to_value(st)?))
+        }
         ("POST", [a, b, ws_id, d, e])
             if a == "api" && b == "workspaces" && d == "serial" && e == "open" =>
         {

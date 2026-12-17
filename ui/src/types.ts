@@ -405,16 +405,21 @@ export interface SerialPortInfo {
 }
 
 export interface SerialLogEntry {
+  sequence: number;
+  hex?: string;
   timestamp: string;
   direction: 'rx' | 'tx' | 'sys' | string;
   data: string;
 }
 
 export interface SerialSessionStatus {
+  session_id: string;
+  virtual_port: string | null;
   workspace_id: string;
   port_name: string;
   baud_rate: number;
   connected: boolean;
+  disconnect_error?: { timed_out: boolean; message: string };
   owner_agent_id: string | null;
   recent_logs: SerialLogEntry[];
 }
@@ -524,7 +529,7 @@ export type RuntimeEvent =
   | { type: 'approval_requested'; approval: ApprovalRequest }
   | { type: 'approval_resolved'; workspace_id: string; approval_id: string; status: ApprovalStatus }
   | { type: 'room_updated'; workspace_id: string; room: Room }
-  | { type: 'serial_log'; workspace_id: string; port_name: string; entry: SerialLogEntry }
+  | { type: 'serial_log'; session_id: string; workspace_id: string; port_name: string; entry: SerialLogEntry }
   | { type: 'serial_status_changed'; status: SerialSessionStatus }
   | { type: 'terminal_output'; workspace_id: string; data: string }
   | { type: 'terminal_status_changed'; status: TerminalStatus }

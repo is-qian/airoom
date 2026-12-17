@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Cable,
+  Radio,
   Cpu,
   FolderTree,
   GitBranch,
@@ -26,6 +27,18 @@ import { GitChangesPanel } from './GitChangesPanel';
 import { ProjectTerminal } from './ProjectTerminal';
 import { ProjectTree } from './ProjectTree';
 
+const serialClock = new Intl.DateTimeFormat(undefined, {
+  hourCycle: 'h23',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
+function serialTime(timestamp: string) {
+  const date = new Date(timestamp);
+  return `${serialClock.format(date)}.${String(date.getMilliseconds()).padStart(3, '0')}`;
+}
+
 export type RightPanelTab = 'project' | 'changes' | 'terminal' | 'serial';
 
 interface RightPanelProps {
@@ -40,6 +53,10 @@ interface RightPanelProps {
   workspacePath: string;
   defaultPort: string | null;
   defaultBaudRate: number;
+  monitorSupported: boolean | null;
+  scanning: boolean;
+  portsFailed: boolean;
+  serialSyncFailed: boolean;
   serialPorts: SerialPortInfo[];
   serialStatus: SerialSessionStatus | null;
   terminalStatus: TerminalStatus | null;
@@ -49,7 +66,7 @@ interface RightPanelProps {
   room: Room | null;
   agents: Agent[];
   onRefreshPorts: () => void;
-  onOpenPort: (portName: string, baudRate: number) => Promise<void>;
+  onOpenPort: (portName: string, baudRate: number, monitor: boolean) => Promise<void>;
   onClosePort: () => Promise<void>;
   onWriteSerial: (data: string, hexMode: boolean, appendNewline: boolean) => Promise<void>;
   onSetControlLines: (dtr: boolean | null, rts: boolean | null) => Promise<void>;
@@ -70,6 +87,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   workspacePath,
   defaultPort,
   defaultBaudRate,
+  monitorSupported,
+  scanning,
+  portsFailed,
+  serialSyncFailed,
   serialPorts,
   serialStatus,
   terminalStatus,
@@ -103,50 +124,135 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [baudRate, setBaudRate] = useState(defaultBaudRate || 115200);
   const [txInput, setTxInput] = useState('');
   const [hexMode, setHexMode] = useState(false);
+  const requestSeq = useRef(0);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const logEndRef = useRef<HTMLDivElement>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+  const virtualPortRef = useRef<HTMLElement>(null);
+  const [pausedLogs, setPausedLogs] = useState<SerialSessionStatus['recent_logs'] | null>(null);
 
-  useEffect(() => {
-    if (serialStatus?.connected) {
+  const [copied, setCopied] = useState(false);
+  const [showHex, setShowHex] = useState(false);
+  const connected = !!serialStatus?.connected;
+  const disconnectError = !connected && serialStatus?.disconnect_error;
+  const monitoring = connected && !!serialStatus?.virtual_port;
+  const direct = connected && !monitoring;
+  const logs = pausedLogs ?? serialStatus?.recent_logs ?? [];
+  const omitted = (logs[logs.length - 1]?.sequence ?? 0) - logs.length;
+  const available = serialPorts.some((port) => port.port_name === selectedPort);
+  const canStart = !!workspaceId && available && !scanning && !serialSyncFailed;
+  const portIssue = portsFailed ? t.serialScanFailed
+    : connected ? null
+    : !serialPorts.length ? t.serialNoPorts
+    : selectedPort && !available ? t.serialMissingPort : null;
+  const canRetry = portIssue || monitorSupported === null || serialSyncFailed;
+
+  useLayoutEffect(() => {
+    // Invalidate callbacks even when the user switches away and back to the same workspace.
+    requestSeq.current++;
+    setBusy(false);
+  }, [workspaceId]);
+
+  useLayoutEffect(() => {
+    setSelectedPort(defaultPort ?? '');
+    setBaudRate(defaultBaudRate || 115200);
+    setErrorMsg(null);
+    setTxInput('');
+  }, [workspaceId, defaultPort, defaultBaudRate]);
+
+  useLayoutEffect(() => {
+    if (connected && serialStatus) {
       setSelectedPort(serialStatus.port_name);
       setBaudRate(serialStatus.baud_rate);
-    } else if (defaultPort) {
-      setSelectedPort(defaultPort);
-    } else if (serialPorts.length > 0 && !selectedPort) {
-      setSelectedPort(serialPorts[0].port_name);
+    } else if (serialPorts.length) {
+      setSelectedPort((prev) => prev || serialPorts[0].port_name);
     }
-  }, [defaultPort, serialPorts, serialStatus]);
+    setCopied(false);
+  }, [workspaceId, defaultPort, defaultBaudRate, serialPorts, connected, serialStatus?.session_id]);
 
-  useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [serialStatus?.recent_logs.length]);
+  useLayoutEffect(() => {
+    setPausedLogs(null);
+  }, [workspaceId, serialStatus?.session_id, panelMode, collapsed]);
 
-  const handleToggleConnect = async () => {
-    if (!workspaceId) return;
+  useLayoutEffect(() => {
+    const el = logRef.current;
+    if (!el || pausedLogs) return;
+    const follow = () => { el.scrollTop = el.scrollHeight; };
+    const observer = new ResizeObserver(follow);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [pausedLogs, panelMode, collapsed]);
+
+  useLayoutEffect(() => {
+    const el = logRef.current;
+    if (el && !pausedLogs) el.scrollTop = el.scrollHeight;
+  }, [serialStatus?.recent_logs, pausedLogs, showHex, panelMode, collapsed]);
+
+  const copyVirtualPort = async () => {
+    if (!serialStatus?.virtual_port) return;
+    const request = requestSeq.current;
+    const address = virtualPortRef.current;
     setErrorMsg(null);
+    try {
+      await navigator.clipboard.writeText(serialStatus.virtual_port);
+    } catch {
+      // Remote HTTP pages may only support copying selected text.
+      if (request !== requestSeq.current || !address || address !== virtualPortRef.current) return;
+      const selection = window.getSelection();
+      selection?.selectAllChildren(address);
+      if (!selection || !document.execCommand?.('copy')) {
+        setErrorMsg(t.virtualPortCopyFailed);
+        return;
+      }
+      selection.removeAllRanges();
+    }
+    if (request !== requestSeq.current || address !== virtualPortRef.current) return;
+    setCopied(true);
+    window.setTimeout(() => {
+      if (request === requestSeq.current) setCopied(false);
+    }, 2000);
+  };
+
+  const handleToggleConnect = async (monitor = false) => {
+    if (!workspaceId || busy) return;
+    const request = ++requestSeq.current;
+    setErrorMsg(null);
+    setCopied(false);
     setBusy(true);
     try {
       if (serialStatus?.connected) {
         await onClosePort();
-      } else if (selectedPort) {
-        await onOpenPort(selectedPort, baudRate);
+      } else if (canStart && (!monitor || monitorSupported)) {
+        await onOpenPort(selectedPort, baudRate, monitor);
       }
     } catch (err) {
-      setErrorMsg(String(err));
+      if (request === requestSeq.current) {
+        setErrorMsg(`${connected ? t.serialStopFailed : t.serialStartFailed} ${String(err)}`);
+      }
     } finally {
-      setBusy(false);
+      if (request === requestSeq.current) setBusy(false);
     }
   };
 
   const handleSend = async () => {
-    if (!txInput.trim() || !serialStatus?.connected) return;
+    if (!txInput.trim() || !direct) return;
+    const request = requestSeq.current;
     setErrorMsg(null);
     try {
       await onWriteSerial(txInput, hexMode, !hexMode);
-      setTxInput('');
+      if (request === requestSeq.current) setTxInput((prev) => prev === txInput ? '' : prev);
     } catch (err) {
-      setErrorMsg(String(err));
+      if (request === requestSeq.current) setErrorMsg(String(err));
+    }
+  };
+
+  const handleReset = async () => {
+    const request = requestSeq.current;
+    setErrorMsg(null);
+    try {
+      await onSetControlLines(false, true);
+    } catch (err) {
+      if (request === requestSeq.current) setErrorMsg(String(err));
     }
   };
 
@@ -269,7 +375,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   return (
     <aside
       style={{ width }}
-      className="shrink-0 min-w-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col overflow-hidden"
+      className={`shrink-0 min-w-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col ${panelMode === 'serial' ? 'overflow-y-auto' : 'overflow-hidden'}`}
     >
       <div className="p-2 border-b border-slate-800/80 flex items-center gap-1.5">
         <div className="flex-1 min-w-0 grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-slate-900/80">
@@ -326,8 +432,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           <button
             type="button"
             onClick={onRefreshPorts}
+            aria-label={t.rescanPorts}
+            disabled={scanning}
             title={t.rescanPorts}
-            className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+            className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-sky-400"
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
@@ -344,15 +452,17 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
       {panelMode === 'serial' ? (
         <>
-          <div className="p-3 border-b border-slate-800/80 space-y-2.5">
-        <div className="grid grid-cols-3 gap-1.5">
+          <div className="p-3 border-b border-slate-800/80 space-y-2.5 overflow-y-auto shrink-0 max-h-[65%] [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-sky-400">
+        <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-1.5">
           <select
+            aria-label={t.serialDevice}
             value={selectedPort}
             onChange={(e) => setSelectedPort(e.target.value)}
-            disabled={serialStatus?.connected}
-            className="col-span-2 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-200 outline-none truncate"
+            disabled={busy || connected}
+            className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-200 focus-visible:ring-2 focus-visible:ring-sky-400 truncate"
           >
             <option value="">{t.selectPort}</option>
+            {selectedPort && !available && <option disabled value={selectedPort}>{selectedPort}</option>}
             {serialPorts.map((p) => (
               <option key={p.port_name} value={p.port_name}>
                 {p.port_name} {p.description ? `(${p.description})` : ''}
@@ -360,12 +470,13 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             ))}
           </select>
           <select
+            aria-label={t.serialBaudRate}
             value={baudRate}
             onChange={(e) => setBaudRate(Number(e.target.value))}
-            disabled={serialStatus?.connected}
-            className="bg-slate-900 border border-slate-800 rounded-lg px-1.5 py-1 text-xs text-slate-200 outline-none"
+            disabled={busy || connected}
+            className="bg-slate-900 border border-slate-800 rounded-lg px-1.5 py-1 text-xs text-slate-200 focus-visible:ring-2 focus-visible:ring-sky-400"
           >
-            {[9600, 19200, 38400, 57600, 115200, 460800, 921600].map((b) => (
+            {[9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000, 1500000].map((b) => (
               <option key={b} value={b}>
                 {b}
               </option>
@@ -374,75 +485,136 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            disabled={busy || (!serialStatus?.connected && !selectedPort)}
-            onClick={() => void handleToggleConnect()}
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-              serialStatus?.connected
-                ? 'bg-rose-600/20 border border-rose-500/40 text-rose-300 hover:bg-rose-600/30'
-                : 'bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white'
-            }`}
-          >
-            {serialStatus?.connected ? (
-              <>
-                <PlugZap className="w-3.5 h-3.5" />
-                <span>{t.disconnectPort(serialStatus.port_name)}</span>
-              </>
-            ) : (
-              <>
-                <Plug className="w-3.5 h-3.5" />
-                <span>{t.connectPort}</span>
-              </>
-            )}
-          </button>
-
-          {serialStatus?.connected && (
-            <>
-              <button
-                type="button"
-                onClick={() => void onSetControlLines(false, true)}
-                title={t.rstTitle}
-                className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 cursor-pointer"
-              >
-                RST
+          {!monitoring && (
+            <button
+              type="button"
+              disabled={busy || (!direct && !canStart)}
+              onClick={() => void handleToggleConnect()}
+              className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-40 transition-colors ${
+                direct
+                  ? 'bg-rose-600/20 border border-rose-500/40 text-rose-300 hover:bg-rose-600/30'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+              }`}
+            >
+              {direct ? <PlugZap className="w-3.5 h-3.5 shrink-0" /> : <Plug className="w-3.5 h-3.5" />}
+              <span className="truncate">{direct ? t.disconnectPort(selectedPort) : t.connectPort}</span>
+            </button>
+          )}
+          {!direct && (
+            <button
+              type="button"
+              disabled={busy || (!monitoring && (!canStart || !monitorSupported))}
+              onClick={() => void handleToggleConnect(true)}
+              title={monitoring || monitorSupported ? t.monitorHint : undefined}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer border disabled:opacity-40 transition-colors ${
+                monitoring
+                  ? 'bg-rose-600/20 border-rose-500/40 text-rose-300 hover:bg-rose-600/30'
+                  : 'bg-sky-500/10 border-sky-500/40 text-sky-300 hover:bg-sky-500/20'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span>{monitoring ? t.stopListening : t.listenPort}</span>
+            </button>
+          )}
+          {direct && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleReset()}
+              title={t.rstTitle}
+              className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 cursor-pointer"
+            >
+              RST
+            </button>
+          )}
+        </div>
+        {!connected && monitorSupported && available && (
+          <p className="text-[11px] text-slate-400">{t.monitorHint}</p>
+        )}
+        {monitoring && (
+          <div className="rounded-lg bg-sky-950/40 border border-sky-700/40 px-2 py-1.5 text-[11px]">
+            <div className="flex items-center gap-2 text-sky-200">
+              <span>{t.virtualPort}</span>
+              <code ref={virtualPortRef} className="flex-1 select-all break-all">{serialStatus?.virtual_port}</code>
+              <button type="button" onClick={() => void copyVirtualPort()} className="text-sky-300 hover:text-white cursor-pointer">
+                {copied ? t.copied : t.copy}
               </button>
+            </div>
+            <p className="mt-1 text-slate-400">{t.monitorDirections}</p>
+          </div>
+        )}
+
+        <div role="status" className="text-[11px] text-amber-300 empty:hidden">
+          {serialSyncFailed && <p>{t.serialSyncFailed}</p>}
+          {scanning ? <p>{t.serialScanning}</p> : (
+            <>
+              {portIssue && <p>{portIssue}</p>}
+              {monitorSupported === null && <p>{t.serialCapabilityFailed}</p>}
+              {monitorSupported === false && <p>{t.monitorUnsupported}</p>}
             </>
           )}
         </div>
-
+        {canRetry && !scanning && (
+          <button type="button" onClick={onRefreshPorts} className="text-xs text-sky-300 underline cursor-pointer">
+            {t.serialRetry}
+          </button>
+        )}
         {errorMsg && (
-          <div className="text-[11px] text-rose-400 bg-rose-950/50 border border-rose-500/30 rounded-lg px-2 py-1 break-all">
+          <div role="alert" className="text-[11px] text-rose-400 bg-rose-950/50 border border-rose-500/30 rounded-lg px-2 py-1 break-all">
             {errorMsg}
           </div>
         )}
           </div>
 
           {/* Live Serial Terminal Logs */}
-          <div className="flex-1 min-h-0 flex flex-col border-b border-slate-800/80">
+          <div className="flex-1 flex flex-col border-b border-slate-800/80">
         <div className="px-3 py-1.5 bg-slate-900/60 border-b border-slate-800/60 flex items-center justify-between text-[11px] text-slate-300">
           <span className="flex items-center gap-1">
             <Terminal className="w-3 h-3" />
             <span>{t.serialMonitor}</span>
           </span>
-          <span>{serialStatus?.connected ? t.serialReady : t.serialDisconnected}</span>
+          <span>{monitoring ? t.listening : direct ? t.serialReady : t.serialDisconnected}</span>
+          {serialStatus?.virtual_port && (
+            <button type="button" aria-pressed={showHex} onClick={() => setShowHex(!showHex)}
+              className="px-1.5 rounded border border-slate-700 aria-pressed:text-amber-300 cursor-pointer">
+              HEX
+            </button>
+          )}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-2.5 bg-slate-950 font-mono text-[11px] space-y-1">
-          {!serialStatus || serialStatus.recent_logs.length === 0 ? (
+        {disconnectError && (
+          <div role="alert" className="max-h-20 overflow-y-auto px-3 py-1.5 text-xs text-rose-200 bg-rose-950/60 break-words">
+            {disconnectError.timed_out ? t.serialWriteTimeout : t.serialConnectionLost(disconnectError.message)}
+          </div>
+        )}
+        {pausedLogs && (
+          <button type="button" onClick={() => setPausedLogs(null)}
+            className="text-xs bg-sky-950 text-sky-200 py-1 hover:bg-sky-900 cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400">
+            {t.serialLatest}
+          </button>
+        )}
+        {omitted > 0 && <div className="px-2.5 pt-1 bg-slate-950 text-[11px] text-amber-400">{t.omittedLogs(omitted)}</div>}
+        <div
+          ref={logRef}
+          role="region"
+          aria-label={t.serialMonitor}
+          tabIndex={0}
+          onScroll={({ currentTarget: el }) => {
+            const atBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 4;
+            // Freeze the visible history even when the live buffer rolls over.
+            setPausedLogs(atBottom ? null : logs);
+          }}
+          className="flex-auto h-24 min-h-24 overflow-y-auto p-2.5 bg-slate-950 font-mono text-[11px] space-y-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400"
+        >
+          {logs.length === 0 ? (
             <div className="text-slate-400 text-center py-8">
               {t.serialEmptyHint}
             </div>
           ) : (
-            serialStatus.recent_logs.map((entry, idx) => (
-              <div key={idx} className="leading-snug break-all">
+            logs.map((entry) => (
+              <div key={entry.sequence} className="leading-snug break-all">
                 <span className="text-slate-400 mr-1.5">
-                  {new Date(entry.timestamp).toLocaleTimeString([], {
-                    hour12: false,
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit',
-                  })}
+                  {serialTime(entry.timestamp)}
                 </span>
                 <span
                   className={`mr-1.5 font-semibold ${
@@ -455,46 +627,47 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 >
                   [{entry.direction.toUpperCase()}]
                 </span>
-                <span className="text-slate-200">{entry.data}</span>
+                <span className="text-slate-200 whitespace-pre-wrap">{showHex && entry.hex ? entry.hex : entry.data}</span>
               </div>
             ))
           )}
-          <div ref={logEndRef} />
         </div>
 
-        {/* Manual Serial Send */}
-        <div className="p-2 bg-slate-900/50 border-t border-slate-800/60 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setHexMode((v) => !v)}
-            className={`px-1.5 py-1 rounded text-[10px] font-mono border cursor-pointer ${
-              hexMode
-                ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
-                : 'bg-slate-900 border-slate-700 text-slate-400'
-            }`}
-          >
-            {hexMode ? 'HEX' : 'TXT'}
-          </button>
-          <input
-            type="text"
-            value={txInput}
-            onChange={(e) => setTxInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void handleSend();
-            }}
-            disabled={!serialStatus?.connected}
-            placeholder={hexMode ? 'AA BB 01...' : t.serialSendPlaceholder}
-            className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs text-slate-200 placeholder-slate-600 outline-none"
-          />
-          <button
-            type="button"
-            disabled={!serialStatus?.connected || !txInput.trim()}
-            onClick={() => void handleSend()}
-            className="p-1.5 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white cursor-pointer"
-          >
-            <Send className="w-3 h-3" />
-          </button>
-        </div>
+        {!serialStatus?.virtual_port && (
+          <div className="p-2 bg-slate-900/50 border-t border-slate-800/60 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setHexMode((v) => !v)}
+              className={`px-1.5 py-1 rounded text-[10px] font-mono border cursor-pointer ${
+                hexMode
+                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                  : 'bg-slate-900 border-slate-700 text-slate-400'
+              }`}
+            >
+              {hexMode ? 'HEX' : 'TXT'}
+            </button>
+            <input
+              type="text"
+              value={txInput}
+              onChange={(e) => setTxInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleSend();
+              }}
+              disabled={!serialStatus?.connected}
+              placeholder={hexMode ? 'AA BB 01...' : t.serialSendPlaceholder}
+              className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs text-slate-200 placeholder-slate-600 outline-none"
+            />
+            <button
+              type="button"
+              disabled={!serialStatus?.connected || !txInput.trim()}
+              aria-label={t.serialSend}
+              onClick={() => void handleSend()}
+              className="p-1.5 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white cursor-pointer"
+            >
+              <Send className="w-3 h-3" />
+            </button>
+          </div>
+        )}
           </div>
         </>
       ) : panelMode === 'changes' && workspaceId ? (
@@ -534,7 +707,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       ) : null}
 
       {/* Room Member Permissions Overview */}
-      <div className="p-3 max-h-56 overflow-y-auto space-y-2">
+      <div className={`p-3 max-h-56 overflow-y-auto space-y-2 ${panelMode === 'serial' ? 'min-h-12' : ''}`}>
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
           <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
           <span>{t.memberPermissionsTitle}</span>

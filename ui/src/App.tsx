@@ -7,6 +7,7 @@ import {
   setRemoteToken,
 } from './api';
 import { ActivitySync, applyActivityEvent, summarizeActivity } from './agentActivity';
+import { appendSerialLogs, SerialSync, type SerialEvent } from './serialSession';
 import { ROOM_MESSAGE_LIMIT } from './inputHistory';
 import { getNextLang, getT, normalizeLang } from './i18n';
 import {
@@ -187,6 +188,12 @@ export const App: React.FC = () => {
   const [messagesByRoom, setMessagesByRoom] = useState<Record<string, Message[]>>({});
   const [draftsByPaneRoom, setDraftsByPaneRoom] = useState<Record<string, string>>({});
   const [globalConfig, setGlobalConfig] = useState<GlobalConfig | null>(null);
+  const [monitorSupported, setMonitorSupported] = useState<boolean | null>(null);
+  const [portsFailed, setPortsFailed] = useState(false);
+  const [serialSyncFailed, setSerialSyncFailed] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const scanSeq = useRef(0);
+  const [serialSync] = useState(() => new SerialSync());
   const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
   const [serialStatus, setSerialStatus] = useState<SerialSessionStatus | null>(null);
   const [terminalStatusByWs, setTerminalStatusByWs] = useState<
@@ -322,14 +329,50 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const refreshPorts = useCallback(async () => {
+    const seq = ++scanSeq.current;
+    setScanning(true);
+    const [ports, supported] = await Promise.allSettled([
+      api.listSerialPorts(),
+      api.serialMonitorSupported(),
+    ]);
+    if (scanSeq.current !== seq) return;
+    setPortsFailed(ports.status === 'rejected');
+    setSerialPorts(ports.status === 'fulfilled' ? ports.value : []);
+    setMonitorSupported(supported.status === 'fulfilled' ? supported.value : null);
+    setScanning(false);
+  }, []);
+
+  const refreshSerial = useCallback(async (wsId: string, request = api.getWorkspaceSnapshot(wsId)) => {
+    const read = serialSync.begin(wsId);
+    try {
+      const snap = await request;
+      if (snap.workspace.id !== wsId) {
+        serialSync.cancel(read);
+        return;
+      }
+      const status = serialSync.finish(read, activeWsRef.current, snap.serial_status);
+      if (status === undefined) return;
+      setSerialStatus(status);
+      setSerialSyncFailed(false);
+    } catch {
+      if (serialSync.cancel(read) && activeWsRef.current === wsId) setSerialSyncFailed(true);
+    }
+  }, [serialSync]);
+
   const refreshAgentActivity = useCallback(async (reconnected = false) => {
     const wsId = activeWsRef.current;
-    if (!wsId || getDemoScene() || activitySync.isReading(wsId)) return;
+    if (!wsId || getDemoScene()) return;
     try {
       if (reconnected) {
-        const snap = await activitySync.read(wsId, api.getWorkspaceSnapshot);
+        const request = api.getWorkspaceSnapshot(wsId);
+        void refreshSerial(wsId, request);
+        void refreshPorts();
+        if (activitySync.isReading(wsId)) return;
+        const snap = await activitySync.read(wsId, () => request);
         if (snap) setSnapshot((prev) => prev?.workspace.id === wsId ? snap : prev);
       } else {
+        if (activitySync.isReading(wsId)) return;
         const activity = await activitySync.read(wsId, api.getWorkspaceActivity);
         if (activity) {
           setSnapshot((prev) => {
@@ -345,7 +388,7 @@ export const App: React.FC = () => {
     } catch {
       // Keep the last known state until the next refresh.
     }
-  }, [activitySync]);
+  }, [activitySync, refreshPorts, refreshSerial]);
 
   useEffect(() => {
     if (!activeWorkspaceId || remoteAuthRequired || getDemoScene()) return;
@@ -370,13 +413,28 @@ export const App: React.FC = () => {
     clearSidebarTarget();
     const searchSeq = sidebarRequest.current;
     setInsertTextRequest(null);
-    const snap = await activitySync.read(wsId, api.getWorkspaceSnapshot);
-    if (!snap || seq !== loadSeqRef.current) return;
-    if (preferredRoomId && searchSeq !== sidebarRequest.current) return;
+    const switching = wsId !== activeWsRef.current;
+    const read = switching ? serialSync.begin(wsId) : null;
+    let snap: WorkspaceSnapshot | undefined;
+    try {
+      const request = api.getWorkspaceSnapshot(wsId);
+      if (!switching) void refreshSerial(wsId, request);
+      snap = await activitySync.read(wsId, () => request);
+      if (!snap || snap.workspace.id !== wsId || seq !== loadSeqRef.current) return;
+      if (preferredRoomId && searchSeq !== sidebarRequest.current) return;
 
+      if (read) {
+        const status = serialSync.finish(read, wsId, snap.serial_status);
+        serialSync.invalidate(activeWsRef.current);
+        activeWsRef.current = wsId;
+        setSerialStatus(status ?? null);
+        setSerialSyncFailed(status === undefined);
+      }
+    } finally {
+      if (read) serialSync.cancel(read);
+    }
     setSnapshot(snap);
     setActiveWorkspaceId(wsId);
-    setSerialStatus(snap.serial_status);
     saveStoredValue(LAST_WORKSPACE_STORAGE_KEY, wsId);
 
     const savedRoomId = lastRoomByWsRef.current[wsId];
@@ -436,16 +494,7 @@ export const App: React.FC = () => {
     } else {
       setMessagesByRoom({});
     }
-  }, [clearRoomUnread, rememberWorkspaceRoom, activitySync, clearSidebarTarget]);
-
-  const refreshPorts = useCallback(async () => {
-    try {
-      const ports = await api.listSerialPorts();
-      setSerialPorts(ports);
-    } catch {
-      // Ignore enumeration issues on systems without serial ports
-    }
-  }, []);
+  }, [clearRoomUnread, rememberWorkspaceRoom, activitySync, clearSidebarTarget, refreshSerial, serialSync]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -484,6 +533,7 @@ export const App: React.FC = () => {
       setSnapshot(DEMO_SNAPSHOT);
       setActiveWorkspaceId(DEMO_WORKSPACES[0].id);
       setSerialPorts(DEMO_SERIAL_PORTS);
+      setMonitorSupported(false);
       setSerialStatus(DEMO_SERIAL_STATUS);
       setUnreadByWsAndRoom({
         'ws-esp32': demoScene === 'dm' ? { 'rm-group-all': 3, 'rm-group-uart': 1 } : { 'rm-group-uart': 2 },
@@ -550,6 +600,8 @@ export const App: React.FC = () => {
     };
     void init();
 
+    let logTimer: number | undefined;
+    let pendingLogs: SerialEvent[] = [];
     let unlistenEvents: (() => void) | undefined;
     let unlistenSwitch: (() => void) | undefined;
 
@@ -572,8 +624,12 @@ export const App: React.FC = () => {
         }
 
         if (ev.type === 'serial_status_changed') {
-          if (ev.status.workspace_id === activeWsRef.current) {
-            setSerialStatus(ev.status.connected ? ev.status : null);
+          if (serialSync.statusChanged(ev.status, activeWsRef.current)) {
+            setSerialSyncFailed(false);
+            setSerialStatus((prev) => {
+              if (!ev.status.connected && prev && prev.session_id !== ev.status.session_id) return prev;
+              return ev.status;
+            });
           }
           return;
         }
@@ -597,12 +653,18 @@ export const App: React.FC = () => {
         }
 
         if (ev.type === 'serial_log') {
+          serialSync.record(ev);
           if (ev.workspace_id === activeWsRef.current) {
-            setSerialStatus((prev) =>
-              prev
-                ? { ...prev, recent_logs: [...prev.recent_logs.slice(-299), ev.entry] }
-                : prev,
-            );
+            pendingLogs.push(ev);
+            if (pendingLogs.length > 300) pendingLogs.shift();
+            if (logTimer === undefined) {
+              logTimer = window.setTimeout(() => {
+                const batch = pendingLogs;
+                pendingLogs = [];
+                logTimer = undefined;
+                setSerialStatus((prev) => appendSerialLogs(prev, batch));
+              }, 40);
+            }
           }
           return;
         }
@@ -791,10 +853,11 @@ export const App: React.FC = () => {
 
     return () => {
       unsubAuth();
+      window.clearTimeout(logTimer);
       unlistenEvents?.();
       unlistenSwitch?.();
     };
-  }, [loadWorkspace, refreshPorts, bumpRoomUnread, activitySync, refreshAgentActivity, remoteAuthRequired]);
+  }, [loadWorkspace, refreshPorts, bumpRoomUnread, activitySync, refreshAgentActivity, remoteAuthRequired, serialSync]);
 
   const lang = useMemo(() => normalizeLang(globalConfig?.language), [globalConfig?.language]);
   const t = getT(lang);
@@ -1479,6 +1542,10 @@ export const App: React.FC = () => {
         workspacePath={snapshot?.workspace.path ?? ''}
         defaultPort={snapshot?.workspace.default_serial_port ?? null}
         defaultBaudRate={snapshot?.workspace.default_baud_rate ?? 115200}
+        monitorSupported={monitorSupported}
+        scanning={scanning}
+        portsFailed={portsFailed}
+        serialSyncFailed={serialSyncFailed}
         serialPorts={serialPorts}
         serialStatus={serialStatus}
         terminalStatus={
@@ -1501,16 +1568,40 @@ export const App: React.FC = () => {
         }}
         room={activeRoom}
         agents={snapshot?.agents ?? []}
-        onRefreshPorts={() => void refreshPorts()}
-        onOpenPort={async (port, baud) => {
+        onRefreshPorts={() => {
+          void refreshPorts();
+          if (activeWorkspaceId && serialSyncFailed) void refreshSerial(activeWorkspaceId);
+        }}
+        onOpenPort={async (port, baud, monitor) => {
           if (!activeWorkspaceId) return;
-          const st = await api.openSerialPort(activeWorkspaceId, port, baud);
-          setSerialStatus(st);
+          const revision = serialSync.revision;
+          const open = monitor ? api.startSerialMonitor : api.openSerialPort;
+          const st = await open(activeWorkspaceId, port, baud);
+          if (activeWsRef.current === activeWorkspaceId && revision === serialSync.revision) {
+            serialSync.invalidate(activeWorkspaceId);
+            setSerialSyncFailed(false);
+            setSerialStatus(st);
+          }
         }}
         onClosePort={async () => {
-          if (!activeWorkspaceId) return;
-          await api.closeSerialPort(activeWorkspaceId);
-          setSerialStatus(null);
+          if (!activeWorkspaceId || !serialStatus?.connected) return;
+          const revision = serialSync.revision;
+          try {
+            if (serialStatus.virtual_port) {
+              await api.stopSerialMonitor(activeWorkspaceId, serialStatus.session_id);
+            } else {
+              await api.closeSerialPort(activeWorkspaceId);
+            }
+          } catch (err) {
+            if (activeWsRef.current !== activeWorkspaceId || serialSync.revision !== revision) return;
+            await refreshSerial(activeWorkspaceId);
+            throw err;
+          }
+          if (activeWsRef.current !== activeWorkspaceId || serialSync.revision !== revision) return;
+          serialSync.invalidate(activeWorkspaceId);
+          setSerialStatus((prev) => prev?.session_id === serialStatus.session_id
+            ? { ...prev, connected: false }
+            : prev);
         }}
         onWriteSerial={async (data, hex, nl) => {
           if (!activeWorkspaceId) return;

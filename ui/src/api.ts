@@ -635,6 +635,30 @@ export const api = {
       ? invoke<SerialPortInfo[]>('list_serial_ports')
       : apiFetch<SerialPortInfo[]>('/api/serial/ports'),
 
+  serialMonitorSupported: () =>
+    isTauriEnv()
+      ? invoke<boolean>('serial_monitor_supported')
+      : apiFetch<boolean>('/api/serial/monitor_supported'),
+
+  startSerialMonitor: (workspaceId: string, portName: string, baudRate: number) =>
+    isTauriEnv()
+      ? invoke<SerialSessionStatus>('start_serial_monitor', { workspaceId, portName, baudRate })
+      : apiFetch<SerialSessionStatus>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/serial/monitor/start`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ port_name: portName, baud_rate: baudRate }),
+          },
+        ),
+
+  stopSerialMonitor: (workspaceId: string, sessionId: string) =>
+    isTauriEnv()
+      ? invoke<void>('stop_serial_monitor', { workspaceId, sessionId })
+      : apiFetch<void>(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/serial/monitor/stop`,
+          { method: 'POST', body: JSON.stringify({ session_id: sessionId }) },
+        ),
+
   openSerialPort: (workspaceId: string, portName: string, baudRate: number) =>
     isTauriEnv()
       ? invoke<SerialSessionStatus>('open_serial_port', { workspaceId, portName, baudRate })

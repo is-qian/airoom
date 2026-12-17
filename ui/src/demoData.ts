@@ -363,6 +363,8 @@ export const DEMO_SERIAL_PORTS: SerialPortInfo[] = [
 ];
 
 export const DEMO_SERIAL_STATUS: SerialSessionStatus = {
+  session_id: 'demo',
+  virtual_port: null,
   workspace_id: 'ws-esp32',
   port_name: '/dev/ttyUSB0',
   baud_rate: 115200,
@@ -370,21 +372,25 @@ export const DEMO_SERIAL_STATUS: SerialSessionStatus = {
   owner_agent_id: 'ag-bob',
   recent_logs: [
     {
+      sequence: 1,
       timestamp: '2026-12-09T16:14:10Z',
       direction: 'sys',
       data: 'Connected to /dev/ttyUSB0 @ 115200 bps',
     },
     {
+      sequence: 2,
       timestamp: '2026-12-09T16:14:22Z',
       direction: 'rx',
       data: '[BOOT] ESP32-S3 Sensor Node v2.4.1',
     },
     {
+      sequence: 3,
       timestamp: '2026-12-09T16:14:25Z',
       direction: 'tx',
       data: 'AT+PING',
     },
     {
+      sequence: 4,
       timestamp: '2026-12-09T16:14:26Z',
       direction: 'rx',
       data: '+PONG temp=26.4C crc=0x4A1F',

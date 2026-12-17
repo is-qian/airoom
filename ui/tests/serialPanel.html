@@ -1,0 +1,124 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Serial panel regression tests</title>
+<main style="display:flex"></main>
+<output>Running…</output>
+<script type="module">
+  import { createElement } from 'react';
+  import { flushSync } from 'react-dom';
+  import { createRoot } from 'react-dom/client';
+  import { RightPanel } from '../src/components/RightPanel';
+  import { getT } from '../src/i18n';
+  import '../src/index.css';
+
+  const host = document.querySelector('main');
+  const root = createRoot(host);
+  const output = document.querySelector('output');
+  const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const button = label => [...host.querySelectorAll('button')].find(b => b.textContent === label);
+  const alertText = () => host.querySelector('[role=alert]')?.textContent;
+  const jobs = [];
+  const request = (...args) => new Promise((resolve, reject) => jobs.push({ args, resolve, reject }));
+  const agents = [1, 2, 3, 4].map(id => ({ id, name: 'Agent ' + id, can_use_serial: true }));
+  const base = {
+    requestedTab: { seq: 1, tab: 'serial' }, lang: 'zh-CN', width: 240,
+    workspaceId: 'a', defaultPort: 'SIM1', defaultBaudRate: 1500000,
+    serialPorts: [{ port_name: 'SIM1' }, { port_name: 'SIM2' }],
+    agents, room: { member_ids: agents.map(a => a.id) },
+    monitorSupported: true, onOpenPort: request, onClosePort: request,
+  };
+  const monitor = {
+    workspace_id: 'a', session_id: 'session', connected: true, virtual_port: 'PTY',
+    port_name: 'SIM1', baud_rate: 1500000,
+    recent_logs: Array.from({ length: 300 }, (_, i) => ({
+      sequence: i + 101, timestamp: '2026-01-01T00:00:00Z', direction: i % 2 ? 'rx' : 'tx',
+      data: 'TEST', hex: '54 45 53 54',
+    })),
+  };
+
+  function check(ok, message) {
+    if (!ok) throw new Error(message);
+  }
+
+  async function render(props, height = 480) {
+    host.style.height = height + 'px';
+    flushSync(() => root.render(createElement(RightPanel, { ...base, ...props })));
+    await frame();
+  }
+
+  async function switchWorkspace(stopping, failure, returnToFirst) {
+    const t = getT(base.lang);
+    await render({ serialStatus: stopping ? monitor : null });
+    button(stopping ? t.stopListening : t.listenPort).click();
+    const old = jobs.shift();
+    await render({ workspaceId: 'b', defaultPort: 'SIM2' });
+    check(!button(t.listenPort).disabled && !alertText(), 'Previous workspace still busy or in error');
+    if (returnToFirst) await render({});
+    button(t.connectPort).click();
+    const current = jobs.shift();
+    check(current.args[0] === (returnToFirst ? 'SIM1' : 'SIM2'), 'Wrong port after switch');
+    check(current.args[1] === 1500000 && current.args[2] === false, 'Wrong connection parameters');
+    if (!stopping) check(old.args[1] === 1500000 && old.args[2] === true, 'Wrong monitor parameters');
+    if (failure) old.reject('old error');
+    else old.resolve();
+    await frame();
+    check(button(t.listenPort).disabled && !alertText(), 'Old request changed current feedback');
+    current.reject('current error');
+    await frame();
+    check(!button(t.listenPort).disabled && alertText()?.includes('current error'), 'Missing current error');
+  }
+
+  async function checkLayout(lang, width, height) {
+    const t = getT(lang);
+    const props = { lang, width, serialStatus: monitor };
+    await render(props, height);
+    const logs = host.querySelector('[role=region]');
+    const checkLatest = data => {
+      const row = logs.lastElementChild;
+      const bounds = logs.getBoundingClientRect();
+      const rect = row.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + 1, rect.top + 1);
+      check(row.textContent.includes(data) && row.contains(hit) && rect.top >= bounds.top &&
+        rect.bottom <= Math.min(bounds.bottom, host.getBoundingClientRect().bottom),
+        `Clipped or stale log at ${lang} ${width} × ${height}`);
+    };
+    checkLatest('TEST');
+    button('HEX').click();
+    await frame();
+    checkLatest('54 45 53 54');
+    logs.scrollTop = 1000;
+    await frame();
+    const position = logs.scrollTop;
+    const entry = { ...monitor.recent_logs[0], sequence: 401, data: 'NEXT', hex: '4E 45 58 54' };
+    const updated = { ...monitor, recent_logs: [...monitor.recent_logs.slice(1), entry] };
+    await render({ ...props, serialStatus: updated }, height);
+    check(logs.lastElementChild.textContent.includes('54 45 53 54'), 'Paused logs changed');
+    const end = { ...updated, connected: false, disconnect_error: { message: 'EOF', timed_out: false } };
+    await render({ ...props, serialStatus: end }, height);
+    check(logs.scrollTop === position && alertText()?.includes('EOF'), 'Paused disconnect lost context');
+    button(t.serialLatest).click();
+    await frame();
+    checkLatest('4E 45 58 54');
+    button('HEX').click();
+    await frame();
+    checkLatest('NEXT');
+  }
+
+  try {
+    for (const back of [false, true]) {
+      await switchWorkspace(false, false, back);
+      await switchWorkspace(false, true, back);
+      await switchWorkspace(true, true, back);
+    }
+    await render({ workspaceId: 'b', defaultPort: 'SIM2' });
+    for (const lang of ['zh-CN', 'en']) {
+      for (const width of [240, 320]) {
+        for (const height of [480, 520, 560, 600, 640]) await checkLayout(lang, width, height);
+      }
+    }
+    output.textContent = 'PASS';
+  } catch (error) {
+    output.textContent = 'FAIL ' + error;
+    throw error;
+  }
+</script>

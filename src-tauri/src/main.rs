@@ -782,6 +782,38 @@ fn close_terminal(
 }
 
 #[tauri::command]
+fn serial_monitor_supported(state: State<'_, DesktopState>) -> bool {
+    state.runtime.serial_monitor_supported()
+}
+
+#[tauri::command]
+async fn start_serial_monitor(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    port_name: String,
+    baud_rate: u32,
+) -> Result<SerialSessionStatus, String> {
+    state
+        .runtime
+        .start_serial_monitor(&workspace_id, &port_name, baud_rate)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stop_serial_monitor(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    session_id: String,
+) -> Result<(), String> {
+    state
+        .runtime
+        .stop_serial_monitor(&workspace_id, &session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn open_serial_port(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -1120,8 +1152,15 @@ fn main() {
             }
             let mut rx = rt_for_events.subscribe();
             tauri::async_runtime::spawn(async move {
-                while let Ok(ev) = rx.recv().await {
-                    let _ = handle.emit("airoom://event", &ev);
+                use tokio::sync::broadcast::error::RecvError;
+                loop {
+                    match rx.recv().await {
+                        Ok(ev) => {
+                            let _ = handle.emit("airoom://event", &ev);
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    }
                 }
             });
 
@@ -1198,6 +1237,9 @@ fn main() {
             cancel_agent_trace,
             clear_agent_traces,
             list_serial_ports,
+            serial_monitor_supported,
+            start_serial_monitor,
+            stop_serial_monitor,
             open_serial_port,
             close_serial_port,
             write_serial_port,

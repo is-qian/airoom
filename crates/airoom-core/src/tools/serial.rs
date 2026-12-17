@@ -1,12 +1,22 @@
 use crate::error::{AiRoomError, Result};
-use crate::models::{RuntimeEvent, SerialLogEntry, SerialPortInfo, SerialSessionStatus};
+use crate::models::{
+    RuntimeEvent, SerialDisconnectError, SerialLogEntry, SerialPortInfo, SerialSessionStatus,
+};
 use chrono::Utc;
-use dashmap::DashMap;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_serial::{SerialPort, SerialPortBuilderExt, SerialPortType, SerialStream};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[cfg(target_os = "linux")]
+mod monitor;
+#[cfg(target_os = "linux")]
+use monitor::VirtualPort;
+#[cfg(not(target_os = "linux"))]
+type VirtualPort = ();
 
 const MAX_LOG_ENTRIES: usize = 300;
 
@@ -21,32 +31,95 @@ enum SerialActorCmd {
         rts: Option<bool>,
         reply: oneshot::Sender<Result<()>>,
     },
-    Close,
+}
+
+struct Session {
+    status: Mutex<SerialSessionStatus>,
+    event_tx: broadcast::Sender<RuntimeEvent>,
+}
+
+impl Session {
+    fn log(&self, direction: &str, data: String, hex: Option<String>) {
+        let mut status = self.status.lock().unwrap();
+        let entry = SerialLogEntry {
+            sequence: status
+                .recent_logs
+                .back()
+                .map_or(1, |last| last.sequence + 1),
+            timestamp: Utc::now().to_rfc3339(),
+            direction: direction.into(),
+            data,
+            hex,
+        };
+        if status.recent_logs.len() == MAX_LOG_ENTRIES {
+            status.recent_logs.pop_front();
+        }
+        status.recent_logs.push_back(entry.clone());
+        let _ = self.event_tx.send(RuntimeEvent::SerialLog {
+            session_id: status.session_id.clone(),
+            workspace_id: status.workspace_id.clone(),
+            port_name: status.port_name.clone(),
+            entry,
+        });
+    }
+
+    fn publish(&self, connected: bool, error: Option<std::io::Error>) -> SerialSessionStatus {
+        let mut status = self.status.lock().unwrap();
+        status.connected = connected;
+        status.disconnect_error = error.map(|e| SerialDisconnectError {
+            timed_out: e.kind() == std::io::ErrorKind::TimedOut,
+            message: e.to_string(),
+        });
+        let _ = self.event_tx.send(RuntimeEvent::SerialStatusChanged {
+            status: status.clone(),
+        });
+        status.clone()
+    }
 }
 
 struct ActivePort {
-    workspace_id: String,
-    port_name: String,
-    baud_rate: u32,
-    owner_agent_id: Option<String>,
+    session: Arc<Session>,
+    device_id: Option<u64>,
+    virtual_id: Option<u64>,
     cmd_tx: mpsc::Sender<SerialActorCmd>,
-    logs: Arc<Mutex<VecDeque<SerialLogEntry>>>,
+    stop: CancellationToken,
+    finished: CancellationToken,
+}
+
+// A device can have several paths, including persistent serial aliases.
+#[cfg(unix)]
+fn device_id(name: &str) -> Option<u64> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let metadata = std::fs::metadata(name).ok()?;
+    metadata
+        .file_type()
+        .is_char_device()
+        .then(|| metadata.rdev())
+}
+
+#[cfg(not(unix))]
+fn device_id(_: &str) -> Option<u64> {
+    None
+}
+
+impl Drop for ActivePort {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
 }
 
 #[derive(Clone)]
 pub struct SerialManager {
-    /// Keyed by workspace_id
-    by_workspace: Arc<DashMap<String, ActivePort>>,
-    /// Global physical port ownership lock: port_name -> workspace_id
-    port_locks: Arc<DashMap<String, String>>,
+    by_workspace: Arc<Mutex<HashMap<String, ActivePort>>>,
+    opening: Arc<tokio::sync::Mutex<()>>,
     event_tx: broadcast::Sender<RuntimeEvent>,
 }
 
 impl SerialManager {
     pub fn new(event_tx: broadcast::Sender<RuntimeEvent>) -> Self {
         Self {
-            by_workspace: Arc::new(DashMap::new()),
-            port_locks: Arc::new(DashMap::new()),
+            by_workspace: Default::default(),
+            opening: Default::default(),
             event_tx,
         }
     }
@@ -87,17 +160,11 @@ impl SerialManager {
     }
 
     pub fn status_for_workspace(&self, workspace_id: &str) -> Option<SerialSessionStatus> {
-        self.by_workspace.get(workspace_id).map(|entry| {
-            let logs = entry.logs.lock().unwrap();
-            SerialSessionStatus {
-                workspace_id: entry.workspace_id.clone(),
-                port_name: entry.port_name.clone(),
-                baud_rate: entry.baud_rate,
-                connected: true,
-                owner_agent_id: entry.owner_agent_id.clone(),
-                recent_logs: logs.iter().cloned().collect(),
-            }
-        })
+        self.by_workspace
+            .lock()
+            .unwrap()
+            .get(workspace_id)
+            .map(|port| port.session.status.lock().unwrap().clone())
     }
 
     pub async fn open_port(
@@ -107,32 +174,90 @@ impl SerialManager {
         baud_rate: u32,
         owner_agent_id: Option<String>,
     ) -> Result<SerialSessionStatus> {
-        // Ensure the physical port is not already locked by another workspace
-        if let Some(holder) = self.port_locks.get(port_name) {
-            if holder.value() != workspace_id {
+        self.open(workspace_id, port_name, baud_rate, owner_agent_id, false)
+            .await
+    }
+
+    pub async fn start_monitor(
+        &self,
+        workspace_id: &str,
+        port_name: &str,
+        baud_rate: u32,
+    ) -> Result<SerialSessionStatus> {
+        if port_name.trim().is_empty() || baud_rate == 0 {
+            return Err(AiRoomError::InvalidInput(
+                "Select a port and a positive baud rate".into(),
+            ));
+        }
+        self.open(workspace_id, port_name, baud_rate, None, true)
+            .await
+    }
+
+    fn check_port(&self, workspace_id: &str, name: &str) -> Result<()> {
+        let device = device_id(name);
+        for (id, port) in self.by_workspace.lock().unwrap().iter() {
+            let state = port.session.status.lock().unwrap();
+            let same_device =
+                state.port_name == name || (device.is_some() && device == port.device_id);
+            if (id != workspace_id && same_device)
+                || state.virtual_port.as_deref() == Some(name)
+                || (device.is_some() && device == port.virtual_id)
+            {
                 return Err(AiRoomError::Permission(format!(
-                    "Serial port {port_name} is currently locked by another workspace ({})",
-                    holder.value()
+                    "Serial port {name} is already in use"
                 )));
             }
         }
-
-        // If this workspace already had a different port open, close it first
-        if let Some(existing) = self.by_workspace.get(workspace_id) {
-            if existing.port_name == port_name && existing.baud_rate == baud_rate {
-                return Ok(self.status_for_workspace(workspace_id).unwrap());
-            }
-        }
-        self.close_port(workspace_id).await;
-
-        let stream = tokio_serial::new(port_name, baud_rate)
-            .open_native_async()
-            .map_err(|e| AiRoomError::Serial(format!("Failed to open {port_name} @ {baud_rate}: {e}")))?;
-
-        self.install_stream(workspace_id, port_name, baud_rate, owner_agent_id, stream)
+        Ok(())
     }
 
-    /// Installs an already-opened SerialStream (also used by unit tests with PTY pairs).
+    async fn open(
+        &self,
+        workspace_id: &str,
+        port_name: &str,
+        baud_rate: u32,
+        owner: Option<String>,
+        monitor: bool,
+    ) -> Result<SerialSessionStatus> {
+        let _guard = self.opening.lock().await;
+        self.check_port(workspace_id, port_name)?;
+        if let Some(existing) = self.status_for_workspace(workspace_id) {
+            if monitor || existing.virtual_port.is_some() {
+                return Err(AiRoomError::Serial(
+                    "Stop the active serial session first".into(),
+                ));
+            }
+            if existing.port_name == port_name && existing.baud_rate == baud_rate {
+                return Ok(existing);
+            }
+            self.close_port(workspace_id).await;
+        }
+
+        let proxy: Option<(String, VirtualPort)> = if monitor {
+            #[cfg(target_os = "linux")]
+            {
+                Some(monitor::create()?)
+            }
+            #[cfg(not(target_os = "linux"))]
+            return Err(AiRoomError::Serial(
+                "Serial monitoring requires a Linux host".into(),
+            ));
+        } else {
+            None
+        };
+        if proxy.as_ref().is_some_and(|(name, _)| {
+            name == port_name || device_id(name).is_some_and(|id| Some(id) == device_id(port_name))
+        }) {
+            return Err(AiRoomError::Serial("Selected port no longer exists".into()));
+        }
+        let stream = tokio_serial::new(port_name, baud_rate)
+            .open_native_async()
+            .map_err(|e| {
+                AiRoomError::Serial(format!("Failed to open {port_name} @ {baud_rate}: {e}"))
+            })?;
+        self.install(workspace_id, port_name, baud_rate, owner, stream, proxy)
+    }
+
     pub fn install_stream(
         &self,
         workspace_id: &str,
@@ -141,79 +266,142 @@ impl SerialManager {
         owner_agent_id: Option<String>,
         stream: SerialStream,
     ) -> Result<SerialSessionStatus> {
-        self.port_locks
-            .insert(port_name.to_string(), workspace_id.to_string());
+        let _guard = self
+            .opening
+            .try_lock()
+            .map_err(|_| AiRoomError::Serial("Serial port opening".into()))?;
+        self.check_port(workspace_id, port_name)?;
+        self.install(
+            workspace_id,
+            port_name,
+            baud_rate,
+            owner_agent_id,
+            stream,
+            None,
+        )
+    }
 
-        let (cmd_tx, cmd_rx) = mpsc::channel::<SerialActorCmd>(32);
-        let logs = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_ENTRIES)));
-
-        let sys_entry = SerialLogEntry {
-            timestamp: Utc::now().to_rfc3339(),
-            direction: "sys".to_string(),
-            data: format!("Connected to {port_name} @ {baud_rate} bps"),
-        };
-        push_log(&logs, sys_entry.clone());
-        let _ = self.event_tx.send(RuntimeEvent::SerialLog {
-            workspace_id: workspace_id.to_string(),
-            port_name: port_name.to_string(),
-            entry: sys_entry,
-        });
-
-        let logs_bg = Arc::clone(&logs);
-        let ws_id = workspace_id.to_string();
-        let p_name = port_name.to_string();
-        let tx_bg = self.event_tx.clone();
-        let by_ws_bg = Arc::clone(&self.by_workspace);
-        let locks_bg = Arc::clone(&self.port_locks);
-
-        tokio::spawn(async move {
-            run_serial_actor(
-                ws_id,
-                p_name,
-                stream,
-                cmd_rx,
-                logs_bg,
-                tx_bg,
-                by_ws_bg,
-                locks_bg,
-            )
-            .await;
-        });
-
-        self.by_workspace.insert(
-            workspace_id.to_string(),
-            ActivePort {
-                workspace_id: workspace_id.to_string(),
-                port_name: port_name.to_string(),
+    fn install(
+        &self,
+        workspace_id: &str,
+        port_name: &str,
+        baud_rate: u32,
+        owner_agent_id: Option<String>,
+        stream: SerialStream,
+        proxy: Option<(String, VirtualPort)>,
+    ) -> Result<SerialSessionStatus> {
+        let virtual_id = proxy.as_ref().and_then(|(name, _)| device_id(name));
+        let device_id = device_id(port_name);
+        let mut ports = self.by_workspace.lock().unwrap();
+        if ports.contains_key(workspace_id) {
+            return Err(AiRoomError::Serial("Serial session already active".into()));
+        }
+        let session = Arc::new(Session {
+            event_tx: self.event_tx.clone(),
+            status: Mutex::new(SerialSessionStatus {
+                session_id: Uuid::new_v4().to_string(),
+                workspace_id: workspace_id.into(),
+                port_name: port_name.into(),
+                virtual_port: proxy.as_ref().map(|(name, _)| name.clone()),
                 baud_rate,
+                connected: true,
+                disconnect_error: None,
                 owner_agent_id,
+                recent_logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
+            }),
+        });
+        let (cmd_tx, cmd_rx) = mpsc::channel(32);
+        let stop = CancellationToken::new();
+        let finished = CancellationToken::new();
+        ports.insert(
+            workspace_id.into(),
+            ActivePort {
+                session: session.clone(),
+                device_id,
+                virtual_id,
                 cmd_tx,
-                logs,
+                stop: stop.clone(),
+                finished: finished.clone(),
             },
         );
-
-        let status = self.status_for_workspace(workspace_id).unwrap();
-        let _ = self.event_tx.send(RuntimeEvent::SerialStatusChanged {
-            status: status.clone(),
+        let message = match &proxy {
+            Some((name, _)) => format!("Monitoring {port_name} @ {baud_rate} bps via {name}"),
+            None => format!("Connected to {port_name} @ {baud_rate} bps"),
+        };
+        session.log("sys", message, None);
+        let status = session.publish(true, None);
+        let registry = Arc::downgrade(&self.by_workspace);
+        let id = workspace_id.to_string();
+        tokio::spawn(async move {
+            // Drop both endpoints before allowing the next session to open.
+            let result = tokio::select! {
+                _ = stop.cancelled() => Ok(()),
+                result = async {
+                    #[cfg(target_os = "linux")]
+                    if let Some((_, port)) = proxy {
+                        return monitor::forward(stream, port, &session).await;
+                    }
+                    run_serial_actor(stream, cmd_rx, &session).await
+                } => result,
+            };
+            if let Some(registry) = registry.upgrade() {
+                let mut ports = registry.lock().unwrap();
+                ports.remove(&id);
+                match &result {
+                    Ok(()) => session.log("sys", "Serial session stopped".into(), None),
+                    Err(e) => session.log("sys", format!("Serial disconnected: {e}"), None),
+                }
+                session.publish(false, result.err());
+            }
+            finished.cancel();
         });
         Ok(status)
     }
 
-    pub async fn close_port(&self, workspace_id: &str) {
-        if let Some((_, active)) = self.by_workspace.remove(workspace_id) {
-            self.port_locks.remove(&active.port_name);
-            let _ = active.cmd_tx.send(SerialActorCmd::Close).await;
-            let _ = self.event_tx.send(RuntimeEvent::SerialStatusChanged {
-                status: SerialSessionStatus {
-                    workspace_id: workspace_id.to_string(),
-                    port_name: active.port_name,
-                    baud_rate: active.baud_rate,
-                    connected: false,
-                    owner_agent_id: None,
-                    recent_logs: Vec::new(),
-                },
-            });
+    pub(crate) fn cancel_workspace(&self, workspace_id: &str) {
+        if let Some(active) = self.by_workspace.lock().unwrap().get(workspace_id) {
+            active.stop.cancel();
         }
+    }
+
+    pub async fn close_port(&self, workspace_id: &str) {
+        let _ = self.stop(workspace_id, None).await;
+    }
+
+    pub async fn stop_monitor(&self, workspace_id: &str, session_id: &str) -> Result<()> {
+        self.stop(workspace_id, Some(session_id)).await
+    }
+
+    async fn stop(&self, workspace_id: &str, monitor_id: Option<&str>) -> Result<()> {
+        let finished = {
+            let ports = self.by_workspace.lock().unwrap();
+            let port = ports
+                .get(workspace_id)
+                .ok_or_else(|| AiRoomError::Serial("No active serial session".into()))?;
+            let status = port.session.status.lock().unwrap();
+            let expected = status
+                .virtual_port
+                .as_ref()
+                .map(|_| status.session_id.as_str());
+            if expected != monitor_id {
+                return Err(AiRoomError::Serial("Serial session changed".into()));
+            }
+            port.stop.cancel();
+            port.finished.clone()
+        };
+        finished.cancelled().await;
+        Ok(())
+    }
+
+    fn direct_sender(&self, workspace_id: &str) -> Result<mpsc::Sender<SerialActorCmd>> {
+        let ports = self.by_workspace.lock().unwrap();
+        let port = ports.get(workspace_id).ok_or_else(|| {
+            AiRoomError::Serial("No serial port connected in this workspace".into())
+        })?;
+        if port.session.status.lock().unwrap().virtual_port.is_some() {
+            return Err(AiRoomError::Permission("Monitoring is read-only".into()));
+        }
+        Ok(port.cmd_tx.clone())
     }
 
     pub async fn write_serial(
@@ -223,11 +411,7 @@ impl SerialManager {
         hex_mode: bool,
         append_newline: bool,
     ) -> Result<usize> {
-        let cmd_tx = self
-            .by_workspace
-            .get(workspace_id)
-            .map(|e| e.cmd_tx.clone())
-            .ok_or_else(|| AiRoomError::Serial("No serial port connected in this workspace".into()))?;
+        let cmd_tx = self.direct_sender(workspace_id)?;
 
         let (bytes, display) = if hex_mode {
             let parsed = parse_hex_bytes(data)?;
@@ -261,12 +445,17 @@ impl SerialManager {
             .map_err(|_| AiRoomError::Serial("Serial port write canceled".into()))?
     }
 
-    pub fn read_recent_logs(&self, workspace_id: &str, limit: usize) -> Result<Vec<SerialLogEntry>> {
-        let entry = self
-            .by_workspace
-            .get(workspace_id)
-            .ok_or_else(|| AiRoomError::Serial("No serial port connected in this workspace".into()))?;
-        let logs = entry.logs.lock().unwrap();
+    pub fn read_recent_logs(
+        &self,
+        workspace_id: &str,
+        limit: usize,
+    ) -> Result<Vec<SerialLogEntry>> {
+        let ports = self.by_workspace.lock().unwrap();
+        let entry = ports.get(workspace_id).ok_or_else(|| {
+            AiRoomError::Serial("No serial port connected in this workspace".into())
+        })?;
+        let status = entry.session.status.lock().unwrap();
+        let logs = &status.recent_logs;
         let skip = logs.len().saturating_sub(limit);
         Ok(logs.iter().skip(skip).cloned().collect())
     }
@@ -277,11 +466,7 @@ impl SerialManager {
         dtr: Option<bool>,
         rts: Option<bool>,
     ) -> Result<()> {
-        let cmd_tx = self
-            .by_workspace
-            .get(workspace_id)
-            .map(|e| e.cmd_tx.clone())
-            .ok_or_else(|| AiRoomError::Serial("No serial port connected in this workspace".into()))?;
+        let cmd_tx = self.direct_sender(workspace_id)?;
 
         let (reply_tx, reply_rx) = oneshot::channel();
         cmd_tx
@@ -299,124 +484,48 @@ impl SerialManager {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_serial_actor(
-    workspace_id: String,
-    port_name: String,
     mut stream: SerialStream,
     mut cmd_rx: mpsc::Receiver<SerialActorCmd>,
-    logs: Arc<Mutex<VecDeque<SerialLogEntry>>>,
-    event_tx: broadcast::Sender<RuntimeEvent>,
-    by_workspace: Arc<DashMap<String, ActivePort>>,
-    port_locks: Arc<DashMap<String, String>>,
-) {
+    session: &Session,
+) -> std::io::Result<()> {
     let mut buf = [0u8; 1024];
     loop {
         tokio::select! {
             read_res = stream.read(&mut buf) => {
-                match read_res {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let text = format_rx_bytes(&buf[..n]);
-                        let entry = SerialLogEntry {
-                            timestamp: Utc::now().to_rfc3339(),
-                            direction: "rx".to_string(),
-                            data: text,
-                        };
-                        push_log(&logs, entry.clone());
-                        let _ = event_tx.send(RuntimeEvent::SerialLog {
-                            workspace_id: workspace_id.clone(),
-                            port_name: port_name.clone(),
-                            entry,
-                        });
-                    }
-                    Err(e) => {
-                        let entry = SerialLogEntry {
-                            timestamp: Utc::now().to_rfc3339(),
-                            direction: "sys".to_string(),
-                            data: format!("Serial read error: {e}"),
-                        };
-                        push_log(&logs, entry.clone());
-                        let _ = event_tx.send(RuntimeEvent::SerialLog {
-                            workspace_id: workspace_id.clone(),
-                            port_name: port_name.clone(),
-                            entry,
-                        });
-                        break;
-                    }
+                let n = read_res?;
+                if n == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
                 }
+                session.log("rx", format_rx_bytes(&buf[..n]), None);
             }
             maybe_cmd = cmd_rx.recv() => {
                 match maybe_cmd {
                     Some(SerialActorCmd::Write { bytes, display, reply }) => {
-                        let res = stream.write_all(&bytes).await.and_then(|_| Ok(bytes.len()));
-                        match res {
-                            Ok(n) => {
-                                let entry = SerialLogEntry {
-                                    timestamp: Utc::now().to_rfc3339(),
-                                    direction: "tx".to_string(),
-                                    data: display,
-                                };
-                                push_log(&logs, entry.clone());
-                                let _ = event_tx.send(RuntimeEvent::SerialLog {
-                                    workspace_id: workspace_id.clone(),
-                                    port_name: port_name.clone(),
-                                    entry,
-                                });
-                                let _ = reply.send(Ok(n));
-                            }
-                            Err(e) => {
-                                let _ = reply.send(Err(AiRoomError::Serial(format!("Write failed: {e}"))));
-                            }
-                        }
+                        let result = stream.write_all(&bytes).await.map(|_| {
+                            session.log("tx", display, None);
+                            bytes.len()
+                        }).map_err(|e| AiRoomError::Serial(format!("Write failed: {e}")));
+                        let _ = reply.send(result);
                     }
                     Some(SerialActorCmd::SetControlLines { dtr, rts, reply }) => {
-                        let mut err_msg = None;
-                        if let Some(level) = dtr {
-                            if let Err(e) = stream.write_data_terminal_ready(level) {
-                                err_msg = Some(format!("Set DTR failed: {e}"));
+                        let result = (|| {
+                            if let Some(level) = dtr {
+                                stream.write_data_terminal_ready(level).map_err(|e| AiRoomError::Serial(format!("Set DTR failed: {e}")))?;
                             }
-                        }
-                        if err_msg.is_none() {
                             if let Some(level) = rts {
-                                if let Err(e) = stream.write_request_to_send(level) {
-                                    err_msg = Some(format!("Set RTS failed: {e}"));
-                                }
+                                stream.write_request_to_send(level).map_err(|e| AiRoomError::Serial(format!("Set RTS failed: {e}")))?;
                             }
-                        }
-                        if let Some(msg) = err_msg {
-                            let _ = reply.send(Err(AiRoomError::Serial(msg)));
-                        } else {
-                            let entry = SerialLogEntry {
-                                timestamp: Utc::now().to_rfc3339(),
-                                direction: "sys".to_string(),
-                                data: format!("Control lines updated: DTR={dtr:?}, RTS={rts:?}"),
-                            };
-                            push_log(&logs, entry.clone());
-                            let _ = event_tx.send(RuntimeEvent::SerialLog {
-                                workspace_id: workspace_id.clone(),
-                                port_name: port_name.clone(),
-                                entry,
-                            });
-                            let _ = reply.send(Ok(()));
-                        }
+                            session.log("sys", format!("Control lines updated: DTR={dtr:?}, RTS={rts:?}"), None);
+                            Ok(())
+                        })();
+                        let _ = reply.send(result);
                     }
-                    Some(SerialActorCmd::Close) | None => break,
+                    None => return Ok(()),
                 }
             }
         }
     }
-
-    by_workspace.remove(&workspace_id);
-    port_locks.remove(&port_name);
-}
-
-fn push_log(logs: &Arc<Mutex<VecDeque<SerialLogEntry>>>, entry: SerialLogEntry) {
-    let mut guard = logs.lock().unwrap();
-    if guard.len() >= MAX_LOG_ENTRIES {
-        guard.pop_front();
-    }
-    guard.push_back(entry);
 }
 
 fn format_rx_bytes(bytes: &[u8]) -> String {

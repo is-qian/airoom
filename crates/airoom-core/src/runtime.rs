@@ -697,6 +697,7 @@ impl AppRuntime {
     }
 
     pub fn remove_workspace(&self, workspace_id: &str) -> Result<()> {
+        self.serial_manager.cancel_workspace(workspace_id);
         self.workspaces.remove(workspace_id);
         self.config_store.remove_workspace_from_registry(workspace_id)
     }
@@ -1284,6 +1285,28 @@ impl AppRuntime {
 
     pub fn list_serial_ports(&self) -> Result<Vec<SerialPortInfo>> {
         self.serial_manager.list_ports()
+    }
+
+    pub fn serial_monitor_supported(&self) -> bool {
+        cfg!(target_os = "linux")
+    }
+
+    pub async fn start_serial_monitor(
+        &self,
+        workspace_id: &str,
+        port_name: &str,
+        baud_rate: u32,
+    ) -> Result<SerialSessionStatus> {
+        self.get_or_load_workspace(workspace_id)?;
+        self.serial_manager
+            .start_monitor(workspace_id, port_name, baud_rate)
+            .await
+    }
+
+    pub async fn stop_serial_monitor(&self, workspace_id: &str, session_id: &str) -> Result<()> {
+        self.serial_manager
+            .stop_monitor(workspace_id, session_id)
+            .await
     }
 
     pub async fn open_serial_port(

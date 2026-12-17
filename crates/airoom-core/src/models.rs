@@ -811,19 +811,32 @@ pub struct SerialPortInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SerialLogEntry {
+    pub sequence: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hex: Option<String>,
     pub timestamp: String,
     pub direction: String,
     pub data: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SerialDisconnectError {
+    pub timed_out: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SerialSessionStatus {
+    pub session_id: String,
+    pub virtual_port: Option<String>,
     pub workspace_id: String,
     pub port_name: String,
     pub baud_rate: u32,
     pub connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disconnect_error: Option<SerialDisconnectError>,
     pub owner_agent_id: Option<String>,
-    pub recent_logs: Vec<SerialLogEntry>,
+    pub recent_logs: std::collections::VecDeque<SerialLogEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1055,6 +1068,7 @@ pub enum RuntimeEvent {
         room: Room,
     },
     SerialLog {
+        session_id: String,
         workspace_id: String,
         port_name: String,
         entry: SerialLogEntry,
