@@ -580,6 +580,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [activeMentionIndex, mentionFilter, filteredMentions.length]);
 
   const dmAgent = room?.kind === 'dm' ? roomMembers[0] : undefined;
+  const dmRole = dmAgent?.role.trim();
   const dmStats =
     room && dmAgent
       ? aggregateAgentStats(roomAgentStats, dmAgent.id, room.id)
@@ -647,22 +648,29 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             ) : (
               <User className="w-4 h-4 text-emerald-400 shrink-0" />
             )}
-            {paneCount > 1 && allRooms && allRooms.length > 0 && onSelectPaneRoom ? (
-              <select
-                value={room.id}
-                onChange={(e) => onSelectPaneRoom(e.target.value)}
-                title={t.selectPaneRoom}
-                className="max-w-[180px] bg-slate-950 border border-slate-700/80 hover:border-blue-500/60 rounded-lg px-2 py-0.5 text-sm font-semibold text-white outline-none cursor-pointer truncate"
-              >
-                {allRooms.map((rm) => (
-                  <option key={rm.id} value={rm.id}>
-                    {rm.kind === 'group' ? `# ${rm.name}` : roomDisplayName(rm)}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <h1 className="text-sm font-semibold text-white truncate">{roomDisplayName(room)}</h1>
-            )}
+            <div className="min-w-0 max-w-full">
+              {paneCount > 1 && allRooms && allRooms.length > 0 && onSelectPaneRoom ? (
+                <select
+                  value={room.id}
+                  onChange={(e) => onSelectPaneRoom(e.target.value)}
+                  title={t.selectPaneRoom}
+                  className="block max-w-[180px] bg-slate-950 border border-slate-700/80 hover:border-blue-500/60 rounded-lg px-2 py-0.5 text-sm font-semibold text-white outline-none cursor-pointer truncate"
+                >
+                  {allRooms.map((rm) => (
+                    <option key={rm.id} value={rm.id}>
+                      {rm.kind === 'group' ? `# ${rm.name}` : roomDisplayName(rm)}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <h1 className="text-sm font-semibold text-white truncate">{roomDisplayName(room)}</h1>
+              )}
+              {dmRole && (
+                <p className="max-w-[180px] text-xs text-slate-300 truncate" title={dmRole}>
+                  {dmRole}
+                </p>
+              )}
+            </div>
             <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
               {room.kind === 'group' ? t.aiCount(roomMembers.length) : t.dmTag}
             </span>

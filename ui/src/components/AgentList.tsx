@@ -149,6 +149,7 @@ export const AgentList: React.FC<AgentListProps> = ({
       index === members.length - 1;
     const active = agent.dm_room_id === activeRoomId;
     const status = agentStatuses[agent.id] ?? 'idle';
+    const role = agent.role.trim();
     const unread = unreadByRoom[agent.dm_room_id] ?? 0;
     const pendingCnt = pendingApprovalRoomIds[agent.dm_room_id] ?? 0;
     const dmStats = aggregateAgentStats(roomAgentStats, agent.id, agent.dm_room_id);
@@ -197,13 +198,17 @@ export const AgentList: React.FC<AgentListProps> = ({
           </span>
           <div className="min-w-0 flex-1">
             <div className="text-xs font-medium text-slate-100 truncate">{agent.name}</div>
-            <div className="text-[10px] text-slate-300 truncate">
-              {status === 'thinking'
-                ? t.statusThinking
-                : status === 'waiting_approval'
-                  ? t.statusWaitingApproval
-                  : agent.role}
-            </div>
+            {role && (
+              <div className="text-[11px] text-slate-300 truncate" title={role}>
+                {role}
+              </div>
+            )}
+            {status === 'thinking' && (
+              <div className="text-[10px] text-amber-300 truncate">{t.statusThinking}</div>
+            )}
+            {status === 'waiting_approval' && (
+              <div className="text-[10px] text-rose-300 truncate">{t.statusWaitingApproval}</div>
+            )}
             {dmStats && (
               <div
                 className="text-[10px] text-slate-400 font-mono truncate mt-0.5"
