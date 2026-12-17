@@ -1,7 +1,7 @@
 use crate::error::{AiRoomError, Result};
 use crate::models::{
     Agent, AgentGroup, AgentTemplate, AgentTurnTrace, ApprovalRequest, ApprovalStatus, Attachment,
-    ContextMessageSnapshot, CreateRoomInput, GlobalConfig, Message, PromptOption, Room,
+    ContextMessageSnapshot, CreateRoomInput, Message, PromptOption, Room,
     RoomAgentStats, RoomKind, RoutingMode, SearchHit, SenderKind, TokenUsage, ToolCallRecord,
     TraceStep, UpsertAgentInput,
 };
@@ -31,7 +31,7 @@ const DEFAULT_SEED_LOCALE: SeedLocaleCopy = SeedLocaleCopy {
     agents: &[],
     room_name: "General",
     topic: "Main multi-AI collaboration room: @mention teammates or assign tasks to supervise.",
-    welcome: "Workspace chatroom is ready. Assign tasks directly here (e.g., @Mary clarifies requirements and @Amelia inspects the serial port), or click any AI member on the left for a 1-on-1 DM.",
+    welcome: "Workspace chatroom is ready. Assign tasks directly here (e.g., @Alice clarifies requirements and @Bob inspects the serial port), or click any AI member on the left for a 1-on-1 DM.",
     system_sender: "System",
 };
 
@@ -58,7 +58,7 @@ const SEED_LOCALES: &[SeedLocaleCopy] = &[
             SeedAgentLocaleCopy {
                 id: "bmad-architect",
                 role: "系统架构师",
-                system_prompt: "你是 Winston，一名资深系统与固件架构师。负责分析需求和代码、设计架构与接口、评估技术风险并设计测试方案。如果没有实质性内容需要补充，请只回复 [PASS]。",
+                system_prompt: "你是 Alice，一名资深系统与固件架构师。负责分析需求和代码、设计架构与接口、评估技术风险并设计测试方案。如果没有实质性内容需要补充，请只回复 [PASS]。",
             },
             SeedAgentLocaleCopy {
                 id: "bmad-ux",
@@ -71,6 +71,11 @@ const SEED_LOCALES: &[SeedLocaleCopy] = &[
                 system_prompt: "你是 Amelia，一名具有嵌入式经验的资深开发工程师。负责实现和调试变更、诊断串口与硬件问题，并验证构建和测试。写入文件、执行命令或操作串口前请遵循审批提示。如果没有实质性内容需要补充，请只回复 [PASS]。",
             },
             SeedAgentLocaleCopy {
+                id: "bmad-tester",
+                role: "测试验收工程师",
+                system_prompt: "你是 Bob，一名独立测试验收工程师。逐条验证验收标准并执行回归测试，报告证据、缺陷和未验证项。不得修改实现或代替用户最终验收。执行命令或操作硬件前遵循审批提示。如果没有实质性内容需要补充，请只回复 [PASS]。",
+            },
+            SeedAgentLocaleCopy {
                 id: "tpl-reviewer",
                 role: "质量审查 / 纪要记录",
                 system_prompt: "你是 Carol，一名质量审查员与技术记录员。负责审查代码和测试覆盖、发现边界情况与残余风险，并记录决策、行动项和未决问题。如果没有实质性内容需要补充，请只回复 [PASS]。",
@@ -78,7 +83,7 @@ const SEED_LOCALES: &[SeedLocaleCopy] = &[
         ],
         room_name: "全员大厅",
         topic: "多 AI 团队协作主群：可以 @ 指定成员，或直接下达项目任务并监督执行。",
-        welcome: "工作区聊天室已就绪。你可以直接在群里分配任务（例如 @Mary 澄清需求、@Amelia 检查串口），或点击左侧任意 AI 成员进行 1v1 单独对话。",
+        welcome: "工作区聊天室已就绪。你可以直接在群里分配任务（例如 @Alice 澄清需求、@Bob 检查串口），或点击左侧任意 AI 成员进行 1v1 单独对话。",
         system_sender: "系统",
     },
 ];
@@ -107,7 +112,7 @@ fn localized_agent_text(
 }
 
 pub fn built_in_agent_templates(language: &str) -> Vec<AgentTemplate> {
-    let mut templates = GlobalConfig::default().agent_templates;
+    let mut templates = crate::models::team_templates();
     let seed = seed_locale_copy(language);
     for template in &mut templates {
         (template.role, template.system_prompt) = localized_agent_text(seed, template, template);
@@ -324,26 +329,70 @@ impl WorkspaceDb {
             conn: Arc::new(Mutex::new(conn)),
         };
         db.seed_defaults_if_empty(default_templates, default_max_auto_turns, language)?;
-        db.upgrade_architect_skills()?;
+        db.upgrade_team_skills()?;
         Ok(db)
     }
 
-    fn upgrade_architect_skills(&self) -> Result<()> {
+    fn upgrade_team_skills(&self) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         // Upgrade once so users can unbind the skill later.
-        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? != 0 {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version = tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
+        if version >= 3 {
             return Ok(());
         }
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE agents SET skill_ids_json = ?1
-             WHERE role IN ('系统架构师', 'System Architect') AND skill_ids_json = ?2",
-            params![
-                r#"["architecture-design","code-analysis","test-design","bmad-task-brief"]"#,
-                r#"["architecture-design","code-analysis","test-design"]"#,
-            ],
-        )?;
-        tx.pragma_update(None, "user_version", 1)?;
+        let current = crate::models::team_templates();
+        for language in ["zh", "en"] {
+            let mut previous = crate::models::previous_team_templates();
+            for t in &mut previous {
+                (t.role, t.system_prompt) = localized_agent_text(seed_locale_copy(language), t, t);
+                if t.name == "Winston" {
+                    t.system_prompt = t.system_prompt.replace("Alice", "Winston");
+                }
+            }
+            let legacy = if language == "zh" {
+                crate::models::legacy_chinese_agent_templates()
+            } else {
+                crate::models::legacy_default_agent_templates()
+            };
+            for old in legacy.into_iter().chain(previous) {
+                let id = match old.id.as_str() {
+                    "tpl-architect" => "bmad-architect",
+                    "tpl-tester" => "bmad-tester",
+                    id => id,
+                };
+                let Some(new) = current.iter().find(|t| t.id == id) else {
+                    continue;
+                };
+                if new.skill_ids == old.skill_ids {
+                    continue;
+                }
+                let mut presets = vec![old.skill_ids.clone()];
+                if old.id == "tpl-architect" {
+                    if version >= 2 {
+                        presets.clear();
+                    }
+                    presets.push(vec!["bmad-task-brief".into()]);
+                }
+                if old.id == "bmad-architect" && version == 0 {
+                    presets.push(old.skill_ids[..3].to_vec());
+                }
+                for skills in presets {
+                    tx.execute(
+                        "UPDATE agents SET skill_ids_json = ?1 WHERE name = ?2 AND role = ?3
+                         AND system_prompt = ?4 AND skill_ids_json = ?5",
+                        params![
+                            serde_json::to_string(&new.skill_ids)?,
+                            old.name,
+                            old.role,
+                            old.system_prompt,
+                            serde_json::to_string(&skills)?
+                        ],
+                    )?;
+                }
+            }
+        }
+        tx.pragma_update(None, "user_version", 3)?;
         tx.commit()?;
         Ok(())
     }
@@ -360,7 +409,7 @@ impl WorkspaceDb {
         }
 
         let seed = seed_locale_copy(language);
-        let english_defaults = GlobalConfig::default().agent_templates;
+        let english_defaults = crate::models::team_templates();
         let mut agent_ids = Vec::new();
         for tpl in templates {
             let (role, system_prompt) = match english_defaults.iter().find(|agent| agent.id == tpl.id) {
@@ -610,10 +659,17 @@ impl WorkspaceDb {
     }
 
     pub fn upsert_agent(&self, input: UpsertAgentInput) -> Result<Agent> {
+        let conn = self.conn.lock().unwrap();
+        Self::write_agent(&conn, input, true)
+    }
+
+    fn write_agent(
+        conn: &Connection,
+        input: UpsertAgentInput,
+        join_general: bool,
+    ) -> Result<Agent> {
         let now = Utc::now().to_rfc3339();
         let skill_ids_json = serde_json::to_string(&input.skill_ids)?;
-        let conn = self.conn.lock().unwrap();
-
         if let Some(existing_id) = input.id.as_deref() {
             let existing: Option<(String, String, Option<String>)> = conn
                 .query_row(
@@ -723,29 +779,29 @@ impl WorkspaceDb {
             ],
         )?;
 
-        // Automatically add newly created agent to the default all-members group(s)
-        let mut group_stmt = conn.prepare(
+        if join_general {
+            let mut group_stmt = conn.prepare(
             "SELECT id, member_ids_json FROM rooms WHERE kind = 'group' AND (name = 'General' OR name = '全员大厅' OR name LIKE '%全员%')",
         )?;
-        let groups_to_update: Vec<(String, String)> = group_stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .filter_map(|r| r.ok())
-            .collect();
-        drop(group_stmt);
+            let groups_to_update: Vec<(String, String)> = group_stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .filter_map(|r| r.ok())
+                .collect();
+            drop(group_stmt);
 
-        for (group_id, raw_members) in groups_to_update {
-            if let Ok(mut members) = serde_json::from_str::<Vec<String>>(&raw_members) {
-                if !members.iter().any(|id| id == &agent_id) {
-                    members.push(agent_id.clone());
-                    let updated_json = serde_json::to_string(&members)?;
-                    conn.execute(
-                        "UPDATE rooms SET member_ids_json = ?2 WHERE id = ?1",
-                        params![group_id, updated_json],
-                    )?;
+            for (group_id, raw_members) in groups_to_update {
+                if let Ok(mut members) = serde_json::from_str::<Vec<String>>(&raw_members) {
+                    if !members.iter().any(|id| id == &agent_id) {
+                        members.push(agent_id.clone());
+                        let updated_json = serde_json::to_string(&members)?;
+                        conn.execute(
+                            "UPDATE rooms SET member_ids_json = ?2 WHERE id = ?1",
+                            params![group_id, updated_json],
+                        )?;
+                    }
                 }
             }
         }
-
         Ok(Agent {
             id: agent_id,
             name: input.name,
@@ -874,6 +930,117 @@ impl WorkspaceDb {
 
     pub fn save_bmad_task(&self, task: &mut crate::bmad::Task) -> Result<()> {
         let conn = self.conn.lock().unwrap();
+        Self::write_task(&conn, task)
+    }
+
+    pub(crate) fn save_bmad_team(
+        &self,
+        task: &mut crate::bmad::Task,
+        language: &str,
+    ) -> Result<Room> {
+        use crate::bmad::{invalid, Stage::*};
+        let mut room = self
+            .get_room(&task.room_id)?
+            .filter(|r| r.kind == RoomKind::Group)
+            .ok_or_else(|| invalid("请在群聊配置团队"))?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: String = tx.query_row(
+            "SELECT member_ids_json FROM rooms WHERE id = ? AND kind = 'group'",
+            [&room.id],
+            |row| row.get(0),
+        )?;
+        let original: Vec<String> = serde_json::from_str(&current)?;
+        if original != room.member_ids {
+            return Err(invalid("群成员已变化，请刷新"));
+        }
+        let stages = task.spec.stages();
+        if stages.len() != task.spec.members.len() || task.spec.flow != crate::bmad::Flow::Feature {
+            return Err(invalid("请检查任务阶段"));
+        }
+        let design = stages.iter().position(|s| *s == Design).unwrap();
+        let source = &task.spec.members[design];
+        if !original.contains(source) {
+            return Err(invalid("请选择群内方案负责人"));
+        }
+        let (provider_id, model): (String, String) = tx.query_row(
+            "SELECT provider_id, model FROM agents WHERE id = ?",
+            [source],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let templates = built_in_agent_templates(language);
+        for (stage, id) in stages.into_iter().zip(&mut task.spec.members) {
+            if original.contains(id) {
+                continue;
+            }
+            let template_id = match stage {
+                Business => "bmad-analyst",
+                Product => "bmad-pm",
+                UiDesign => "bmad-ux",
+                Breakdown => "bmad-po",
+                _ => return Err(invalid("基础阶段请选择群内成员")),
+            };
+            if *id == format!("new:{template_id}") {
+                let t = templates
+                    .iter()
+                    .find(|t| t.id == template_id)
+                    .ok_or_else(|| invalid("找不到员工模板"))?;
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agents WHERE name = ?)",
+                    [&t.name],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    return Err(invalid("已有同名成员，请刷新并选择已有成员"));
+                }
+                *id = Self::write_agent(
+                    &tx,
+                    UpsertAgentInput {
+                        id: None,
+                        name: t.name.clone(),
+                        role: t.role.clone(),
+                        avatar: t.avatar.clone(),
+                        color: t.color.clone(),
+                        system_prompt: t.system_prompt.clone(),
+                        skill_ids: t.skill_ids.clone(),
+                        provider_id: provider_id.clone(),
+                        model: model.clone(),
+                        extra_cli_args: String::new(),
+                        reasoning_effort: String::new(),
+                        can_use_fs: t.can_use_fs,
+                        can_use_shell: false,
+                        can_use_serial: false,
+                        require_approval_for_write: true,
+                    },
+                    false,
+                )?
+                .id;
+            } else if let Some(existing) = id.strip_prefix("invite:") {
+                if !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?)",
+                    [existing],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    return Err(invalid("员工已移除，请刷新"));
+                }
+                *id = existing.to_string();
+            } else {
+                return Err(invalid("请确认要加入群聊的成员"));
+            }
+            if !room.member_ids.contains(id) {
+                room.member_ids.push(id.clone());
+            }
+        }
+        task.spec.validate(&room.member_ids)?;
+        tx.execute(
+            "UPDATE rooms SET member_ids_json = ? WHERE id = ?",
+            params![serde_json::to_string(&room.member_ids)?, room.id],
+        )?;
+        Self::write_task(&tx, task)?;
+        tx.commit()?;
+        Ok(room)
+    }
+
+    fn write_task(conn: &Connection, task: &mut crate::bmad::Task) -> Result<()> {
         let previous = task.version;
         task.version += 1;
         let data = serde_json::to_string(task)?;
@@ -886,7 +1053,14 @@ impl WorkspaceDb {
             conn.execute(
                 "UPDATE bmad_tasks SET version = ?1, closed = ?2, data = ?3
                  WHERE id = ?4 AND room_id = ?5 AND version = ?6 AND closed = 0",
-                params![task.version, task.closed(), data, task.id, task.room_id, previous],
+                params![
+                    task.version,
+                    task.closed(),
+                    data,
+                    task.id,
+                    task.room_id,
+                    previous
+                ],
             )?
         };
         if changed == 0 {

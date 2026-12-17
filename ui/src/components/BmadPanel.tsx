@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Circle, ClipboardList, LoaderCircle, Pause, X } from 'lucide-react';
-import { assignment, BmadFields, bmadLabels, button, field, initialSpec, stages } from './BmadFields';
+import { assignment, initialSpec, recommendedSpec, taskStages } from '../bmadAssignment';
+import { BmadFields, bmadLabels, button, field } from './BmadFields';
 import { api } from '../api';
 import { parseTaskBrief } from '../taskBrief';
 import type { Agent, BmadAction, BmadSpec, BmadTask, Room } from '../types';
 
 export function formatBmadReport(content: string, lang: string) {
   const zh = lang.startsWith('zh');
-  return content.replace(/\n\s*\[BMAD_(OK|FIX|BLOCKED)\]\s*$/, (_, result) => {
+  return content.replace(/\n\s*\[BMAD_(OK|FIX|BLOCKED|CONFIRM)\]\s*$/, (_, result) => {
     const label = result === 'FIX' ? (zh ? '需返工' : 'Changes requested')
+      : result === 'CONFIRM' ? (zh ? '等待用户确认' : 'Awaiting your input')
       : result === 'BLOCKED' ? (zh ? '已阻塞' : 'Blocked')
       : (zh ? '已提交阶段报告' : 'Stage report submitted');
     return '\n\nBMAD · ' + label;
@@ -25,6 +27,8 @@ interface Props {
   workspaceId: string;
   room: Room;
   members: Agent[];
+  agents: Agent[];
+  serialProviders: string[];
   update?: number;
   draft: string;
   toolbar: HTMLDivElement | null;
@@ -33,10 +37,11 @@ interface Props {
   waiting: boolean;
 }
 
-export function BmadPanel({ lang, workspaceId, room, members, update, draft, toolbar, seed, clearSeed, waiting }: Props) {
+export function BmadPanel({ serialProviders, lang, workspaceId, room, members, agents, update, draft, toolbar, seed, clearSeed, waiting }: Props) {
   const { tr, flows, labels } = bmadLabels(lang);
   const statuses = {
     ready: tr('待开始', 'Ready'), running: tr('执行中', 'Running'), confirm: tr('待确认方案', 'Confirm plan'),
+    awaiting_user: tr('等待用户确认', 'Awaiting your input'),
     paused: tr('已暂停', 'Paused'), blocked: tr('已阻塞', 'Blocked'), changes: tr('需返工', 'Changes needed'),
     acceptance: tr('待人工验收', 'Awaiting acceptance'), done: tr('已验收', 'Accepted'), dropped: tr('已终止', 'Stopped'),
   };
@@ -55,7 +60,15 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
   const group = room.kind === 'group';
   const task = tasks.find(t => t.id === historyId) ?? active ?? (group ? undefined : tasks[0]);
   const running = task?.status === 'running';
-  const list = task ? stages[task.spec.flow] : [];
+  const list = task ? taskStages(task.spec) : [];
+  const legacy = !!task && task.spec.flow !== 'review' && !list.includes('test');
+  const awaiting = task?.status === 'awaiting_user';
+  const question = awaiting ? task.reports[task.reports.length - 1]?.content
+    .replace(/\n\s*\[BMAD_(OK|FIX|CONFIRM|BLOCKED)\]\s*$/, '') ?? '' : '';
+  const heading = question.search(/^#{1,6} .*待用户确认\s*$/m);
+  const [developer, tester, reviewer] = legacy ? initialSpec(members, 'fix', '').members : [];
+  const split = group && legacy && !running && task && !closed(task) && list[task.step] === 'build'
+    && developer && tester && reviewer && new Set([developer, tester, reviewer]).size === 3;
   const evidence = records ?? task?.evidence ?? [];
   const name = (id: string) => members.find(a => a.id === id)?.name || tr('成员已移除', 'Unavailable');
   const load = useCallback(async () => {
@@ -77,9 +90,9 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
   }, [running, load]);
   useEffect(() => {
     setRecords(null);
-    setReasonDraft(null);
     setDropping(false);
   }, [task?.id, task?.version]);
+  useEffect(() => { setReasonDraft(null); }, [task?.id, task?.revision, task?.status, task?.reports.length]);
   useEffect(() => {
     if (!open) return;
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
@@ -91,8 +104,11 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
     setHistoryId('');
     setBase(current);
     const brief = current ? undefined : parseTaskBrief(text);
-    setEditing(current?.spec ?? (brief
-      ? { ...initialSpec(members, brief.spec.flow, brief.spec.goal), criteria: brief.spec.criteria }
+    const currentSpec = current && group && legacy
+      ? { ...current.spec, members: initialSpec(members, current.spec.flow, '').members }
+      : current ? { ...current.spec, test_serial: false } : undefined;
+    setEditing(currentSpec ?? (brief
+      ? recommendedSpec({ ...initialSpec(members, brief.spec.flow, brief.spec.goal), criteria: brief.spec.criteria }, brief.spec.recommendedRoles, members, agents)
       : initialSpec(members, 'feature', brief === null ? '' : text)));
     setError(brief === null
       ? tr('任务卡格式或长度不符合要求，请手动填写或让架构师重新生成。', 'Invalid or oversized task card. Fill in the form manually or request a new card.')
@@ -132,13 +148,14 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
   const stage = task && list[task.step];
   const form = editing ?? (group && !task && open ? initialSpec(members, 'feature', draft) : null);
   const selected = form ?? task?.spec;
-  const { demo, mixed, criteria, sameReviewer, valid, tooLong } = assignment(selected, members);
+  const { demo, mixed, criteria, sameReviewer, valid, tooLong } = assignment(selected, members, agents);
   const done = task?.status === 'done';
   const pending = task?.status === 'acceptance';
-  const canRework = task && task.spec.flow !== 'review' && (stage === 'review' || stage === 'build')
+  const canRework = task && task.spec.flow !== 'review' && (stage === 'review' || stage === 'test' || stage === 'build')
     && ['acceptance', 'changes', 'blocked'].includes(task.status);
   const reason = reasonDraft ?? (task?.status === 'changes'
-    ? tr('按照审查意见全部修复', 'Address all review comments')
+    ? stage === 'test' ? tr('按照测试报告修复全部问题', 'Address all test failures')
+      : tr('按照审查意见全部修复', 'Address all review comments')
     : '');
   const isDemo = form || task?.status === 'ready' ? demo : task?.demo;
   const showPanel = () => { setHistoryId(''); setOpen(true); };
@@ -158,7 +175,7 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
       </span>
         <span className="truncate">{active.spec.goal}</span>
         <span className="ml-auto max-w-[55%] truncate shrink-0 text-amber-200">{active.status === 'running'
-          ? labels[stages[active.spec.flow][active.step]] + ' · ' + name(active.spec.members[active.step])
+          ? labels[taskStages(active.spec)[active.step]] + ' · ' + name(active.spec.members[active.step])
           : statuses[active.status]}</span>
       <ChevronRight size={14} className="shrink-0" />
     </button>}
@@ -180,11 +197,11 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
               {tr('等待操作审批，返回聊天处理', 'Return to chat for approval')} →
             </button>}
             {form ? <>
-              <BmadFields lang={lang} members={members} form={form} setEditing={setEditing} />
+              <BmadFields serialProviders={serialProviders} agents={agents} lang={lang} members={members} form={form} setEditing={setEditing} />
               {base && <p className="text-amber-300">{tr('保存后从第一阶段重新开始，返工次数归零，验收记录清空，旧报告保留。', 'Saving restarts the workflow and resets the rework count and evidence. Previous reports remain available.')}</p>}
             </> : task && <>
               <div className="flex items-center gap-2 text-sky-300">
-                <span>{flows[task.spec.flow]} · V{task.revision}</span>
+                <span>{flows[task.spec.flow]} · V{task.revision}{task.spec.test_serial && tr(' · 测试串口已授权', ' · Serial test enabled')}</span>
                 <span className="ml-auto rounded-full bg-sky-400/10 px-3 py-1">{task.demo && done ? tr('演示已完成', 'Demo complete') : statuses[task.status]}</span>
               </div>
               <h3 className="text-sm whitespace-pre-wrap leading-6 text-white">{task.spec.goal}</h3>
@@ -193,9 +210,27 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
                   {i < task.step || done || pending ? <Check size={15} className="text-emerald-400" />
                     : i === task.step && running ? <LoaderCircle size={15} className="animate-spin text-sky-300" />
                     : <Circle size={14} className="text-slate-500" />}
-                  <span>{labels[s]}</span><span className="ml-auto text-slate-400">{name(task.spec.members[i])}</span>
+                  <span>{legacy && s === 'build' ? tr('开发与测试', 'Build & test') : labels[s]}</span><span className="ml-auto text-slate-400">{name(task.spec.members[i])}</span>
                 </li>)}
               </ol>
+              {split && <div className="space-y-2 rounded-xl bg-sky-400/10 p-3 leading-5 text-sky-200">
+                <p>{tr('可保留当前进度和报告，更新后续分工。', 'Keep progress and reports while splitting upcoming work.')}</p>
+                <p>{labels.build} · {name(developer)} → {labels.test} · {name(tester)} → {labels.review} · {name(reviewer)}</p>
+                <button className={secondary} disabled={busy} onClick={() => act({ action: 'split', developer, tester, reviewer })}>
+                  {tr('保留进度并拆分开发与测试', 'Split build and test without restarting')}
+                </button>
+              </div>}
+              {awaiting && <section className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-3 leading-5">
+                <h4 className="font-semibold text-amber-200">{statuses.awaiting_user} · {stage && labels[stage]}</h4>
+                {heading > 0 && <details>
+                  <summary className="text-sky-200 cursor-pointer">{tr('查看前文与预览说明', 'Show preview details')}</summary>
+                  <div className="whitespace-pre-wrap max-h-60 overflow-y-auto">{question.slice(0, heading)}</div>
+                </details>}
+                <div className="whitespace-pre-wrap max-h-72 overflow-y-auto">{heading >= 0 ? question.slice(heading).replace(/^.*\n/, '') : question}</div>
+                <textarea className={field} rows={2} maxLength={4000} value={reason} onChange={e => setReasonDraft(e.target.value)}
+                  placeholder={tr('补充意见（选填），要求修改时请说明具体内容', 'Optional comment, required for changes')} />
+                <p className="text-slate-400">{tr('确认后由当前阶段负责人继续。要求修改会将意见发回本阶段，再次等待确认。', 'Continue the current stage or request changes for another confirmation.')}</p>
+              </section>}
               {task.spec.flow !== 'review' && <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
                 <span>{tr('自动返工', 'Automatic rework')}</span>
                 <span className={task.status === 'changes' ? 'text-amber-300' : ''}>
@@ -209,7 +244,7 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
               {task.reports.length > 0 && <div className="space-y-2">
                 <h4 className="font-semibold">{tr('阶段交接', 'Handoffs')}</h4>
                 {[...task.reports].reverse().map((r, i) =>
-                  <details key={task.reports.length - i} open={i === 0 && !running} className="border border-slate-700 rounded-lg p-3">
+                  <details key={task.reports.length - i} open={i === 0 && !running && !awaiting && task.status !== 'blocked'} className="border border-slate-700 rounded-lg p-3">
                     <summary className="cursor-pointer text-sky-200">V{r.revision} · {labels[r.stage]} · {r.author}</summary>
                     <div className="whitespace-pre-wrap mt-2 leading-5 max-h-60 overflow-auto">{formatBmadReport(r.content, lang)}</div>
                   </details>)}
@@ -259,11 +294,16 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
                 <Pause size={14} />{tr('暂停任务', 'Pause')}
               </button> : <>
                 <button className={secondary} onClick={() => edit(task)}>{tr('修改需求与分工', 'Edit task')}</button>
-                {pending ? <button className={primary} disabled={!!records || !task.evidence.every(e => e.trim())} onClick={() => act({ action: 'accept' })}>
+                {awaiting ? <>
+                  <button className={secondary} disabled={room.is_paused || mixed || !reason.trim()}
+                    onClick={() => act({ action: 'respond', approved: false, note: reason })}>{tr('要求修改', 'Request changes')}</button>
+                  <button className={primary} disabled={room.is_paused || mixed}
+                    onClick={() => act({ action: 'respond', approved: true, note: reason })}>{tr('确认并继续执行', 'Confirm and continue')}</button>
+                </> : pending ? <button className={primary} disabled={!!records || !task.evidence.every(e => e.trim())} onClick={() => act({ action: 'accept' })}>
                   {task.demo ? tr('完成演示', 'Finish demo') : tr('确认验收', 'Accept')}
                 </button> : task.status !== 'changes' && <button className={primary} disabled={room.is_paused || mixed}
                   onClick={() => act({ action: task.status === 'confirm' ? 'confirm' : 'start' })}>
-                  {task.status === 'confirm' ? tr('确认方案并开发', 'Approve & build')
+                  {task.status === 'confirm' ? tr('确认方案并继续', 'Approve & continue')
                     : task.status === 'ready' ? tr('开始执行', 'Start') : tr('重试当前阶段', 'Retry stage')}
                 </button>}
               </>)}

@@ -107,7 +107,7 @@ async fn multi_workspace_isolation_and_seeded_chatrooms() {
         after_open.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
         vec![snap2.workspace.id.as_str(), snap1.workspace.id.as_str()]
     );
-    assert_eq!(snap1.agents.len(), 7);
+    assert_eq!(snap1.agents.len(), 4);
     assert!(snap1.rooms.iter().any(|r| r.kind == RoomKind::Group));
     assert_eq!(
         snap1
@@ -115,7 +115,7 @@ async fn multi_workspace_isolation_and_seeded_chatrooms() {
             .iter()
             .filter(|r| r.kind == RoomKind::Dm)
             .count(),
-        7
+        4
     );
 
     // Send a message in workspace 1 and verify it does not leak into workspace 2
@@ -295,16 +295,25 @@ async fn default_team_skills_persist_and_enter_only_the_bound_agents_prompt() {
         .iter()
         .map(|agent| agent.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(
-        names,
-        vec!["Mary", "John", "Sofia", "Winston", "Sally", "Amelia", "Carol"]
-    );
+    assert_eq!(names, vec!["Alice", "Amelia", "Bob", "Carol"]);
     for agent in &snap.agents {
-        let architect = agent.name == "Winston";
-        assert_eq!(agent.skill_ids.len(), if architect { 4 } else { 3 });
-        assert_eq!(agent.skill_ids.iter().any(|s| s == "bmad-task-brief"), architect);
+        let architect = agent.name == "Alice";
+        assert_eq!(
+            agent.skill_ids.len(),
+            if architect {
+                7
+            } else if agent.name == "Carol" {
+                2
+            } else {
+                4
+            }
+        );
+        assert_eq!(
+            agent.skill_ids.iter().any(|s| s == "bmad-task-brief"),
+            architect
+        );
     }
-    assert_eq!(snap.available_skills.len(), 22);
+    assert_eq!(snap.available_skills.len(), 25);
     assert!(snap
         .available_skills
         .iter()
@@ -315,10 +324,7 @@ async fn default_team_skills_persist_and_enter_only_the_bound_agents_prompt() {
         .iter()
         .find(|agent| agent.name == "Carol")
         .unwrap();
-    assert_eq!(
-        carol.skill_ids,
-        vec!["code-review", "test-coverage-review", "meeting-minutes"]
-    );
+    assert_eq!(carol.skill_ids, vec!["code-review", "test-coverage-review"]);
     let saved = rt
         .upsert_agent(
             &snap.workspace.id,
@@ -384,8 +390,10 @@ async fn default_team_skills_persist_and_enter_only_the_bound_agents_prompt() {
 fn upgrade_only_the_previous_architect_preset_and_respect_unbinding() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("chat.db");
-    let templates = GlobalConfig::default().agent_templates;
-    let open = || WorkspaceDb::open(&path, &templates, 4, "zh").unwrap();
+    let mut templates = GlobalConfig::default().agent_templates;
+    templates[0].name = "Winston".into();
+    templates[0].system_prompt = templates[0].system_prompt.replace("Alice", "Winston");
+    let open = || WorkspaceDb::open(&path, &templates, 4, "en").unwrap();
     drop(open());
     let conn = rusqlite::Connection::open(&path).unwrap();
     let old = r#"["architecture-design","code-analysis","test-design"]"#;
@@ -393,17 +401,33 @@ fn upgrade_only_the_previous_architect_preset_and_respect_unbinding() {
         conn.execute(
             "UPDATE agents SET skill_ids_json = ?1 WHERE name IN ('Winston', 'Carol')",
             [old],
-        ).unwrap();
+        )
+        .unwrap();
     };
     reset();
     conn.execute_batch("PRAGMA user_version = 0").unwrap();
     let agents = open().list_agents().unwrap();
     let architect = agents.iter().find(|a| a.name == "Winston").unwrap();
     let catalog = airoom_core::skills::SkillCatalog::load(temp.path());
-    assert!(catalog.render_for(&architect.skill_ids).contains("```bmad-task"));
-    assert_eq!(agents.iter().find(|a| a.name == "Carol").unwrap().skill_ids.len(), 3);
+    assert!(catalog
+        .render_for(&architect.skill_ids)
+        .contains("```bmad-task"));
+    assert_eq!(
+        agents
+            .iter()
+            .find(|a| a.name == "Carol")
+            .unwrap()
+            .skill_ids
+            .len(),
+        3
+    );
     reset();
-    assert!(open().list_agents().unwrap().iter().all(|a| a.skill_ids.len() == 3));
+    assert!(open()
+        .list_agents()
+        .unwrap()
+        .iter()
+        .filter(|a| matches!(a.name.as_str(), "Winston" | "Carol"))
+        .all(|a| a.skill_ids.len() == 3));
 }
 
 #[test]
@@ -1907,7 +1931,7 @@ async fn language_config_defaults_to_en_and_switches_seed_rooms() {
     let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
     let cfg = store.load_global_config().unwrap();
     assert_eq!(cfg.language, "en");
-    assert!(cfg.agent_templates.iter().any(|t| t.name == "Mary"));
+    assert!(cfg.agent_templates.iter().any(|t| t.name == "Alice"));
 
     let rt_en = AppRuntime::with_config_store(store.clone()).unwrap();
     let ws_en = TempDir::new().unwrap();
@@ -1935,13 +1959,13 @@ async fn language_config_defaults_to_en_and_switches_seed_rooms() {
         .rooms
         .iter()
         .any(|r| r.kind == RoomKind::Group && r.name == "全员大厅"));
-    let winston = snap_zh
+    let alice = snap_zh
         .agents
         .iter()
-        .find(|agent| agent.name == "Winston")
+        .find(|agent| agent.name == "Alice")
         .unwrap();
-    assert_eq!(winston.role, "系统架构师");
-    assert!(winston.system_prompt.starts_with("你是 Winston"));
+    assert_eq!(alice.role, "系统架构师");
+    assert!(alice.system_prompt.starts_with("你是 Alice"));
     let amelia = snap_zh
         .agents
         .iter()
@@ -1971,7 +1995,7 @@ async fn language_config_defaults_to_en_and_switches_seed_rooms() {
 async fn image_attachments_persist_hydrate_and_trigger_mock_reply() {
     let (_g, ws1, _ws2, rt) = make_runtime();
     let snap = rt.open_workspace(ws1.path()).unwrap();
-    let alice = snap.agents.iter().find(|a| a.name == "Winston").unwrap();
+    let alice = snap.agents.iter().find(|a| a.name == "Alice").unwrap();
     let mut rx = rt.subscribe();
 
     // Minimal valid 1x1 transparent PNG
@@ -2141,7 +2165,7 @@ async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
         .json::<Vec<airoom_core::models::AgentTemplate>>()
         .await
         .unwrap();
-    assert_eq!(templates.len(), 7);
+    assert_eq!(templates.len(), 8);
     for (template, agent) in templates.iter().zip(&snap.agents) {
         assert_eq!(template.name, agent.name);
         assert_eq!(template.skill_ids, agent.skill_ids);
@@ -2149,7 +2173,7 @@ async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
         assert_eq!(template.can_use_serial, agent.can_use_serial);
         assert!(template.system_prompt.starts_with(&format!("你是 {}，", agent.name)));
     }
-    assert_eq!(templates.last().unwrap().role, "质量审查 / 纪要记录");
+    assert_eq!(templates[3].role, "质量审查 / 纪要记录");
 
     // Browse host directory works
     let fs_res = client

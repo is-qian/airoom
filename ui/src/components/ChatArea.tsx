@@ -125,6 +125,7 @@ interface ChatAreaProps {
   paneCount?: number;
   room: Room | null;
   agents: Agent[];
+  serialProviders: string[];
   messages: Message[];
   pendingApprovals: ApprovalRequest[];
   roomAgentStats: RoomAgentStats[];
@@ -172,6 +173,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   paneCount = 1,
   room,
   agents,
+  serialProviders,
   messages,
   pendingApprovals,
   roomAgentStats,
@@ -1108,6 +1110,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             workspaceId={workspaceId}
             room={room}
             members={roomMembers}
+            agents={agents}
+            serialProviders={serialProviders}
             toolbar={taskToolbar}
             update={bmadUpdate}
             draft={draft}
@@ -1313,6 +1317,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           workspaceId={workspaceId}
           rooms={allRooms ?? []}
           agents={agents}
+          serialProviders={serialProviders}
           text={transferText}
           onCancel={() => setTransferText(null)}
           onCreateGroup={() => { setTransferText(null); onCreateGroup(); }}
@@ -1337,7 +1342,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               onClick={() => {
                 const { message, selectedText } = messageContextMenu;
                 const text = message.sender_kind === 'agent'
-                  ? message.content.replace(/\n\s*\[BMAD_(OK|FIX|BLOCKED)\]\s*$/, '')
+                  ? message.content.replace(/\n\s*\[BMAD_(OK|FIX|BLOCKED|CONFIRM)\]\s*$/, '')
                   : message.content;
                 openTaskDraft(selectedText || text);
               }}

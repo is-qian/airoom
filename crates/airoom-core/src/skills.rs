@@ -8,6 +8,18 @@ const MAX_SKILL_BYTES: u64 = 256 * 1024;
 
 const BUILTIN_SKILLS: &[(&str, &str)] = &[
     (
+        "independent-testing",
+        include_str!("../skills/independent-testing/SKILL.md"),
+    ),
+    (
+        "feature-implementation",
+        include_str!("../skills/feature-implementation/SKILL.md"),
+    ),
+    (
+        "bmad-team-planning",
+        include_str!("../skills/bmad-team-planning/SKILL.md"),
+    ),
+    (
         "requirements-clarification",
         include_str!("../skills/requirements-clarification/SKILL.md"),
     ),

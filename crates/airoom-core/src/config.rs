@@ -1,5 +1,8 @@
 use crate::error::{AiRoomError, Result};
-use crate::models::{legacy_default_agent_templates, GlobalConfig, WorkspaceConfig, WorkspaceInfo};
+use crate::models::{
+    legacy_chinese_agent_templates, legacy_default_agent_templates, GlobalConfig, WorkspaceConfig,
+    WorkspaceInfo,
+};
 use chrono::Utc;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,10 +25,9 @@ fn pick_distinct_workspace_color(existing: &[WorkspaceInfo], seed: &str) -> Stri
             return c.to_string();
         }
     }
-    let idx = seed
-        .bytes()
-        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize))
-        % WORKSPACE_PALETTE.len();
+    let idx = seed.bytes().fold(0usize, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as usize)
+    }) % WORKSPACE_PALETTE.len();
     WORKSPACE_PALETTE[idx].to_string()
 }
 
@@ -93,7 +95,16 @@ impl ConfigStore {
         let mut cfg: GlobalConfig = serde_json::from_str(&raw)?;
         let defaults = GlobalConfig::default();
         let mut changed = false;
-        if cfg.agent_templates == legacy_default_agent_templates() {
+        let original_team = cfg.agent_templates.len() == 3
+            && (cfg.agent_templates == legacy_default_agent_templates()
+                || cfg.agent_templates == legacy_chinese_agent_templates());
+        let previous = crate::models::previous_team_templates();
+        let previous_team = cfg.agent_templates == previous
+            || cfg
+                .agent_templates
+                .iter()
+                .eq(previous.iter().filter(|t| t.id != "bmad-tester"));
+        if original_team || previous_team {
             cfg.agent_templates = defaults.agent_templates;
             changed = true;
         }
@@ -290,7 +301,9 @@ impl ConfigStore {
         item.color = Some(color.clone());
         let updated = item.clone();
 
-        let ws_cfg_path = Path::new(&updated.path).join(".airoom").join("workspace.json");
+        let ws_cfg_path = Path::new(&updated.path)
+            .join(".airoom")
+            .join("workspace.json");
         let cfg = WorkspaceConfig {
             id: updated.id.clone(),
             name: updated.name.clone(),
@@ -318,7 +331,9 @@ impl ConfigStore {
         item.default_baud_rate = baud_rate;
         let updated = item.clone();
 
-        let ws_cfg_path = Path::new(&updated.path).join(".airoom").join("workspace.json");
+        let ws_cfg_path = Path::new(&updated.path)
+            .join(".airoom")
+            .join("workspace.json");
         let cfg = WorkspaceConfig {
             id: updated.id.clone(),
             name: updated.name.clone(),
@@ -347,23 +362,51 @@ impl ConfigStore {
 mod tests {
     use super::*;
     use crate::db::WorkspaceDb;
-    use crate::models::RoomKind;
+    use crate::models::{AgentTemplate, RoomKind};
     use crate::runtime::AppRuntime;
     use tempfile::TempDir;
 
     #[test]
     fn new_projects_upgrade_only_the_unmodified_legacy_default_team() {
+        check_team_upgrade(legacy_default_agent_templates(), "en", "General");
+    }
+
+    #[test]
+    fn new_projects_upgrade_the_original_chinese_team() {
+        check_team_upgrade(legacy_chinese_agent_templates(), "zh-CN", "全员大厅");
+    }
+
+    #[test]
+    fn compact_only_previous_default_teams() {
+        let dir = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(dir.path().to_path_buf()).unwrap();
+        let mut cfg = GlobalConfig::default();
+        cfg.agent_templates = crate::models::previous_team_templates();
+        store.save_global_config(&cfg).unwrap();
+        assert_eq!(store.load_global_config().unwrap().agent_templates.len(), 4);
+        cfg.agent_templates.retain(|t| t.id != "bmad-tester");
+        store.save_global_config(&cfg).unwrap();
+        assert_eq!(
+            store.load_global_config().unwrap().agent_templates,
+            GlobalConfig::default().agent_templates
+        );
+        cfg.agent_templates[0].model = "custom".into();
+        check_custom_team(cfg.agent_templates);
+    }
+
+    fn check_team_upgrade(templates: Vec<AgentTemplate>, language: &str, group_name: &str) {
         let global_dir = TempDir::new().unwrap();
         let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
         let mut legacy = store.load_global_config().unwrap();
-        legacy.agent_templates = legacy_default_agent_templates();
+        legacy.language = language.to_string();
+        legacy.agent_templates = templates;
 
         let existing_dir = TempDir::new().unwrap();
         WorkspaceDb::open(
             &ConfigStore::workspace_db_path(existing_dir.path().to_str().unwrap()),
             &legacy.agent_templates,
             4,
-            "en",
+            language,
         )
         .unwrap();
         store.save_global_config(&legacy).unwrap();
@@ -376,13 +419,12 @@ mod tests {
             .iter()
             .map(|agent| agent.name.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(
-            names,
-            vec!["Mary", "John", "Sofia", "Winston", "Sally", "Amelia", "Carol"]
-        );
-        let defaults = GlobalConfig::default();
-        for (agent, template) in new_snapshot.agents.iter().zip(&defaults.agent_templates) {
+        assert_eq!(names, vec!["Alice", "Amelia", "Bob", "Carol"]);
+        let defaults = crate::db::built_in_agent_templates(language);
+        for (agent, template) in new_snapshot.agents.iter().zip(&defaults) {
             assert_eq!(agent.skill_ids, template.skill_ids);
+            assert_eq!(agent.role, template.role);
+            assert_eq!(agent.system_prompt, template.system_prompt);
         }
         assert_eq!(
             new_snapshot
@@ -390,14 +432,15 @@ mod tests {
                 .iter()
                 .filter(|room| room.kind == RoomKind::Dm)
                 .count(),
-            7
+            4
         );
         let group = new_snapshot
             .rooms
             .iter()
             .find(|room| room.kind == RoomKind::Group)
             .unwrap();
-        assert_eq!(group.member_ids.len(), 7);
+        assert_eq!(group.member_ids.len(), 4);
+        assert_eq!(group.name, group_name);
 
         let existing_snapshot = runtime.open_workspace(existing_dir.path()).unwrap();
         let existing_names = existing_snapshot
@@ -406,15 +449,26 @@ mod tests {
             .map(|agent| agent.name.as_str())
             .collect::<Vec<_>>();
         assert_eq!(existing_names, vec!["Alice", "Bob", "Carol"]);
-        assert!(existing_snapshot
-            .agents
-            .iter()
-            .all(|agent| agent.skill_ids.is_empty()));
+        for agent in &existing_snapshot.agents {
+            assert_eq!(
+                agent.skill_ids,
+                defaults
+                    .iter()
+                    .find(|t| t.name == agent.name)
+                    .unwrap()
+                    .skill_ids
+            );
+        }
 
-        let upgraded = store.load_global_config().unwrap();
-        assert_eq!(upgraded.agent_templates.len(), 7);
+        let saved: GlobalConfig =
+            serde_json::from_str(&fs::read_to_string(store.global_config_path()).unwrap()).unwrap();
+        assert_eq!(
+            saved.agent_templates,
+            GlobalConfig::default().agent_templates
+        );
+        assert_eq!(saved.language, language);
 
-        let mut customized = upgraded;
+        let mut customized = saved;
         customized.agent_templates[0].system_prompt = "Custom prompt".to_string();
         store.save_global_config(&customized).unwrap();
         assert_eq!(
@@ -424,12 +478,77 @@ mod tests {
     }
 
     #[test]
+    fn legacy_architect_upgrade_respects_customizations_and_later_unbinding() {
+        for version in [0, 1, 2] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("chat.db");
+            let templates = legacy_chinese_agent_templates();
+            let open = || WorkspaceDb::open(&path, &templates, 4, "zh").unwrap();
+            drop(open());
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "UPDATE agents SET skill_ids_json = '[]', model = 'custom', can_use_shell = 1
+                 WHERE name = 'Alice';",
+            )
+            .unwrap();
+            if version == 2 {
+                conn.execute(
+                    "UPDATE agents SET skill_ids_json = ? WHERE name = 'Alice'",
+                    [r#"["bmad-task-brief"]"#],
+                )
+                .unwrap();
+            }
+            conn.pragma_update(None, "user_version", version).unwrap();
+            let agents = open().list_agents().unwrap();
+            assert_eq!(
+                agents[0].skill_ids,
+                GlobalConfig::default().agent_templates[0].skill_ids
+            );
+            assert_eq!(agents[0].model, "custom");
+            assert!(agents[0].can_use_shell);
+            conn.execute("UPDATE agents SET skill_ids_json = '[]'", [])
+                .unwrap();
+            assert!(open().list_agents().unwrap()[0].skill_ids.is_empty());
+        }
+    }
+
+    #[test]
+    fn legacy_architect_upgrade_skips_custom_prompts_and_skills() {
+        for mut templates in [
+            legacy_default_agent_templates(),
+            legacy_chinese_agent_templates(),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("chat.db");
+            let mut custom = templates[0].clone();
+            custom.system_prompt = "Custom architect".into();
+            templates[0].skill_ids = vec!["code-analysis".into()];
+            templates.push(custom);
+            let agents = WorkspaceDb::open(&path, &templates, 4, "en")
+                .unwrap()
+                .list_agents()
+                .unwrap();
+            assert_eq!(agents[0].skill_ids, ["code-analysis"]);
+            assert!(agents[3].skill_ids.is_empty());
+        }
+    }
+
+    #[test]
     fn customized_legacy_templates_are_not_replaced() {
+        let mut english = legacy_default_agent_templates();
+        english[0].system_prompt = "Custom legacy prompt".to_string();
+        let mut chinese = legacy_chinese_agent_templates();
+        chinese[1].can_use_serial = false;
+        for templates in [english, chinese] {
+            check_custom_team(templates);
+        }
+    }
+
+    fn check_custom_team(templates: Vec<AgentTemplate>) {
         let global_dir = TempDir::new().unwrap();
         let store = ConfigStore::with_global_dir(global_dir.path().to_path_buf()).unwrap();
         let mut config = store.load_global_config().unwrap();
-        config.agent_templates = legacy_default_agent_templates();
-        config.agent_templates[0].system_prompt = "Custom legacy prompt".to_string();
+        config.agent_templates = templates;
         store.save_global_config(&config).unwrap();
 
         assert_eq!(

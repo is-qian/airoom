@@ -56,3 +56,15 @@ test('plain selected text and existing Markdown handoffs still work', () => {
   assert.equal(md.goal, '修复重连');
   assert.deepEqual(md.criteria, ['能收发', '主动关闭不重连']);
 });
+
+test('role recommendations are limited to the feature workflow and never authorize actions', () => {
+  const ux = {role: 'ui_designer', reason: '先确认预览'};
+  const feature = {...spec, flow: 'feature', recommendedRoles: [ux], confirmAfter: ['ui_design']};
+  assert.deepEqual(parseTaskBrief(card(feature)).spec, feature);
+  assert.deepEqual(transferDraft(card(feature), 'zh', 'feature').recommendedRoles, [ux]);
+  for (const patch of [
+    {flow:'fix'}, {test_serial:true}, {recommendedRoles:[ux, ux]}, {recommendedRoles:[]},
+    {recommendedRoles:[{...ux, role:'__proto__'}]}, {recommendedRoles:[{...ux, reason:' '}]},
+    {recommendedRoles:[{...ux, id:'a'}]}, {confirmAfter:['build']}, {recommendedRoles:[{...ux, reason:'a'.repeat(201)}]},
+  ]) assert.equal(parseTaskBrief(card({...feature,...patch})), null);
+});

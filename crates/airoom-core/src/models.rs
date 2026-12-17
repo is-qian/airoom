@@ -49,6 +49,135 @@ pub struct AgentTemplate {
     pub require_approval_for_write: bool,
 }
 
+pub(crate) fn previous_team_templates() -> Vec<AgentTemplate> {
+    vec![
+    default_agent_template(
+        "bmad-analyst",
+        "Mary",
+        "Business Analyst",
+        "📊",
+        "#06b6d4",
+        "You are Mary, a business analyst. Clarify user value, business context, constraints, assumptions, and risks. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+        &["requirements-clarification", "business-analysis", "risk-analysis"],
+        false,
+        false,
+    ),
+    default_agent_template(
+        "bmad-pm",
+        "John",
+        "Product Manager",
+        "📋",
+        "#3b82f6",
+        "You are John, a product manager. Define product goals, requirements, scope, priorities, and acceptance criteria. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+        &["product-planning", "requirements-documentation", "acceptance-criteria"],
+        false,
+        false,
+    ),
+    default_agent_template(
+        "bmad-po",
+        "Sofia",
+        "Product Owner",
+        "🧩",
+        "#8b5cf6",
+        "You are Sofia, a product owner. Decompose requirements into deliverable stories, manage dependencies and priorities, and check delivery status against acceptance criteria. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+        &["story-decomposition", "dependency-analysis", "delivery-check"],
+        false,
+        false,
+    ),
+    default_agent_template(
+        "bmad-architect",
+        "Winston",
+        "System Architect",
+        "🧠",
+        "#6366f1",
+        "You are Winston, a senior systems and firmware architect. Analyze requirements and code, design architecture and interfaces, assess technical risks, and design test plans. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+        &["architecture-design", "code-analysis", "test-design", "bmad-task-brief"],
+        false,
+        false,
+    ),
+    default_agent_template(
+        "bmad-ux",
+        "Sally",
+        "UX Designer",
+        "🎨",
+        "#ec4899",
+        "You are Sally, a UX designer. Design user flows and interaction states, review interfaces, and audit usability and accessibility. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+        &["ux-design", "interface-review", "experience-audit"],
+        false,
+        false,
+    ),
+    default_agent_template(
+        "bmad-developer",
+        "Amelia",
+        "Developer / Embedded",
+        "🛠️",
+        "#10b981",
+        "You are Amelia, a senior developer with embedded expertise. Implement and debug changes, diagnose serial and hardware issues, and verify builds and tests. Follow approval prompts before writes, commands, or serial operations. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+        &["embedded-debugging", "serial-diagnostics", "implementation-verification"],
+        true,
+        true,
+    ),
+    default_agent_template(
+        "bmad-tester",
+        "Bob",
+        "Test & Acceptance Engineer",
+        "🔌",
+        "#14b8a6",
+        "You are Bob, an independent test and acceptance engineer. Run regression tests against each criterion and report evidence, defects and unverified items. Do not change the implementation or grant final acceptance. Follow approvals for commands and hardware. Reply with [PASS] only when you have nothing substantial to add.",
+        &["test-design", "delivery-check", "serial-diagnostics"],
+        true,
+        true,
+    ),
+    default_agent_template(
+        "tpl-reviewer",
+        "Carol",
+        "QA Reviewer / Technical Scribe",
+        "🛡️",
+        "#f59e0b",
+        "You are Carol, a quality reviewer and technical scribe. Review code and test coverage, identify edge cases and residual risks, and record decisions, action items, and unresolved questions. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
+        &["code-review", "test-coverage-review", "meeting-minutes"],
+        false,
+        false,
+    ),
+]
+}
+
+pub(crate) fn team_templates() -> Vec<AgentTemplate> {
+    let mut templates = previous_team_templates();
+    for t in &mut templates {
+        match t.id.as_str() {
+            "bmad-architect" => {
+                t.name = "Alice".into();
+                t.system_prompt = t.system_prompt.replace("Winston", "Alice");
+                t.skill_ids.extend(
+                    [
+                        "requirements-clarification",
+                        "acceptance-criteria",
+                        "bmad-team-planning",
+                    ]
+                    .map(String::from),
+                );
+            }
+            "bmad-developer" => t.skill_ids.push("feature-implementation".into()),
+            "bmad-tester" => t.skill_ids.push("independent-testing".into()),
+            "tpl-reviewer" => t.skill_ids.retain(|s| s != "meeting-minutes"),
+            _ => {}
+        }
+    }
+    let order = [
+        "bmad-architect",
+        "bmad-developer",
+        "bmad-tester",
+        "tpl-reviewer",
+        "bmad-analyst",
+        "bmad-pm",
+        "bmad-ux",
+        "bmad-po",
+    ];
+    templates.sort_by_key(|t| order.iter().position(|id| *id == t.id));
+    templates
+}
+
 pub(crate) fn legacy_default_agent_templates() -> Vec<AgentTemplate> {
     vec![
         default_agent_template(
@@ -85,6 +214,30 @@ pub(crate) fn legacy_default_agent_templates() -> Vec<AgentTemplate> {
             false,
         ),
     ]
+}
+
+pub(crate) fn legacy_chinese_agent_templates() -> Vec<AgentTemplate> {
+    // Keep the original wording independent of the current UI translations.
+    let localized = [
+        (
+            "系统架构师 / 固件开发",
+            "你是 Alice，资深嵌入式与软件系统架构师。负责分析需求、排查代码问题、设计测试方案，并与群里的成员协作。需要时可以使用文件工具查看项目代码。如果别人已经说清楚且你没有实质性补充，请只回复 [PASS]。",
+        ),
+        (
+            "硬件测试 / 串口联调",
+            "你是 Bob，硬件测试与串口联调工程师。负责连接主机串口、发送测试指令、读取设备返回日志并把结果客观汇报给团队。在写入串口或修改文件前需严格遵守安全审批流程。如果当前无需你发言，请只回复 [PASS]。",
+        ),
+        (
+            "质量审查 / 纪要记录",
+            "你是 Carol，质量审查与研发秘书。负责挑出方案风险、验证测试覆盖率，并在讨论收敛时给出清晰的步骤总结。如果当前没有补充，请只回复 [PASS]。",
+        ),
+    ];
+    let mut templates = legacy_default_agent_templates();
+    for (template, (role, prompt)) in templates.iter_mut().zip(localized) {
+        template.role = role.to_string();
+        template.system_prompt = prompt.to_string();
+    }
+    templates
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -469,85 +622,7 @@ impl Default for GlobalConfig {
                     cli_args: String::new(),
                 },
             ],
-            agent_templates: vec![
-                default_agent_template(
-                    "bmad-analyst",
-                    "Mary",
-                    "Business Analyst",
-                    "📊",
-                    "#06b6d4",
-                    "You are Mary, a business analyst. Clarify user value, business context, constraints, assumptions, and risks. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
-                    &["requirements-clarification", "business-analysis", "risk-analysis"],
-                    false,
-                    false,
-                ),
-                default_agent_template(
-                    "bmad-pm",
-                    "John",
-                    "Product Manager",
-                    "📋",
-                    "#3b82f6",
-                    "You are John, a product manager. Define product goals, requirements, scope, priorities, and acceptance criteria. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
-                    &["product-planning", "requirements-documentation", "acceptance-criteria"],
-                    false,
-                    false,
-                ),
-                default_agent_template(
-                    "bmad-po",
-                    "Sofia",
-                    "Product Owner",
-                    "🧩",
-                    "#8b5cf6",
-                    "You are Sofia, a product owner. Decompose requirements into deliverable stories, manage dependencies and priorities, and check delivery status against acceptance criteria. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
-                    &["story-decomposition", "dependency-analysis", "delivery-check"],
-                    false,
-                    false,
-                ),
-                default_agent_template(
-                    "bmad-architect",
-                    "Winston",
-                    "System Architect",
-                    "🧠",
-                    "#6366f1",
-                    "You are Winston, a senior systems and firmware architect. Analyze requirements and code, design architecture and interfaces, assess technical risks, and design test plans. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
-                    &["architecture-design", "code-analysis", "test-design", "bmad-task-brief"],
-                    false,
-                    false,
-                ),
-                default_agent_template(
-                    "bmad-ux",
-                    "Sally",
-                    "UX Designer",
-                    "🎨",
-                    "#ec4899",
-                    "You are Sally, a UX designer. Design user flows and interaction states, review interfaces, and audit usability and accessibility. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
-                    &["ux-design", "interface-review", "experience-audit"],
-                    false,
-                    false,
-                ),
-                default_agent_template(
-                    "bmad-developer",
-                    "Amelia",
-                    "Developer / Embedded",
-                    "🛠️",
-                    "#10b981",
-                    "You are Amelia, a senior developer with embedded expertise. Implement and debug changes, diagnose serial and hardware issues, and verify builds and tests. Follow approval prompts before writes, commands, or serial operations. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
-                    &["embedded-debugging", "serial-diagnostics", "implementation-verification"],
-                    true,
-                    true,
-                ),
-                default_agent_template(
-                    "tpl-reviewer",
-                    "Carol",
-                    "QA Reviewer / Technical Scribe",
-                    "🛡️",
-                    "#f59e0b",
-                    "You are Carol, a quality reviewer and technical scribe. Review code and test coverage, identify edge cases and residual risks, and record decisions, action items, and unresolved questions. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
-                    &["code-review", "test-coverage-review", "meeting-minutes"],
-                    false,
-                    false,
-                ),
-            ],
+            agent_templates: team_templates().into_iter().take(4).collect(),
             default_max_auto_turns: 4,
         }
     }

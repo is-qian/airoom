@@ -11,6 +11,8 @@ fn spec(member: &str) -> Spec {
         goal: "Test task".into(),
         criteria: vec!["Verified".into()],
         members: vec![member.into(); 4],
+        extras: vec![],
+        test_serial: false,
         auto_fix_limit: 0,
     }
 }
@@ -93,7 +95,10 @@ async fn mock_run_pauses_resumes_and_survives_reopening() {
         .find(|r| r.kind == RoomKind::Group)
         .unwrap();
     let id = &room.id;
-    let draft = Task::new(id, spec(&room.member_ids[0]));
+    let mut input = spec(&room.member_ids[0]);
+    input.members = room.member_ids.clone();
+    input.members.insert(0, room.member_ids[0].clone());
+    let draft = Task::new(id, input);
     let create = || {
         command(
             &draft,
@@ -199,11 +204,14 @@ async fn streamed_api_handoff_excludes_chat_and_silence_blocks_review() {
     store.save_global_config(&cfg).unwrap();
     let server = tokio::spawn(async move {
         let answers = [
+            "Confirm preview\n[BMAD_CONFIRM]",
             "Build report\n[BMAD_OK]",
+            "Test report\n[BMAD_OK]",
             "First issue\n[BMAD_FIX]",
             "First fix\n[BMAD_OK]",
             "Second issue\n[BMAD_FIX]",
             "Second fix\n[BMAD_OK]",
+            "Retest\n[BMAD_OK]",
             "[PASS]",
         ];
         for (turn, answer) in answers.iter().enumerate() {
@@ -224,15 +232,36 @@ async fn streamed_api_handoff_excludes_chat_and_silence_blocks_review() {
             let mut bytes = vec![0; length];
             reader.read_exact(&mut bytes).await.unwrap();
             let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let serial = request["tools"].as_array().is_some_and(|tools| {
+                tools
+                    .iter()
+                    .any(|t| t["function"]["name"] == "serial_write")
+            });
+            assert_eq!(serial, matches!(turn, 2 | 5 | 7));
             let messages = request["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 2);
             let system = messages[0]["content"].as_str().unwrap();
+            assert_eq!(
+                system.contains("## independent-testing"),
+                matches!(turn, 2 | 5 | 7)
+            );
+            assert_eq!(system.contains("## code-review"), matches!(turn, 3 | 8));
             assert!(!system.contains("## bmad-task-brief"));
-            assert_eq!(system.contains("## architecture-design"), turn % 2 == 0);
+            assert!(!system.contains("## architecture-design"));
+            assert!(!system.contains("## bmad-team-planning"));
+            assert_eq!(
+                system.contains("## code-analysis"),
+                matches!(turn, 0 | 1 | 4 | 6)
+            );
             assert_eq!(messages[1]["role"], "user");
             let text = messages[1]["content"].as_str().unwrap();
             assert!(text.contains("Test task") && text.contains("Verified"));
-            assert_eq!(text.contains("Build report"), turn > 0);
+            assert!(text.contains("[BMAD_CONFIRM]"));
+            assert_eq!(text.contains("Keep this preview"), turn > 0);
+            assert_eq!(
+                text.contains("本轮职责：独立测试验收"),
+                matches!(turn, 2 | 5 | 7)
+            );
             if turn > 0 {
                 assert!(text.contains(answers[turn - 1].lines().next().unwrap()));
             }
@@ -256,8 +285,13 @@ async fn streamed_api_handoff_excludes_chat_and_silence_blocks_review() {
     let mut spec = spec(&room.member_ids[0]);
     spec.flow = Flow::Fix;
     spec.auto_fix_limit = 2;
-    let architect = snapshot.agents.iter().find(|a| a.name == "Winston").unwrap();
-    spec.members = vec![architect.id.clone(), room.member_ids[1].clone()];
+    spec.test_serial = true;
+    let architect = snapshot.agents.iter().find(|a| a.name == "Alice").unwrap();
+    spec.members = vec![
+        architect.id.clone(),
+        room.member_ids[2].clone(),
+        room.member_ids[3].clone(),
+    ];
     runtime
         .bmad_command(
             ws,
@@ -273,12 +307,150 @@ async fn streamed_api_handoff_excludes_chat_and_silence_blocks_review() {
     runtime
         .bmad_command(ws, &room.id, command(&t, Action::Start))
         .unwrap();
+    let t = wait_for(&runtime, ws, &room.id, Status::AwaitingUser).await;
+    assert!(runtime
+        .bmad_command(ws, &room.id, command(&t, Action::Start))
+        .is_err());
+    let respond = || {
+        command(
+            &t,
+            Action::Respond {
+                approved: true,
+                note: "Keep this preview".into(),
+            },
+        )
+    };
+    runtime.bmad_command(ws, &room.id, respond()).unwrap();
+    assert!(runtime.bmad_command(ws, &room.id, respond()).is_err());
     timeout(Duration::from_secs(5), server)
         .await
         .unwrap()
         .unwrap();
     let t = wait_for(&runtime, ws, &room.id, Status::Blocked).await;
-    assert_eq!(t.step, 1);
+    assert_eq!(t.step, 2);
     assert_eq!(serde_json::to_value(&t).unwrap()["retries"], 2);
     assert!(!t.demo);
+}
+
+#[tokio::test]
+async fn optional_team_is_atomic_and_preview_must_be_approved() {
+    use airoom_core::bmad::Stage::*;
+    let temp = tempfile::tempdir().unwrap();
+    let store = ConfigStore::with_global_dir(temp.path().join("config")).unwrap();
+    let runtime = AppRuntime::with_config_store(store).unwrap();
+    let snapshot = runtime.open_workspace(temp.path()).unwrap();
+    let ws = &snapshot.workspace.id;
+    let room = snapshot
+        .rooms
+        .iter()
+        .find(|r| r.kind == RoomKind::Group)
+        .unwrap();
+    let id = &room.id;
+    let a = &room.member_ids;
+    let mut plan = spec(&a[0]);
+    plan.extras = vec![Breakdown, Business, UiDesign, Product];
+    plan.members = vec![
+        "new:bmad-analyst".into(),
+        "new:bmad-pm".into(),
+        a[0].clone(),
+        "new:bmad-ux".into(),
+        "new:bmad-po".into(),
+        a[1].clone(),
+        a[2].clone(),
+        a[3].clone(),
+    ];
+    let create = |spec: Spec| {
+        runtime.bmad_command(
+            ws,
+            id,
+            Command {
+                id: String::new(),
+                version: 0,
+                action: Action::Create { spec },
+            },
+        )
+    };
+    let mut invalid = plan.clone();
+    invalid.criteria.clear();
+    assert!(create(invalid).is_err());
+    let db = WorkspaceDb::open(
+        &ConfigStore::workspace_db_path(&snapshot.workspace.path),
+        &[],
+        4,
+        "en",
+    )
+    .unwrap();
+    assert_eq!(db.list_agents().unwrap().len(), 4);
+    assert_eq!(db.get_room(id).unwrap().unwrap().member_ids.len(), 4);
+    assert!(db.bmad_tasks(id).unwrap().is_empty());
+    create(plan).unwrap();
+    let t = wait_for(&runtime, ws, id, Status::Ready).await;
+    assert_eq!(
+        t.spec.stages(),
+        [Business, Product, Design, UiDesign, Breakdown, Build, Test, Review]
+    );
+    assert_eq!(db.list_agents().unwrap().len(), 8);
+    assert_eq!(db.get_room(id).unwrap().unwrap().member_ids.len(), 8);
+    for (index, name) in [
+        "Mary", "John", "Alice", "Sally", "Sofia", "Amelia", "Bob", "Carol",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            db.get_agent(&t.spec.members[index]).unwrap().unwrap().name,
+            *name
+        );
+    }
+    runtime
+        .bmad_command(ws, id, command(&t, Action::Start))
+        .unwrap();
+    let t = wait_for(&runtime, ws, id, Status::Confirm).await;
+    assert_eq!(t.stage(), UiDesign);
+    runtime
+        .bmad_command(ws, id, command(&t, Action::Confirm))
+        .unwrap();
+    for approved in [false, true] {
+        let t = wait_for(&runtime, ws, id, Status::AwaitingUser).await;
+        assert_eq!(t.stage(), UiDesign);
+        assert!(runtime
+            .bmad_command(ws, id, command(&t, Action::Start))
+            .is_err());
+        runtime
+            .bmad_command(
+                ws,
+                id,
+                command(
+                    &t,
+                    Action::Respond {
+                        approved,
+                        note: "Preview response".into(),
+                    },
+                ),
+            )
+            .unwrap();
+    }
+    let t = wait_for(&runtime, ws, id, Status::Acceptance).await;
+    assert!(t.prompt().contains("Preview response"));
+    assert!(t.prompt().contains("界面预览"));
+}
+
+#[test]
+fn extras_and_serial_require_compatible_stages() {
+    use airoom_core::bmad::Stage::*;
+    let mut s = spec("a");
+    let people = ["a".into(), "b".into()];
+    s.test_serial = true;
+    assert!(s.validate(&people).is_err());
+    s.members = ["a", "a", "a", "a", "b", "a"].map(String::from).to_vec();
+    s.extras = vec![UiDesign];
+    s.validate(&people).unwrap();
+    for extras in [vec![Build], vec![UiDesign, UiDesign]] {
+        s.extras = extras;
+        assert!(s.validate(&people).is_err());
+    }
+    s.flow = Flow::Fix;
+    s.extras = vec![UiDesign];
+    s.members = ["a", "b", "a"].map(String::from).to_vec();
+    assert!(s.validate(&people).is_err());
 }

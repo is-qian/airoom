@@ -32,6 +32,9 @@ impl RoomOrchestrator {
 
     pub fn bmad_tasks(&self, room_id: &str) -> Result<Vec<Task>> {
         let mut tasks = self.db.bmad_tasks(room_id)?;
+        if let Some(task) = tasks.first_mut() {
+            task.restore_legacy_block();
+        }
         if let Some(task) = tasks.first_mut().filter(|t| t.status == Status::Running) {
             if let Some(_lock) = self.task_lock(task)? {
                 task.status = Status::Paused;
@@ -48,6 +51,12 @@ impl RoomOrchestrator {
             .db
             .get_room(room_id)?
             .ok_or_else(|| invalid("Room not found"))?;
+        if let Action::Create { spec } | Action::Edit { spec } = &cmd.action {
+            if room.kind == RoomKind::Group && spec.legacy() {
+                return Err(invalid("请刷新页面并为测试验收选择独立成员"));
+            }
+        }
+        let configuring = matches!(cmd.action, Action::Create { .. } | Action::Edit { .. });
         let mut task = match cmd.action {
             Action::Create { .. } if room.kind != RoomKind::Group => {
                 return Err(invalid("请在群聊中创建 BMAD 任务"));
@@ -82,6 +91,22 @@ impl RoomOrchestrator {
                 task
             }
         };
+        if configuring
+            && task
+                .spec
+                .members
+                .iter()
+                .any(|id| id.starts_with("new:") || id.starts_with("invite:"))
+        {
+            let cfg = self.config_store.load_global_config()?;
+            let room = self.db.save_bmad_team(&mut task, &cfg.language)?;
+            let _ = self.event_tx.send(RuntimeEvent::RoomUpdated {
+                workspace_id: self.workspace_id.clone(),
+                room,
+            });
+            self.task_changed(room_id);
+            return Ok(());
+        }
         if !task.closed() {
             task.spec.validate(&room.member_ids)?;
         }
@@ -95,7 +120,8 @@ impl RoomOrchestrator {
         }
         let cfg = self.config_store.load_global_config()?;
         let mut mocks = 0;
-        for id in &task.spec.members {
+        let stages = task.spec.stages();
+        for (stage, id) in stages.iter().zip(&task.spec.members) {
             let agent = self
                 .db
                 .get_agent(id)?
@@ -105,6 +131,12 @@ impl RoomOrchestrator {
                 .iter()
                 .find(|p| p.id == agent.provider_id)
                 .ok_or_else(|| invalid("请先配置成员的模型提供商"))?;
+            if task.spec.test_serial
+                && *stage == crate::bmad::Stage::Test
+                && (!agent.can_use_serial || provider.kind != ProviderKind::OpenAiCompatible)
+            {
+                return Err(invalid("串口测试需要具备串口权限并使用内置工具的 API 成员"));
+            }
             if matches!(provider.kind, ProviderKind::Mock) {
                 mocks += 1;
             }
@@ -198,8 +230,20 @@ impl RoomOrchestrator {
             .db
             .get_agent(&task.spec.members[task.step])?
             .ok_or_else(|| invalid("成员已移除"))?;
-        agent.can_use_serial = false;
-        if task.stage() != crate::bmad::Stage::Build {
+        agent.can_use_serial &= task.stage() == crate::bmad::Stage::Test && task.spec.test_serial;
+        if task.stage() == crate::bmad::Stage::Test
+            && task.spec.test_serial
+            && !agent.can_use_serial
+        {
+            return Err(invalid("测试成员没有串口权限"));
+        }
+        if agent.can_use_serial {
+            agent.require_approval_for_write = true;
+        }
+        if !matches!(
+            task.stage(),
+            crate::bmad::Stage::Build | crate::bmad::Stage::Test
+        ) {
             agent.can_use_shell = false;
             agent.require_approval_for_write = true;
         }

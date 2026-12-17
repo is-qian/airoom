@@ -806,6 +806,12 @@ export const App: React.FC = () => {
             break;
           }
           case 'room_updated': {
+            if (ev.room.kind === 'group' && ev.room.member_ids.some(id => !snapshotRef.current?.agents.some(a => a.id === id))) {
+              void api.getWorkspaceSnapshot(ev.workspace_id).then(snap => {
+                setSnapshot(prev => prev?.workspace.id === ev.workspace_id
+                  ? { ...prev, agents: snap.agents, rooms: snap.rooms } : prev);
+              }).catch(() => {});
+            }
             setGitRefreshSignal((n) => n + 1);
             setSnapshot((prev) =>
               prev
@@ -1359,6 +1365,7 @@ export const App: React.FC = () => {
         paneCount={paneCount}
         room={paneRoom}
         agents={snapshot?.agents ?? []}
+        serialProviders={globalConfig?.providers.filter(p => p.kind === 'open_ai_compatible').map(p => p.id) ?? []}
         messages={paneMessages}
         pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
         roomAgentStats={snapshot?.room_agent_stats ?? []}

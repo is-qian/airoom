@@ -539,8 +539,11 @@ export type RuntimeEvent =
   | { type: 'error'; workspace_id: string | null; room_id: string | null; message: string };
 
 export type BmadFlow = 'feature' | 'fix' | 'review';
-export type BmadStage = 'analyze' | 'design' | 'build' | 'review';
+export type ExtraStage = 'business' | 'product' | 'ui_design' | 'breakdown';
+export type BmadStage = ExtraStage | 'analyze' | 'design' | 'build' | 'test' | 'review';
 export interface BmadSpec {
+  extras?: ExtraStage[];
+  test_serial?: boolean;
   goal: string;
   criteria: string[];
   flow: BmadFlow;
@@ -555,7 +558,7 @@ export interface BmadTask {
   revision: number;
   version: number;
   step: number;
-  status: 'ready' | 'running' | 'confirm' | 'paused' | 'blocked' | 'changes' | 'acceptance' | 'done' | 'dropped';
+  status: 'ready' | 'running' | 'confirm' | 'awaiting_user' | 'paused' | 'blocked' | 'changes' | 'acceptance' | 'done' | 'dropped';
   demo: boolean;
   evidence: string[];
   error: string;
@@ -565,4 +568,6 @@ export type BmadAction =
   | { action: 'create' | 'edit'; spec: BmadSpec }
   | { action: 'start' | 'confirm' | 'pause' | 'accept' | 'drop' }
   | { action: 'save'; evidence: string[] }
+  | { action: 'respond'; approved: boolean; note: string }
+  | { action: 'split'; developer: string; tester: string; reviewer: string }
   | { action: 'rework'; reason: string };

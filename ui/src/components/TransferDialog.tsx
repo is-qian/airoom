@@ -3,20 +3,22 @@ import { Forward, X } from 'lucide-react';
 import { api } from '../api';
 import { transferDraft } from '../transferDraft';
 import type { Agent, BmadSpec, Room } from '../types';
-import { assignment, BmadFields, bmadLabels, button, field, initialSpec } from './BmadFields';
+import { assignment, initialSpec, recommendedSpec, configureTeam } from '../bmadAssignment';
+import { BmadFields, bmadLabels, button, field } from './BmadFields';
 
 interface Props {
   lang: string;
   workspaceId: string;
   rooms: Room[];
   agents: Agent[];
+  serialProviders: string[];
   text: string;
   onCancel: () => void;
   onCreated: (roomId: string) => void;
   onCreateGroup: () => void;
 }
 
-export function TransferDialog({ lang, workspaceId, rooms, agents, text, onCancel, onCreated, onCreateGroup }: Props) {
+export function TransferDialog({ serialProviders, lang, workspaceId, rooms, agents, text, onCancel, onCreated, onCreateGroup }: Props) {
   const { tr } = bmadLabels(lang);
   const dialog = useRef<HTMLDialogElement>(null);
   const groups = rooms.filter(r => r.kind === 'group');
@@ -24,14 +26,14 @@ export function TransferDialog({ lang, workspaceId, rooms, agents, text, onCance
   const target = groups.find(r => r.id === targetId);
   const members = agents.filter(a => target?.member_ids.includes(a.id));
   const [draft] = useState(() => transferDraft(text, lang, 'feature'));
-  const [form, setForm] = useState(() => ({
+  const [form, setForm] = useState(() => recommendedSpec({
     ...initialSpec([], draft.flow, draft.goal), criteria: draft.criteria,
-  }));
+  }, 'recommendedRoles' in draft ? draft.recommendedRoles : undefined, [], agents));
   const [edited, setEdited] = useState(false);
   const [available, setAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const { demo, mixed, criteria, sameReviewer, valid, tooLong } = assignment(form, members);
+  const { demo, mixed, criteria, sameReviewer, valid, tooLong } = assignment(form, members, agents);
 
   function edit(next: BmadSpec) {
     if (next.criteria !== form.criteria || next.goal !== form.goal) setEdited(true);
@@ -54,7 +56,8 @@ export function TransferDialog({ lang, workspaceId, rooms, agents, text, onCance
     setTargetId(id);
     setAvailable(false);
     setError('');
-    setForm({ ...form, members: initialSpec(people, form.flow, form.goal).members });
+    const base = initialSpec(people, form.flow, form.goal);
+    setForm(configureTeam({ ...base, criteria: form.criteria, auto_fix_limit: form.auto_fix_limit }, form.extras ?? [], people, agents));
   }
 
   useEffect(() => {
@@ -118,7 +121,7 @@ export function TransferDialog({ lang, workspaceId, rooms, agents, text, onCance
               <p className="mt-1 whitespace-pre-wrap break-words max-h-40 overflow-auto">{text}</p>
             </details>
           </div>
-          <BmadFields lang={lang} members={members} form={form} setEditing={edit} />
+          <BmadFields serialProviders={serialProviders} agents={agents} lang={lang} members={members} form={form} setEditing={edit} />
           {target && !members.length && <p className="text-amber-300">{tr('该群暂无可用成员。', 'No members available.')}</p>}
           {sameReviewer && <p className="text-amber-300">{tr('开发与审查由同一成员负责。', 'The developer also reviews this task.')}</p>}
           {mixed ? <p className="text-amber-300">{tr('演示与真实模型不能混用。', 'Mock and real models cannot be mixed.')}</p>

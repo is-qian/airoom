@@ -516,6 +516,9 @@ impl RoomOrchestrator {
             .validate_reasoning_effort(&agent.reasoning_effort)?;
         let all_agents = self.db.list_agents()?;
         let history = if let Some(task) = task {
+            if agent.can_use_serial && provider.kind != ProviderKind::OpenAiCompatible {
+                return Err(crate::bmad::invalid("当前模型不支持内置串口工具"));
+            }
             if task.demo != matches!(provider.kind, ProviderKind::Mock) {
                 return Err(crate::bmad::invalid("模型配置变化，请检查成员设置"));
             }
@@ -526,9 +529,9 @@ impl RoomOrchestrator {
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
         let catalog = SkillCatalog::load(self.config_store.global_dir());
         // Stage reports have their own required output format.
-        let skill_prompt = if task.is_some() {
+        let skill_prompt = if let Some(task) = task {
             let mut ids = agent.skill_ids.clone();
-            ids.retain(|id| id != "bmad-task-brief");
+            ids.retain(|id| task.stage().uses_skill(id));
             catalog.render_for(&ids)
         } else {
             catalog.render_for(&agent.skill_ids)

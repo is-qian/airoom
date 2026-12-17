@@ -457,9 +457,14 @@ pub(crate) async fn mock_bmad(
 ) -> Result<LlmCompletion> {
     use crate::bmad::Stage::*;
     let summary = match task.stage() {
+        Business => "业务分析 · 模拟核对业务场景和边界。".into(),
+        Product => "产品规划 · 模拟梳理版本目标与验收指标。".into(),
+        UiDesign => "界面预览 · 模拟设计交接，未生成实际图片。请确认是否继续演示。".into(),
+        Breakdown => "任务拆分 · 模拟梳理交付顺序和依赖。".into(),
         Analyze => format!("需求分析 · 需核对 {} 条验收标准。", task.spec.criteria.len()),
         Design => "方案设计 · 建议先覆盖正常流程，再验证异常和恢复。请确认是否继续演示。".into(),
-        Build => "实现与测试 · 已模拟开发交接，没有修改文件或执行测试。".into(),
+        Build => "开发实现 · 已模拟开发交接，没有修改文件或执行测试。".into(),
+        Test => "测试验收 · 已模拟测试交接，没有执行实际测试。".into(),
         Review => "审查 · 已模拟审查交接，没有检查实际代码或验证结果。".into(),
     };
     let content = format!("【BMAD 演示】{summary}\n[BMAD_OK]");
