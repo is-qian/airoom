@@ -25,6 +25,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { TransferDialog } from './TransferDialog';
 import { BmadPanel, formatBmadReport } from './BmadPanel';
 import { api } from '../api';
 import { getT, type Lang } from '../i18n';
@@ -147,6 +148,7 @@ interface ChatAreaProps {
   onStopExecution?: () => void;
   onTogglePause: (paused: boolean) => void;
   onChangeRoutingMode: (mode: RoutingMode, maxAutoTurns?: number) => void;
+  onCreateGroup: () => void;
   onEditRoom: (room: Room) => void;
   onDeleteRoom: (roomId: string) => void;
   onResolveApproval: (
@@ -188,6 +190,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onStopExecution,
   onTogglePause,
   onChangeRoutingMode,
+  onCreateGroup,
   onEditRoom,
   onDeleteRoom,
   onResolveApproval,
@@ -207,6 +210,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     useState<MessageContextMenuState | null>(null);
   const [taskSeed, setTaskSeed] = useState<{ text?: string; room: string } | null>(null);
   const [taskToolbar, setTaskToolbar] = useState<HTMLDivElement | null>(null);
+  const [transferText, setTransferText] = useState<string | null>(null);
   const [copyToastVisible, setCopyToastVisible] = useState(false);
   const [composerHeight, setComposerHeight] = useState(() =>
     loadStoredNumber('airoom_composer_height', 132, 84, 440),
@@ -440,6 +444,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setImageError(null);
     setIsDraggingFile(false);
     setMessageContextMenu(null);
+    setTransferText(null);
   }, [workspaceId, room?.id]);
 
   useEffect(() => {
@@ -511,7 +516,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   function openTaskDraft(text: string) {
     if (!room) return;
-    if (room.kind === 'group') setTaskSeed({ room: room.id, text });
+    if (room.kind === 'dm') setTransferText(text);
+    else setTaskSeed({ room: room.id, text });
     setMessageContextMenu(null);
   }
 
@@ -1293,6 +1299,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       </div>
 
+      {workspaceId && room.kind === 'dm' && transferText !== null && (
+        <TransferDialog
+          key={workspaceId + ':' + room.id}
+          lang={lang}
+          workspaceId={workspaceId}
+          rooms={allRooms ?? []}
+          agents={agents}
+          text={transferText}
+          onCancel={() => setTransferText(null)}
+          onCreateGroup={() => { setTransferText(null); onCreateGroup(); }}
+          onCreated={roomId => {
+            setTransferText(null);
+            setTaskSeed({ room: roomId });
+            onSelectPaneRoom?.(roomId);
+          }}
+        />
+      )}
       {messageContextMenu && (
         <div
           style={{ left: messageContextMenu.x, top: messageContextMenu.y }}
@@ -1300,7 +1323,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           onContextMenu={(e) => e.preventDefault()}
           className="fixed z-50 w-52 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1 text-xs text-slate-200"
         >
-          {workspaceId && room.kind === 'group' && (messageContextMenu.selectedText || messageContextMenu.message.content.trim()) && (
+          {workspaceId && (messageContextMenu.selectedText || messageContextMenu.message.content.trim()) && (
             <button
               type="button"
               className="w-full text-left px-3 py-2 text-sky-300 hover:bg-slate-800 cursor-pointer"
@@ -1312,7 +1335,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 openTaskDraft(selectedText || text);
               }}
             >
-              {lang.startsWith('zh') ? '转为 BMAD 任务' : 'Create BMAD task'}
+              {room.kind === 'dm'
+                ? (lang.startsWith('zh') ? '转交群聊处理' : 'Hand off to group')
+                : (lang.startsWith('zh') ? '转为 BMAD 任务' : 'Create BMAD task')}
             </button>
           )}
           {messageContextMenu.selectedText && (

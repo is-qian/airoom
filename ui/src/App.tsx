@@ -1405,6 +1405,7 @@ export const App: React.FC = () => {
         onChangeRoutingMode={(mode, turns) =>
           paneRoom && void handleChangeRoutingMode(paneRoom, mode, turns)
         }
+        onCreateGroup={() => setEditingGroup(null)}
         onEditRoom={(room) => setEditingGroup(room)}
         onDeleteRoom={(id) => void handleDeleteRoom(id)}
         onResolveApproval={(id, ok, opt) => void handleResolveApproval(id, ok, opt ?? null)}
