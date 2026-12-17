@@ -26,6 +26,8 @@ import {
   X,
 } from 'lucide-react';
 import { TransferDialog } from './TransferDialog';
+import { BmadTaskCard } from './BmadTaskCard';
+import { parseTaskBrief } from '../taskBrief';
 import { BmadPanel, formatBmadReport } from './BmadPanel';
 import { api } from '../api';
 import { getT, type Lang } from '../i18n';
@@ -916,6 +918,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             const isSystem = msg.sender_kind === 'system';
             const isHighlighted = msg.id === target?.id;
             const highlight = isHighlighted ? target?.query : undefined;
+            const brief = workspaceId && msg.sender_kind === 'agent' ? parseTaskBrief(msg.content) : undefined;
             const msgApprovals = roomPendingApprovals.filter((a) => a.message_id === msg.id);
 
             if (isSystem) {
@@ -1003,7 +1006,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         : 'bg-slate-800/85 border border-slate-700/70 text-slate-100 rounded-tl-sm'
                     }`}
                   >
-                    {msg.content ? (
+                    {brief ? <>
+                      {brief.introduction && <MarkdownText content={brief.introduction} uiLang={lang} highlight={highlight} />}
+                      <BmadTaskCard lang={lang} spec={brief.spec} dm={room.kind === 'dm'}
+                        highlight={highlight} onOpen={() => openTaskDraft(msg.content)} />
+                    </> : msg.content ? (
                       <MarkdownText
                         content={msg.sender_kind === 'agent' ? formatBmadReport(msg.content, lang) : msg.content}
                         uiLang={lang}

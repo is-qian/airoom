@@ -1,4 +1,5 @@
 import type { BmadFlow } from './types';
+import { parseTaskBrief } from './taskBrief.ts';
 
 const acceptance = /^(?:验收标准|验收条件|验收要求|验收项|验收用例|验收|完成标准|通过标准|预期结果|acceptance criteria|expected results?|definition of done)(?:\s*[:：]\s*(.*))?$/i;
 const goal = /^(?:任务目标与约束|任务目标|任务要求|目标|需求描述|需求|任务|goal|requirements?|task)(?:\s*[:：]\s*(.*))?$/i;
@@ -71,6 +72,13 @@ function suggestedChecks(lines: string[], zh: boolean) {
 }
 
 export function transferDraft(text: string, lang: string, flow: BmadFlow) {
+  const brief = parseTaskBrief(text);
+  if (brief) return { ...brief.spec, explicit: true, source: 'brief' };
+  if (brief === null) return { flow, goal: '', criteria: [], explicit: true, source: 'invalid' };
+  return { flow, source: 'text', ...fromText(text, lang, flow) };
+}
+
+function fromText(text: string, lang: string, flow: BmadFlow) {
   const { goal, explicit, candidates } = extract(text);
   if (explicit.length) return { goal, criteria: explicit, explicit: true };
 

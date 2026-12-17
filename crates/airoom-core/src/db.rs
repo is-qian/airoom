@@ -324,7 +324,28 @@ impl WorkspaceDb {
             conn: Arc::new(Mutex::new(conn)),
         };
         db.seed_defaults_if_empty(default_templates, default_max_auto_turns, language)?;
+        db.upgrade_architect_skills()?;
         Ok(db)
+    }
+
+    fn upgrade_architect_skills(&self) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        // Upgrade once so users can unbind the skill later.
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? != 0 {
+            return Ok(());
+        }
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE agents SET skill_ids_json = ?1
+             WHERE role IN ('系统架构师', 'System Architect') AND skill_ids_json = ?2",
+            params![
+                r#"["architecture-design","code-analysis","test-design","bmad-task-brief"]"#,
+                r#"["architecture-design","code-analysis","test-design"]"#,
+            ],
+        )?;
+        tx.pragma_update(None, "user_version", 1)?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn seed_defaults_if_empty(

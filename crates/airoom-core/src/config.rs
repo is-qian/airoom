@@ -380,10 +380,10 @@ mod tests {
             names,
             vec!["Mary", "John", "Sofia", "Winston", "Sally", "Amelia", "Carol"]
         );
-        assert!(new_snapshot
-            .agents
-            .iter()
-            .all(|agent| agent.skill_ids.len() == 3));
+        let defaults = GlobalConfig::default();
+        for (agent, template) in new_snapshot.agents.iter().zip(&defaults.agent_templates) {
+            assert_eq!(agent.skill_ids, template.skill_ids);
+        }
         assert_eq!(
             new_snapshot
                 .rooms

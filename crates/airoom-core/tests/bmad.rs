@@ -226,6 +226,9 @@ async fn streamed_api_handoff_excludes_chat_and_silence_blocks_review() {
             let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             let messages = request["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 2);
+            let system = messages[0]["content"].as_str().unwrap();
+            assert!(!system.contains("## bmad-task-brief"));
+            assert_eq!(system.contains("## architecture-design"), turn % 2 == 0);
             assert_eq!(messages[1]["role"], "user");
             let text = messages[1]["content"].as_str().unwrap();
             assert!(text.contains("Test task") && text.contains("Verified"));

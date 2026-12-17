@@ -299,8 +299,12 @@ async fn default_team_skills_persist_and_enter_only_the_bound_agents_prompt() {
         names,
         vec!["Mary", "John", "Sofia", "Winston", "Sally", "Amelia", "Carol"]
     );
-    assert!(snap.agents.iter().all(|agent| agent.skill_ids.len() == 3));
-    assert_eq!(snap.available_skills.len(), 21);
+    for agent in &snap.agents {
+        let architect = agent.name == "Winston";
+        assert_eq!(agent.skill_ids.len(), if architect { 4 } else { 3 });
+        assert_eq!(agent.skill_ids.iter().any(|s| s == "bmad-task-brief"), architect);
+    }
+    assert_eq!(snap.available_skills.len(), 22);
     assert!(snap
         .available_skills
         .iter()
@@ -374,6 +378,32 @@ async fn default_team_skills_persist_and_enter_only_the_bound_agents_prompt() {
     assert!(system_prompt.contains("分开列出已确认决策"));
     assert!(!system_prompt.contains("## architecture-design"));
     assert!(!system_prompt.contains("## code-review"));
+}
+
+#[test]
+fn upgrade_only_the_previous_architect_preset_and_respect_unbinding() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("chat.db");
+    let templates = GlobalConfig::default().agent_templates;
+    let open = || WorkspaceDb::open(&path, &templates, 4, "zh").unwrap();
+    drop(open());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let old = r#"["architecture-design","code-analysis","test-design"]"#;
+    let reset = || {
+        conn.execute(
+            "UPDATE agents SET skill_ids_json = ?1 WHERE name IN ('Winston', 'Carol')",
+            [old],
+        ).unwrap();
+    };
+    reset();
+    conn.execute_batch("PRAGMA user_version = 0").unwrap();
+    let agents = open().list_agents().unwrap();
+    let architect = agents.iter().find(|a| a.name == "Winston").unwrap();
+    let catalog = airoom_core::skills::SkillCatalog::load(temp.path());
+    assert!(catalog.render_for(&architect.skill_ids).contains("```bmad-task"));
+    assert_eq!(agents.iter().find(|a| a.name == "Carol").unwrap().skill_ids.len(), 3);
+    reset();
+    assert!(open().list_agents().unwrap().iter().all(|a| a.skill_ids.len() == 3));
 }
 
 #[test]

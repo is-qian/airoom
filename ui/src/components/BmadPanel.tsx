@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Circle, ClipboardList, LoaderCircle, Pause, X } from 'lucide-react';
 import { assignment, BmadFields, bmadLabels, button, field, initialSpec, stages } from './BmadFields';
 import { api } from '../api';
+import { parseTaskBrief } from '../taskBrief';
 import type { Agent, BmadAction, BmadSpec, BmadTask, Room } from '../types';
 
 export function formatBmadReport(content: string, lang: string) {
@@ -89,8 +90,13 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
   function edit(current?: BmadTask, text = draft) {
     setHistoryId('');
     setBase(current);
-    setEditing(current?.spec ?? initialSpec(members, 'feature', text));
-    setError('');
+    const brief = current ? undefined : parseTaskBrief(text);
+    setEditing(current?.spec ?? (brief
+      ? { ...initialSpec(members, brief.spec.flow, brief.spec.goal), criteria: brief.spec.criteria }
+      : initialSpec(members, 'feature', brief === null ? '' : text)));
+    setError(brief === null
+      ? tr('任务卡格式或长度不符合要求，请手动填写或让架构师重新生成。', 'Invalid or oversized task card. Fill in the form manually or request a new card.')
+      : '');
     setDropping(false);
   }
   useEffect(() => {

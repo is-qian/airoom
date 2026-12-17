@@ -524,8 +524,15 @@ impl RoomOrchestrator {
             self.db.list_messages(&room.id, 40)?
         };
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
-        let skill_prompt =
-            SkillCatalog::load(self.config_store.global_dir()).render_for(&agent.skill_ids);
+        let catalog = SkillCatalog::load(self.config_store.global_dir());
+        // Stage reports have their own required output format.
+        let skill_prompt = if task.is_some() {
+            let mut ids = agent.skill_ids.clone();
+            ids.retain(|id| id != "bmad-task-brief");
+            catalog.render_for(&ids)
+        } else {
+            catalog.render_for(&agent.skill_ids)
+        };
         let mut llm_messages = build_llm_messages(
             room,
             agent,

@@ -55,6 +55,10 @@ const BUILTIN_SKILLS: &[(&str, &str)] = &[
         "test-design",
         include_str!("../skills/test-design/SKILL.md"),
     ),
+    (
+        "bmad-task-brief",
+        include_str!("../skills/bmad-task-brief/SKILL.md"),
+    ),
     ("ux-design", include_str!("../skills/ux-design/SKILL.md")),
     (
         "interface-review",

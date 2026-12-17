@@ -25,7 +25,7 @@ export function TransferDialog({ lang, workspaceId, rooms, agents, text, onCance
   const members = agents.filter(a => target?.member_ids.includes(a.id));
   const [draft] = useState(() => transferDraft(text, lang, 'feature'));
   const [form, setForm] = useState(() => ({
-    ...initialSpec([], 'feature', draft.goal), criteria: draft.criteria,
+    ...initialSpec([], draft.flow, draft.goal), criteria: draft.criteria,
   }));
   const [edited, setEdited] = useState(false);
   const [available, setAvailable] = useState(false);
@@ -104,7 +104,11 @@ export function TransferDialog({ lang, workspaceId, rooms, agents, text, onCance
           </label>
           {target?.worktree_branch && <p className="text-violet-300 break-all">{tr('目标工作树', 'Target worktree')} · {target.worktree_branch}</p>}
           <div className="rounded-lg bg-sky-400/10 p-3 text-sky-200 leading-5">
-            <p>{draft.explicit
+            <p>{draft.source === 'brief'
+              ? tr('已按 BMAD 任务卡填入工作流、任务要求和验收标准，请核对。', 'Check the workflow, goal and criteria from the BMAD task card.')
+              : draft.source === 'invalid'
+              ? tr('任务卡格式或长度不符合要求，请查看原文手动填写或让架构师重新生成。', 'Invalid or oversized task card. Fill in the form manually or request a new card.')
+              : draft.explicit
               ? tr('已从原文提取任务要求和验收标准，请核对。', 'Check the requirements and acceptance criteria extracted from the text.')
               : tr('已在本地生成任务草稿，请核对建议的验收标准。', 'Drafted locally. Please check the suggested acceptance criteria.')}</p>
             <p>{tr('仅转交表单内容，不附带其他私聊记录或附件。创建后由你手动启动。',

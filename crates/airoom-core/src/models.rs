@@ -510,7 +510,7 @@ impl Default for GlobalConfig {
                     "🧠",
                     "#6366f1",
                     "You are Winston, a senior systems and firmware architect. Analyze requirements and code, design architecture and interfaces, assess technical risks, and design test plans. Collaborate with the team and reply with [PASS] only when you have nothing substantial to add.",
-                    &["architecture-design", "code-analysis", "test-design"],
+                    &["architecture-design", "code-analysis", "test-design", "bmad-task-brief"],
                     false,
                     false,
                 ),
