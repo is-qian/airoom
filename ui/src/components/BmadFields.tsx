@@ -85,5 +85,20 @@ export function BmadFields({ lang, members, form, setEditing }: Props) {
         </select>
       </label>)}
     </div>
+    {form.flow !== 'review' && <div className="space-y-2">
+      <label className="grid grid-cols-[100px_1fr] items-center gap-2">
+        <span>{tr('审查要求修改时', 'If changes are requested')}</span>
+        <select className={field + ' min-w-0 !mt-0 !py-2'} value={form.auto_fix_limit}
+          onChange={e => setEditing({ ...form, auto_fix_limit: Number(e.target.value) })}>
+          <option value={0}>{tr('等待我处理', 'Wait for me')}</option>
+          {[1, 2, 3].map(n => <option key={n} value={n}>
+            {tr(`自动返工，最多 ${n} 次`, `Auto-rework up to ${n} ${n === 1 ? 'time' : 'times'}`)}
+          </option>)}
+        </select>
+      </label>
+      {form.auto_fix_limit > 0 && <p className="text-slate-400 leading-5">
+        {tr('每次返工后自动复审。次数用完仍需修改时，等待你处理。', 'Each rework includes another review. Further changes require your input once the limit is reached.')}
+      </p>}
+    </div>}
   </>;
 }

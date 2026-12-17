@@ -131,7 +131,9 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
   const pending = task?.status === 'acceptance';
   const canRework = task && task.spec.flow !== 'review' && (stage === 'review' || stage === 'build')
     && ['acceptance', 'changes', 'blocked'].includes(task.status);
-  const reason = reasonDraft ?? '';
+  const reason = reasonDraft ?? (task?.status === 'changes'
+    ? tr('按照审查意见全部修复', 'Address all review comments')
+    : '');
   const isDemo = form || task?.status === 'ready' ? demo : task?.demo;
   const showPanel = () => { setHistoryId(''); setOpen(true); };
   const newTask = tr('新建任务', 'New task');
@@ -188,6 +190,15 @@ export function BmadPanel({ lang, workspaceId, room, members, update, draft, too
                   <span>{labels[s]}</span><span className="ml-auto text-slate-400">{name(task.spec.members[i])}</span>
                 </li>)}
               </ol>
+              {task.spec.flow !== 'review' && <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
+                <span>{tr('自动返工', 'Automatic rework')}</span>
+                <span className={task.status === 'changes' ? 'text-amber-300' : ''}>
+                  {task.spec.auto_fix_limit > 0
+                    ? tr(`已用 ${task.retries} / ${task.spec.auto_fix_limit} 次`, `${task.retries} of ${task.spec.auto_fix_limit} used`)
+                    : tr('关闭 · 等待我处理', 'Off · Wait for me')}
+                  {task.status === 'changes' && task.spec.auto_fix_limit > 0 && tr(' · 已达上限，等待你处理', ' · Limit reached, awaiting your input')}
+                </span>
+              </div>}
               {task.error && <p className="text-amber-300 whitespace-pre-wrap">{task.error}</p>}
               {task.reports.length > 0 && <div className="space-y-2">
                 <h4 className="font-semibold">{tr('阶段交接', 'Handoffs')}</h4>
