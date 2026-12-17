@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Cable,
   Radio,
@@ -22,6 +22,7 @@ import type {
   SerialPortInfo,
   SerialSessionStatus,
   TerminalStatus,
+  WorkspaceInfo,
 } from '../types';
 import { GitChangesPanel } from './GitChangesPanel';
 import { ProjectTerminal } from './ProjectTerminal';
@@ -49,6 +50,7 @@ interface RightPanelProps {
   requestedTab?: { seq: number; tab: RightPanelTab } | null;
   gitRefreshSignal?: number;
   workspaceId: string | null;
+  workspaces: WorkspaceInfo[];
   workspaceName: string;
   workspacePath: string;
   defaultPort: string | null;
@@ -83,6 +85,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   requestedTab = null,
   gitRefreshSignal = 0,
   workspaceId,
+  workspaces,
   workspaceName,
   workspacePath,
   defaultPort,
@@ -109,7 +112,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onSendDiffFeedback,
 }) => {
   const t = getT(lang);
-  const [selectedPort, setSelectedPort] = useState(defaultPort ?? '');
+  const [preferredPort, setPreferredPort] = useState(defaultPort ?? '');
   const [panelMode, setPanelMode] = useState<RightPanelTab>('project');
   const lastTabSeqRef = useRef(0);
 
@@ -139,6 +142,16 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const direct = connected && !monitoring;
   const logs = pausedLogs ?? serialStatus?.recent_logs ?? [];
   const omitted = (logs[logs.length - 1]?.sequence ?? 0) - logs.length;
+  const occupied = useMemo(() => {
+    const notices = new Map<string, string>();
+    for (const { port_name, usage } of serialPorts) {
+      if (!usage || usage.workspace_id === workspaceId) continue;
+      const owner = workspaces.find((w) => w.id === usage.workspace_id);
+      notices.set(port_name, t.serialPortInUse(owner?.name || usage.workspace_id, usage.monitoring));
+    }
+    return notices;
+  }, [serialPorts, workspaces, workspaceId, t]);
+  const selectedPort = !connected && occupied.has(preferredPort) ? '' : preferredPort;
   const available = serialPorts.some((port) => port.port_name === selectedPort);
   const canStart = !!workspaceId && available && !scanning && !serialSyncFailed;
   const portIssue = portsFailed ? t.serialScanFailed
@@ -154,7 +167,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   }, [workspaceId]);
 
   useLayoutEffect(() => {
-    setSelectedPort(defaultPort ?? '');
+    setPreferredPort(defaultPort ?? '');
     setBaudRate(defaultBaudRate || 115200);
     setErrorMsg(null);
     setTxInput('');
@@ -162,13 +175,14 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
   useLayoutEffect(() => {
     if (connected && serialStatus) {
-      setSelectedPort(serialStatus.port_name);
+      setPreferredPort(serialStatus.port_name);
       setBaudRate(serialStatus.baud_rate);
-    } else if (serialPorts.length) {
-      setSelectedPort((prev) => prev || serialPorts[0].port_name);
+    } else if (!scanning) {
+      const firstFree = serialPorts.find((port) => !occupied.has(port.port_name));
+      if (firstFree) setPreferredPort((prev) => prev || firstFree.port_name);
     }
     setCopied(false);
-  }, [workspaceId, defaultPort, defaultBaudRate, serialPorts, connected, serialStatus?.session_id]);
+  }, [workspaceId, defaultPort, defaultBaudRate, serialPorts, occupied, scanning, connected, serialStatus?.session_id]);
 
   useLayoutEffect(() => {
     setPausedLogs(null);
@@ -457,15 +471,15 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           <select
             aria-label={t.serialDevice}
             value={selectedPort}
-            onChange={(e) => setSelectedPort(e.target.value)}
-            disabled={busy || connected}
+            onChange={(e) => setPreferredPort(e.target.value)}
+            disabled={busy || connected || scanning}
             className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-200 focus-visible:ring-2 focus-visible:ring-sky-400 truncate"
           >
             <option value="">{t.selectPort}</option>
             {selectedPort && !available && <option disabled value={selectedPort}>{selectedPort}</option>}
             {serialPorts.map((p) => (
-              <option key={p.port_name} value={p.port_name}>
-                {p.port_name} {p.description ? `(${p.description})` : ''}
+              <option key={p.port_name} value={p.port_name} disabled={occupied.has(p.port_name)}>
+                {p.port_name} {occupied.get(p.port_name) ?? (p.description ? `(${p.description})` : '')}
               </option>
             ))}
           </select>
@@ -549,6 +563,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           {scanning ? <p>{t.serialScanning}</p> : (
             <>
               {portIssue && <p>{portIssue}</p>}
+              {!connected && Array.from(occupied, ([port, notice]) => (
+                <p key={port} className="break-all">{port} · {notice}</p>
+              ))}
               {monitorSupported === null && <p>{t.serialCapabilityFailed}</p>}
               {monitorSupported === false && <p>{t.monitorUnsupported}</p>}
             </>

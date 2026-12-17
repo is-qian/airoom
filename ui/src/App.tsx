@@ -425,6 +425,7 @@ export const App: React.FC = () => {
       if (preferredRoomId && searchSeq !== sidebarRequest.current) return;
 
       if (read) {
+        void refreshPorts();
         const status = serialSync.finish(read, wsId, snap.serial_status);
         serialSync.invalidate(activeWsRef.current);
         activeWsRef.current = wsId;
@@ -495,7 +496,7 @@ export const App: React.FC = () => {
     } else {
       setMessagesByRoom({});
     }
-  }, [clearRoomUnread, rememberWorkspaceRoom, activitySync, clearSidebarTarget, refreshSerial, serialSync]);
+  }, [clearRoomUnread, rememberWorkspaceRoom, activitySync, clearSidebarTarget, refreshPorts, refreshSerial, serialSync]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -585,11 +586,11 @@ export const App: React.FC = () => {
         setRemoteAuthRequired(false);
         setGlobalConfig(cfg);
         setWorkspaces(wsList);
-        await refreshPorts();
-
         const targetId = resolveInitialWorkspaceId(wsList, startupWsId);
         if (targetId) {
           await loadWorkspace(targetId);
+        } else {
+          void refreshPorts();
         }
       } catch (err) {
         if (String(err).includes('Unauthorized')) {
@@ -625,6 +626,7 @@ export const App: React.FC = () => {
         }
 
         if (ev.type === 'serial_status_changed') {
+          void refreshPorts();
           if (serialSync.statusChanged(ev.status, activeWsRef.current)) {
             setSerialSyncFailed(false);
             setSerialStatus((prev) => {
@@ -1544,6 +1546,7 @@ export const App: React.FC = () => {
         requestedTab={requestedRightTab}
         gitRefreshSignal={gitRefreshSignal}
         workspaceId={activeWorkspaceId}
+        workspaces={workspaces}
         workspaceName={snapshot?.workspace.name ?? ''}
         workspacePath={snapshot?.workspace.path ?? ''}
         defaultPort={snapshot?.workspace.default_serial_port ?? null}
@@ -1582,7 +1585,10 @@ export const App: React.FC = () => {
           if (!activeWorkspaceId) return;
           const revision = serialSync.revision;
           const open = monitor ? api.startSerialMonitor : api.openSerialPort;
-          const st = await open(activeWorkspaceId, port, baud);
+          const st = await open(activeWorkspaceId, port, baud).catch((err) => {
+            void refreshPorts();
+            throw err;
+          });
           if (activeWsRef.current === activeWorkspaceId && revision === serialSync.revision) {
             serialSync.invalidate(activeWorkspaceId);
             setSerialSyncFailed(false);

@@ -189,6 +189,7 @@ export interface TranslationMessages {
   serialScanning: string;
   serialNoPorts: string;
   serialMissingPort: string;
+  serialPortInUse: (workspace: string, monitoring: boolean) => string;
   serialScanFailed: string;
   serialCapabilityFailed: string;
   serialSyncFailed: string;

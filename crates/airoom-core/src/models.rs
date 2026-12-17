@@ -799,8 +799,16 @@ pub struct ApprovalRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SerialPortUsage {
+    pub workspace_id: String,
+    pub monitoring: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SerialPortInfo {
     pub port_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SerialPortUsage>,
     pub port_type: String,
     pub description: Option<String>,
     pub manufacturer: Option<String>,

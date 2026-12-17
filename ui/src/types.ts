@@ -396,6 +396,7 @@ export interface ApprovalRequest {
 
 export interface SerialPortInfo {
   port_name: string;
+  usage?: { workspace_id: string; monitoring: boolean };
   port_type: string;
   description: string | null;
   manufacturer: string | null;

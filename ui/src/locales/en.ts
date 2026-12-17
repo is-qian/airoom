@@ -195,6 +195,7 @@ export const enMessages: TranslationMessages = {
   serialScanning: 'Scanning host serial ports…',
   serialNoPorts: 'No serial ports found. Connect a device and retry.',
   serialMissingPort: 'Selected port is unavailable. Select another port or reconnect the device and retry.',
+  serialPortInUse: (workspace, monitoring) => `${monitoring ? 'Monitored' : 'In use'} by “${workspace}”`,
   serialScanFailed: 'Could not list serial ports. Check the host connection and device permissions, then retry.',
   serialCapabilityFailed: 'Could not check monitoring support. Check the host connection and retry.',
   serialSyncFailed: 'Serial status may be out of date. Retry to refresh it.',

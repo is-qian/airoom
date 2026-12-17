@@ -195,6 +195,7 @@ export const zhCnMessages: TranslationMessages = {
   serialScanning: '正在扫描主机串口…',
   serialNoPorts: '未发现串口，请接入设备后重试。',
   serialMissingPort: '所选串口已不在列表中，请重新选择或接入原设备后重试。',
+  serialPortInUse: (workspace, monitoring) => `项目「${workspace}」正在${monitoring ? '监听' : '使用'}`,
   serialScanFailed: '无法获取串口列表，请检查主机连接和设备权限后重试。',
   serialCapabilityFailed: '无法查询监听支持情况，请检查主机连接后重试。',
   serialSyncFailed: '串口状态同步失败，当前显示可能已过期。请重试。',

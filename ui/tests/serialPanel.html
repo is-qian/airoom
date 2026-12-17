@@ -23,6 +23,7 @@
   const base = {
     requestedTab: { seq: 1, tab: 'serial' }, lang: 'zh-CN', width: 240,
     workspaceId: 'a', defaultPort: 'SIM1', defaultBaudRate: 1500000,
+    workspaces: [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }],
     serialPorts: [{ port_name: 'SIM1' }, { port_name: 'SIM2' }],
     agents, room: { member_ids: agents.map(a => a.id) },
     monitorSupported: true, onOpenPort: request, onClosePort: request,
@@ -66,6 +67,32 @@
     current.reject('current error');
     await frame();
     check(!button(t.listenPort).disabled && alertText()?.includes('current error'), 'Missing current error');
+  }
+
+  async function checkOccupiedPorts(lang, monitoring) {
+    const t = getT(lang);
+    const owned = { port_name: 'SIM1', usage: { workspace_id: 'a', monitoring } };
+    const serialPorts = [owned, base.serialPorts[1]];
+    const props = { lang, workspaceId: 'b', serialPorts };
+    await render({ lang, serialPorts, serialStatus: monitoring ? monitor : { ...monitor, virtual_port: null } });
+    const select = host.querySelector('select');
+    check(select.value === 'SIM1' && !select.options[1].disabled, 'Owner lost its active port');
+    check(!button(monitoring ? t.stopListening : t.disconnectPort('SIM1')).disabled, 'Cannot release port');
+    await render(props);
+    const notice = t.serialPortInUse('Alpha', monitoring);
+    check(select.value === '' && select.options[1].disabled, 'Busy default still selected');
+    check(select.options[1].textContent.includes(notice) && host.querySelector('[role=status]').textContent.includes(notice),
+      'Missing port owner or mode');
+    check(button(t.connectPort).disabled && button(t.listenPort).disabled, 'Busy default can start');
+    await render({ ...props, serialPorts: base.serialPorts });
+    check(select.value === 'SIM1' && !select.options[1].disabled && !host.textContent.includes(notice),
+      'Released port still unavailable');
+    await render({ ...props, defaultPort: null });
+    check(select.value === 'SIM2' && !button(t.connectPort).disabled && !button(t.listenPort).disabled,
+      'Auto-selection did not skip occupied port');
+    await render({ ...props, defaultPort: null, serialPorts: [owned, { ...owned, port_name: 'SIM2' }] });
+    check(select.value === '' && button(t.connectPort).disabled && button(t.listenPort).disabled,
+      'Live occupancy failed to clear a selection');
   }
 
   async function checkLayout(lang, width, height) {
@@ -112,6 +139,7 @@
     }
     await render({ workspaceId: 'b', defaultPort: 'SIM2' });
     for (const lang of ['zh-CN', 'en']) {
+      for (const monitoring of [false, true]) await checkOccupiedPorts(lang, monitoring);
       for (const width of [240, 320]) {
         for (const height of [480, 520, 560, 600, 640]) await checkLayout(lang, width, height);
       }

@@ -1,6 +1,7 @@
 use crate::error::{AiRoomError, Result};
 use crate::models::{
-    RuntimeEvent, SerialDisconnectError, SerialLogEntry, SerialPortInfo, SerialSessionStatus,
+    RuntimeEvent, SerialDisconnectError, SerialLogEntry, SerialPortInfo, SerialPortUsage,
+    SerialSessionStatus,
 };
 use chrono::Utc;
 use std::collections::{HashMap, VecDeque};
@@ -147,6 +148,7 @@ impl SerialManager {
                 SerialPortType::Unknown => ("Unknown".to_string(), None, None, None, None, None),
             };
             list.push(SerialPortInfo {
+                usage: self.port_usage(&p.port_name, None),
                 port_name: p.port_name,
                 port_type,
                 description,
@@ -193,20 +195,30 @@ impl SerialManager {
             .await
     }
 
-    fn check_port(&self, workspace_id: &str, name: &str) -> Result<()> {
+    fn port_usage(&self, name: &str, requester: Option<&str>) -> Option<SerialPortUsage> {
         let device = device_id(name);
         for (id, port) in self.by_workspace.lock().unwrap().iter() {
             let state = port.session.status.lock().unwrap();
             let same_device =
                 state.port_name == name || (device.is_some() && device == port.device_id);
-            if (id != workspace_id && same_device)
+            if (requester != Some(id.as_str()) && same_device)
                 || state.virtual_port.as_deref() == Some(name)
                 || (device.is_some() && device == port.virtual_id)
             {
-                return Err(AiRoomError::Permission(format!(
-                    "Serial port {name} is already in use"
-                )));
+                return Some(SerialPortUsage {
+                    workspace_id: id.clone(),
+                    monitoring: state.virtual_port.is_some(),
+                });
             }
+        }
+        None
+    }
+
+    fn check_port(&self, workspace_id: &str, name: &str) -> Result<()> {
+        if self.port_usage(name, Some(workspace_id)).is_some() {
+            return Err(AiRoomError::Permission(format!(
+                "Serial port {name} is already in use"
+            )));
         }
         Ok(())
     }
@@ -559,4 +571,38 @@ fn parse_hex_bytes(input: &str) -> Result<Vec<u8>> {
         return Err(AiRoomError::InvalidInput("Empty hex payload".into()));
     }
     Ok(bytes)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn port_usage_follows_direct_and_monitor_sessions_across_aliases() {
+        let (events, _) = broadcast::channel(16);
+        let manager = SerialManager::new(events);
+        let (_device, endpoint) = SerialStream::pair().unwrap();
+        let name = endpoint.name().unwrap();
+        drop(endpoint);
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&name, &alias).unwrap();
+        let alias = alias.to_str().unwrap();
+
+        manager.open_port("a", &name, 115200, None).await.unwrap();
+        let usage = manager.port_usage(alias, None).unwrap();
+        assert_eq!(usage.workspace_id, "a");
+        assert!(!usage.monitoring);
+        assert!(manager.start_monitor("b", alias, 115200).await.is_err());
+        manager.close_port("a").await;
+        assert!(manager.port_usage(alias, None).is_none());
+
+        let status = manager.start_monitor("b", alias, 115200).await.unwrap();
+        let usage = manager.port_usage(&name, None).unwrap();
+        assert_eq!(usage.workspace_id, "b");
+        assert!(usage.monitoring);
+        assert!(manager.open_port("a", &name, 115200, None).await.is_err());
+        manager.stop_monitor("b", &status.session_id).await.unwrap();
+        assert!(manager.port_usage(&name, None).is_none());
+    }
 }
