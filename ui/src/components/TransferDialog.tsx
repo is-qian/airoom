@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Forward, X } from 'lucide-react';
 import { api } from '../api';
-import type { Agent, Room } from '../types';
+import { transferDraft } from '../transferDraft';
+import type { Agent, BmadSpec, Room } from '../types';
 import { assignment, BmadFields, bmadLabels, button, field, initialSpec } from './BmadFields';
 
 interface Props {
@@ -22,11 +23,24 @@ export function TransferDialog({ lang, workspaceId, rooms, agents, text, onCance
   const [targetId, setTargetId] = useState('');
   const target = groups.find(r => r.id === targetId);
   const members = agents.filter(a => target?.member_ids.includes(a.id));
-  const [form, setForm] = useState(() => initialSpec([], 'feature', text));
+  const [draft] = useState(() => transferDraft(text, lang, 'feature'));
+  const [form, setForm] = useState(() => ({
+    ...initialSpec([], 'feature', draft.goal), criteria: draft.criteria,
+  }));
+  const [edited, setEdited] = useState(false);
   const [available, setAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const { demo, mixed, criteria, sameReviewer, valid, tooLong } = assignment(form, members);
+
+  function edit(next: BmadSpec) {
+    if (next.criteria !== form.criteria || next.goal !== form.goal) setEdited(true);
+    if (next.flow !== form.flow && !edited && !draft.explicit) {
+      setForm({ ...next, criteria: transferDraft(text, lang, next.flow).criteria });
+    } else {
+      setForm(next);
+    }
+  }
 
   useEffect(() => {
     const el = dialog.current!;
@@ -90,6 +104,9 @@ export function TransferDialog({ lang, workspaceId, rooms, agents, text, onCance
           </label>
           {target?.worktree_branch && <p className="text-violet-300 break-all">{tr('目标工作树', 'Target worktree')} · {target.worktree_branch}</p>}
           <div className="rounded-lg bg-sky-400/10 p-3 text-sky-200 leading-5">
+            <p>{draft.explicit
+              ? tr('已从原文提取任务要求和验收标准，请核对。', 'Check the requirements and acceptance criteria extracted from the text.')
+              : tr('已在本地生成任务草稿，请核对建议的验收标准。', 'Drafted locally. Please check the suggested acceptance criteria.')}</p>
             <p>{tr('仅转交表单内容，不附带其他私聊记录或附件。创建后由你手动启动。',
               'Only the form is shared, without other DM history or attachments. Start the task manually.')}</p>
             <details className="mt-1">
@@ -97,7 +114,7 @@ export function TransferDialog({ lang, workspaceId, rooms, agents, text, onCance
               <p className="mt-1 whitespace-pre-wrap break-words max-h-40 overflow-auto">{text}</p>
             </details>
           </div>
-          <BmadFields lang={lang} members={members} form={form} setEditing={setForm} />
+          <BmadFields lang={lang} members={members} form={form} setEditing={edit} />
           {target && !members.length && <p className="text-amber-300">{tr('该群暂无可用成员。', 'No members available.')}</p>}
           {sameReviewer && <p className="text-amber-300">{tr('开发与审查由同一成员负责。', 'The developer also reviews this task.')}</p>}
           {mixed ? <p className="text-amber-300">{tr('演示与真实模型不能混用。', 'Mock and real models cannot be mixed.')}</p>
