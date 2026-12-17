@@ -602,7 +602,7 @@ export const App: React.FC = () => {
     };
     void init();
 
-    let logTimer: number | undefined;
+    let logFrame: number | undefined;
     let pendingLogs: SerialEvent[] = [];
     let unlistenEvents: (() => void) | undefined;
     let unlistenSwitch: (() => void) | undefined;
@@ -660,13 +660,13 @@ export const App: React.FC = () => {
           if (ev.workspace_id === activeWsRef.current) {
             pendingLogs.push(ev);
             if (pendingLogs.length > 300) pendingLogs.shift();
-            if (logTimer === undefined) {
-              logTimer = window.setTimeout(() => {
+            if (logFrame === undefined) {
+              logFrame = window.requestAnimationFrame(() => {
                 const batch = pendingLogs;
                 pendingLogs = [];
-                logTimer = undefined;
+                logFrame = undefined;
                 setSerialStatus((prev) => appendSerialLogs(prev, batch));
-              }, 40);
+              });
             }
           }
           return;
@@ -859,7 +859,7 @@ export const App: React.FC = () => {
 
     return () => {
       unsubAuth();
-      window.clearTimeout(logTimer);
+      if (logFrame !== undefined) window.cancelAnimationFrame(logFrame);
       unlistenEvents?.();
       unlistenSwitch?.();
     };

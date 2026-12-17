@@ -109,6 +109,8 @@
         rect.bottom <= Math.min(bounds.bottom, host.getBoundingClientRect().bottom),
         `Clipped or stale log at ${lang} ${width} × ${height}`);
     };
+    button(t.serialLog).click();
+    await frame();
     checkLatest('TEST');
     button('HEX').click();
     await frame();
@@ -126,7 +128,7 @@
     button(t.serialLatest).click();
     await frame();
     checkLatest('4E 45 58 54');
-    button('HEX').click();
+    button(t.serialLog).click();
     await frame();
     checkLatest('NEXT');
   }
@@ -138,6 +140,41 @@
       await switchWorkspace(true, true, back);
     }
     await render({ workspaceId: 'b', defaultPort: 'SIM2' });
+    const sample = [
+      ['sys', 'Monitoring'], ['rx', '$ ', '24 20'], ['tx', 'ls', '6C 73'], ['rx', 'ls', '6C 73'],
+      ['tx', '[HEX] 0D'], ['rx', '[HEX] 0D 0A'], ['rx', '[HEX] 1B 5D 33 30 30 38 3B'],
+      ['rx', 'start=a'], ['rx', '[HEX] 1B 5C 4F 4B 0D 0A'], ['rx', '$ ', '24 20'],
+    ].map(([direction, data, hex], i) => ({ ...monitor.recent_logs[i], direction, data, hex, sequence: i + 1 }));
+    await render({ serialStatus: { ...monitor, recent_logs: sample } });
+    const region = host.querySelector('[role=region]');
+    const rows = () => [...region.children].map(row => row.textContent.slice(12)).join('\n');
+    const terminal = '[RX]$ \n[TX]ls\n[RX]ls\n[TX]↵\n[RX]↵\n[RX]OK\n[RX]$ ';
+    check(rows() === terminal, 'Incorrect default terminal output');
+    const [rx, tx] = region.querySelectorAll('div > span:nth-child(2)');
+    check(getComputedStyle(tx).color !== getComputedStyle(rx).color, 'TX and RX use the same color');
+    const noEcho = sample.filter(entry => entry.sequence !== 4).map((entry, i) => ({ ...entry, sequence: i + 1 }));
+    await render({ serialStatus: { ...monitor, recent_logs: noEcho } });
+    check(rows() === '[RX]$ \n[TX]ls\n[TX]↵\n[RX]↵\n[RX]OK\n[RX]$ ', 'Lost TX when echo is off');
+    await render({ serialStatus: { ...monitor, recent_logs: sample } });
+    button(getT(base.lang).serialLog).click();
+    await frame();
+    check(region.textContent.includes('[TX]ls') && region.textContent.includes('[SYS]Monitoring'), 'Lost raw logs');
+    button('HEX').click();
+    await frame();
+    check(region.textContent.includes('6C 73') && region.textContent.includes('1B 5D'), 'Lost original bytes');
+    host.querySelector('[role=group] button').click();
+    await frame();
+    check(rows() === terminal, 'Terminal changed after switching views');
+    const typed = [['tx', 'l'], ['rx', 'l'], ['tx', 's'], ['rx', 's'], ['tx', '[HEX] 0D'], ['rx', '[HEX] 0D 0A']];
+    const expected = ['[TX]l', '[RX]l', '[TX]s', '[RX]s', '[TX]↵', '[RX]↵'];
+    const events = [];
+    for (const [i, [direction, data]] of typed.entries()) {
+      events.push({ sequence: i + 1, direction, data, timestamp: new Date(101 + i).toISOString() });
+      await render({ serialStatus: { ...monitor, recent_logs: [...events] } });
+      check(rows() === expected.slice(0, i + 1).join('\n'), 'Reordered or merged live traffic');
+      check([...region.children].every((row, j) => row.firstElementChild.textContent.endsWith('.' + (101 + j))),
+        'Incorrect event timestamp');
+    }
     for (const lang of ['zh-CN', 'en']) {
       for (const monitoring of [false, true]) await checkOccupiedPorts(lang, monitoring);
       for (const width of [240, 320]) {

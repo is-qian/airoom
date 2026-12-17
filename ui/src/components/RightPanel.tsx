@@ -24,6 +24,7 @@ import type {
   TerminalStatus,
   WorkspaceInfo,
 } from '../types';
+import { serialTerminalEntries } from '../serialTerminal';
 import { GitChangesPanel } from './GitChangesPanel';
 import { ProjectTerminal } from './ProjectTerminal';
 import { ProjectTree } from './ProjectTree';
@@ -38,6 +39,11 @@ const serialClock = new Intl.DateTimeFormat(undefined, {
 function serialTime(timestamp: string) {
   const date = new Date(timestamp);
   return `${serialClock.format(date)}.${String(date.getMilliseconds()).padStart(3, '0')}`;
+}
+
+function SerialDirection({ direction }: { direction: string }) {
+  const color = direction === 'tx' ? 'text-blue-400' : direction === 'rx' ? 'text-emerald-400' : 'text-amber-400';
+  return <span className={`mr-1.5 font-semibold whitespace-nowrap ${color}`}>[{direction.toUpperCase()}]</span>;
 }
 
 export type RightPanelTab = 'project' | 'changes' | 'terminal' | 'serial';
@@ -135,12 +141,17 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [pausedLogs, setPausedLogs] = useState<SerialSessionStatus['recent_logs'] | null>(null);
 
   const [copied, setCopied] = useState(false);
-  const [showHex, setShowHex] = useState(false);
+  const [monitorView, setMonitorView] = useState<'terminal' | 'log' | 'hex'>('terminal');
+  const view = serialStatus?.virtual_port ? monitorView : 'log';
   const connected = !!serialStatus?.connected;
   const disconnectError = !connected && serialStatus?.disconnect_error;
   const monitoring = connected && !!serialStatus?.virtual_port;
   const direct = connected && !monitoring;
   const logs = pausedLogs ?? serialStatus?.recent_logs ?? [];
+  const visibleLogs = useMemo(
+    () => view === 'terminal' && panelMode === 'serial' && !collapsed ? serialTerminalEntries(logs) : logs,
+    [view, panelMode, collapsed, logs],
+  );
   const omitted = (logs[logs.length - 1]?.sequence ?? 0) - logs.length;
   const occupied = useMemo(() => {
     const notices = new Map<string, string>();
@@ -200,7 +211,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   useLayoutEffect(() => {
     const el = logRef.current;
     if (el && !pausedLogs) el.scrollTop = el.scrollHeight;
-  }, [serialStatus?.recent_logs, pausedLogs, showHex, panelMode, collapsed]);
+  }, [serialStatus?.recent_logs, pausedLogs, view, panelMode, collapsed]);
 
   const copyVirtualPort = async () => {
     if (!serialStatus?.virtual_port) return;
@@ -585,18 +596,25 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
           {/* Live Serial Terminal Logs */}
           <div className="flex-1 flex flex-col border-b border-slate-800/80">
-        <div className="px-3 py-1.5 bg-slate-900/60 border-b border-slate-800/60 flex items-center justify-between text-[11px] text-slate-300">
-          <span className="flex items-center gap-1">
-            <Terminal className="w-3 h-3" />
-            <span>{t.serialMonitor}</span>
-          </span>
-          <span>{monitoring ? t.listening : direct ? t.serialReady : t.serialDisconnected}</span>
-          {serialStatus?.virtual_port && (
-            <button type="button" aria-pressed={showHex} onClick={() => setShowHex(!showHex)}
-              className="px-1.5 rounded border border-slate-700 aria-pressed:text-amber-300 cursor-pointer">
-              HEX
-            </button>
+        <div className="px-2 py-1.5 bg-slate-900/60 border-b border-slate-800/60 flex flex-wrap items-center gap-1 justify-between text-[11px] text-slate-300">
+          {serialStatus?.virtual_port ? (
+            <div className="flex gap-0.5" role="group" aria-label={t.serialMonitor}>
+              {(['terminal', 'log', 'hex'] as const).map(mode => (
+                <button key={mode} type="button" aria-pressed={view === mode}
+                  title={mode === 'terminal' ? t.serialTerminalHint : undefined}
+                  onClick={() => setMonitorView(mode)}
+                  className="px-1.5 rounded hover:bg-slate-800 aria-pressed:bg-sky-900 aria-pressed:text-sky-100 cursor-pointer">
+                  {mode === 'terminal' ? t.terminalTab : mode === 'log' ? t.serialLog : 'HEX'}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="flex items-center gap-1">
+              <Terminal className="w-3 h-3" />
+              <span>{t.serialMonitor}</span>
+            </span>
           )}
+          <span>{monitoring ? t.listening : direct ? t.serialReady : t.serialDisconnected}</span>
         </div>
 
         {disconnectError && (
@@ -623,28 +641,18 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           }}
           className="flex-auto h-24 min-h-24 overflow-y-auto p-2.5 bg-slate-950 font-mono text-[11px] space-y-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400"
         >
-          {logs.length === 0 ? (
-            <div className="text-slate-400 text-center py-8">
-              {t.serialEmptyHint}
+          {visibleLogs.length === 0 ? (
+            <div className="text-slate-400 text-center py-4">
+              {view === 'terminal' ? t.serialTerminalHint : t.serialEmptyHint}
             </div>
           ) : (
-            logs.map((entry) => (
+            visibleLogs.map((entry) => (
               <div key={entry.sequence} className="leading-snug break-all">
                 <span className="text-slate-400 mr-1.5">
-                  {serialTime(entry.timestamp)}
+                  {entry.timestamp && serialTime(entry.timestamp)}
                 </span>
-                <span
-                  className={`mr-1.5 font-semibold ${
-                    entry.direction === 'tx'
-                      ? 'text-blue-400'
-                      : entry.direction === 'rx'
-                        ? 'text-emerald-400'
-                        : 'text-amber-400'
-                  }`}
-                >
-                  [{entry.direction.toUpperCase()}]
-                </span>
-                <span className="text-slate-200 whitespace-pre-wrap">{showHex && entry.hex ? entry.hex : entry.data}</span>
+                <SerialDirection direction={entry.direction} />
+                <span className="text-slate-200 whitespace-pre-wrap">{view === 'hex' && entry.hex ? entry.hex : entry.data}</span>
               </div>
             ))
           )}

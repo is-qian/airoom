@@ -212,6 +212,8 @@ export const zhCnMessages: TranslationMessages = {
   monitorHint: '监听时 AIRoom 会占用实际串口并设置波特率，请将同一主机上的串口软件改连虚拟串口。',
   monitorDirections: '请用同一主机上的一个客户端打开虚拟串口。若关闭后立即重连失败，请稍后重试。TX 发往设备，RX 来自设备。波特率由 AIRoom 设置。',
   omittedLogs: (count) => `有 ${count} 条日志未显示`,
+  serialLog: '日志',
+  serialTerminalHint: '按时间顺序逐条显示发送（TX）和接收（RX），不合并回显。「日志」和 HEX 可查看原始控制序列。',
   serialMonitor: '串口实时监视器',
   serialReady: '已就绪 (AI可共用)',
   serialDisconnected: '未连接',

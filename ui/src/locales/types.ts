@@ -206,6 +206,8 @@ export interface TranslationMessages {
   monitorDirections: string;
   monitorHint: string;
   omittedLogs: (count: number) => string;
+  serialLog: string;
+  serialTerminalHint: string;
   serialMonitor: string;
   serialReady: string;
   serialDisconnected: string;

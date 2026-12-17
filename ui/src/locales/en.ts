@@ -212,6 +212,8 @@ export const enMessages: TranslationMessages = {
   monitorHint: 'Monitoring gives AIRoom exclusive use of the device. Connect your serial client to the virtual port on the same host.',
   monitorDirections: 'Open this port in one client on the same host. If reopening immediately fails, wait a moment and retry. TX goes to the device and RX comes from it. AIRoom sets the baud rate.',
   omittedLogs: (count) => `${count} log entries omitted`,
+  serialLog: 'Log',
+  serialTerminalHint: 'Each TX or RX event appears in order with its timestamp. Log and HEX include terminal control sequences.',
   serialMonitor: 'Live Serial Monitor',
   serialReady: 'Ready (shared with AI)',
   serialDisconnected: 'Disconnected',
