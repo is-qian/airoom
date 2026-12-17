@@ -894,6 +894,14 @@ impl AppRuntime {
         ws.db.list_input_history(room_id, before)
     }
 
+    pub fn bmad_tasks(&self, workspace_id: &str, room_id: &str) -> Result<Vec<crate::bmad::Task>> {
+        self.get_or_load_workspace(workspace_id)?.orchestrator.bmad_tasks(room_id)
+    }
+
+    pub fn bmad_command(&self, workspace_id: &str, room_id: &str, command: crate::bmad::Command) -> Result<()> {
+        self.get_or_load_workspace(workspace_id)?.orchestrator.bmad_command(room_id, command)
+    }
+
     pub async fn send_message(
         &self,
         workspace_id: &str,

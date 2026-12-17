@@ -1063,6 +1063,10 @@ pub enum RuntimeEvent {
         #[serde(default)]
         selected_option: Option<String>,
     },
+    BmadChanged {
+        workspace_id: String,
+        room_id: String,
+    },
     RoomUpdated {
         workspace_id: String,
         room: Room,

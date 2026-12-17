@@ -450,6 +450,25 @@ pub(crate) async fn complete_api_chat(
     })
 }
 
+pub(crate) async fn mock_bmad(
+    task: &crate::bmad::Task,
+    tx: mpsc::UnboundedSender<String>,
+    cancel: &CancellationToken,
+) -> Result<LlmCompletion> {
+    use crate::bmad::Stage::*;
+    let summary = match task.stage() {
+        Analyze => format!("需求分析 · 需核对 {} 条验收标准。", task.spec.criteria.len()),
+        Design => "方案设计 · 建议先覆盖正常流程，再验证异常和恢复。请确认是否继续演示。".into(),
+        Build => "实现与测试 · 已模拟开发交接，没有修改文件或执行测试。".into(),
+        Review => "审查 · 已模拟审查交接，没有检查实际代码或验证结果。".into(),
+    };
+    let content = format!("【BMAD 演示】{summary}\n[BMAD_OK]");
+    stream_mock_text(&content, &tx, cancel).await?;
+    Ok(LlmCompletion {
+        content, tool_calls: Vec::new(), usage: None, reasoning: String::new(),
+    })
+}
+
 async fn mock_complete(
     messages: &[LlmMessage],
     tools: &[Value],

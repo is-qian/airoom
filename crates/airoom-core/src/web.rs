@@ -707,6 +707,17 @@ async fn dispatch_api(
             Ok((200, json!({ "ok": true })))
         }
         ("GET", [a, b, ws_id, d, room_id, f])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "bmad" =>
+        {
+            Ok((200, serde_json::to_value(runtime.bmad_tasks(ws_id, room_id)?)?))
+        }
+        ("POST", [a, b, ws_id, d, room_id, f])
+            if a == "api" && b == "workspaces" && d == "rooms" && f == "bmad" =>
+        {
+            runtime.bmad_command(ws_id, room_id, parse_json_body(body)?)?;
+            Ok((200, json!({ "ok": true })))
+        }
+        ("GET", [a, b, ws_id, d, room_id, f])
             if a == "api" && b == "workspaces" && d == "rooms" && f == "messages" =>
         {
             let limit = query

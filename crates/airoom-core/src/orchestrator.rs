@@ -1,3 +1,5 @@
+mod bmad_runner;
+
 use crate::cli_protocols::{
     run_bidirectional_cli_turn, CliEvent, CliTurnContext, InteractionDecision,
 };
@@ -35,6 +37,7 @@ pub struct RoomOrchestrator {
     config_store: ConfigStore,
     serial_manager: SerialManager,
     event_tx: broadcast::Sender<RuntimeEvent>,
+    bmad_cancels: Arc<DashMap<String, Arc<CancellationToken>>>,
     active_cancels: Arc<DashMap<String, Arc<CancellationToken>>>,
     trace_cancels: Arc<DashMap<String, (String, String, CancellationToken)>>,
     pending_interactions: Arc<DashMap<String, oneshot::Sender<InteractionDecision>>>,
@@ -56,6 +59,7 @@ impl RoomOrchestrator {
             config_store,
             serial_manager,
             event_tx,
+            bmad_cancels: Arc::new(DashMap::new()),
             active_cancels: Arc::new(DashMap::new()),
             trace_cancels: Arc::new(DashMap::new()),
             pending_interactions: Arc::new(DashMap::new()),
@@ -294,6 +298,11 @@ impl RoomOrchestrator {
             return Ok(());
         }
         let msgs = self.db.list_messages(room_id, 1)?;
+        if msgs.last().is_some_and(|m| m.sender_kind != SenderKind::User)
+            && self.db.bmad_tasks(room_id)?.first().is_some_and(|t| !t.closed())
+        {
+            return Ok(());
+        }
         let last_text = msgs.last().map(|m| m.content.clone()).unwrap_or_default();
         let orch = Arc::clone(self);
         let room_id_owned = room_id.to_string();
@@ -362,7 +371,7 @@ impl RoomOrchestrator {
         // In DM rooms, only the single AI replies once
         if room.kind == RoomKind::Dm {
             if let Some(agent) = members.first() {
-                self.run_single_agent_turn(&room, agent, cancel).await?;
+                self.run_single_agent_turn(&room, agent, cancel, None).await?;
             }
             return Ok(());
         }
@@ -403,7 +412,7 @@ impl RoomOrchestrator {
                         return Ok(());
                     }
                 }
-                if let Some(msg) = self.run_single_agent_turn(&room, &agent, cancel).await? {
+                if let Some(msg) = self.run_single_agent_turn(&room, &agent, cancel, None).await? {
                     someone_spoke = true;
                     turns_done += 1;
                     last_speaker_id = Some(agent.id.clone());
@@ -429,6 +438,7 @@ impl RoomOrchestrator {
         room: &Room,
         agent: &Agent,
         cancel: &CancellationToken,
+        task: Option<&crate::bmad::Task>,
     ) -> Result<Option<Message>> {
         let turn_cancel = cancel.child_token();
         if turn_cancel.is_cancelled() {
@@ -449,7 +459,7 @@ impl RoomOrchestrator {
         });
 
         let res = self
-            .execute_agent_with_tools(room, agent, &trace_id, &turn_cancel)
+            .execute_agent_with_tools(room, agent, &trace_id, &turn_cancel, task)
             .await;
 
         self.trace_cancels.remove(&trace_id);
@@ -471,6 +481,9 @@ impl RoomOrchestrator {
             }
         }
 
+        if task.is_some() && turn_cancel.is_cancelled() {
+            return Ok(None);
+        }
         res
     }
 
@@ -480,6 +493,7 @@ impl RoomOrchestrator {
         agent: &Agent,
         trace_id: &str,
         cancel: &CancellationToken,
+        task: Option<&crate::bmad::Task>,
     ) -> Result<Option<Message>> {
         let global_cfg = self.config_store.load_global_config()?;
         let provider = global_cfg
@@ -501,7 +515,14 @@ impl RoomOrchestrator {
             .kind
             .validate_reasoning_effort(&agent.reasoning_effort)?;
         let all_agents = self.db.list_agents()?;
-        let history = self.db.list_messages(&room.id, 40)?;
+        let history = if let Some(task) = task {
+            if task.demo != matches!(provider.kind, ProviderKind::Mock) {
+                return Err(crate::bmad::invalid("模型配置变化，请检查成员设置"));
+            }
+            Vec::new()
+        } else {
+            self.db.list_messages(&room.id, 40)?
+        };
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
         let skill_prompt =
             SkillCatalog::load(self.config_store.global_dir()).render_for(&agent.skill_ids);
@@ -514,6 +535,16 @@ impl RoomOrchestrator {
             &self.workspace_root,
             &skill_prompt,
         );
+        if let Some(task) = task {
+            llm_messages.push(LlmMessage {
+                role: "user".into(),
+                content: Some(task.prompt()),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+                images: Vec::new(),
+            });
+        }
         let initial_context = build_context_snapshot(&llm_messages);
         let trace_id = trace_id.to_string();
         let turn_started = std::time::Instant::now();
@@ -677,16 +708,20 @@ impl RoomOrchestrator {
                 created
             });
 
-            let completion_res = complete_api_chat(
-                &provider,
-                &agent.model,
-                &agent.reasoning_effort,
-                &llm_messages,
-                &tool_defs,
-                delta_tx,
-                cancel.clone(),
-            )
-            .await;
+            let completion_res = if let Some(task) = task.filter(|t| t.demo) {
+                crate::llm::mock_bmad(task, delta_tx, &cancel).await
+            } else {
+                complete_api_chat(
+                    &provider,
+                    &agent.model,
+                    &agent.reasoning_effort,
+                    &llm_messages,
+                    &tool_defs,
+                    delta_tx,
+                    cancel.clone(),
+                )
+                .await
+            };
 
             let completion = match completion_res {
                 Ok(c) => c,
@@ -784,7 +819,7 @@ impl RoomOrchestrator {
                     trace_steps,
                     String::new(),
                 );
-                return Ok(placeholder_msg);
+                return Ok(if task.is_some() { None } else { placeholder_msg });
             }
 
             let mut msg = if let Some(mut m) = placeholder_msg.take() {
@@ -856,6 +891,9 @@ impl RoomOrchestrator {
                     trace_steps,
                     String::new(),
                 );
+                if task.is_some() && trimmed.is_empty() {
+                    return Ok(None);
+                }
                 return Ok(Some(msg));
             }
 
@@ -875,6 +913,9 @@ impl RoomOrchestrator {
 
             // Execute each tool call (with approval gate when required)
             for tc in &completion.tool_calls {
+                if cancel.is_cancelled() {
+                    break;
+                }
                 let args: Value =
                     serde_json::from_str(&tc.function.arguments).unwrap_or(Value::Object(Default::default()));
                 let mut record = ToolCallRecord {
@@ -1042,7 +1083,7 @@ impl RoomOrchestrator {
             trace_steps,
             String::new(),
         );
-        Ok(placeholder_msg)
+        Ok(if task.is_some() { None } else { placeholder_msg })
     }
 
     #[allow(clippy::too_many_arguments)]
