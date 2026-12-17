@@ -66,6 +66,10 @@ interface MessageContextMenuState {
 const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024;
 const MAX_FULL_QUOTE_CHARS = 800;
 
+function roomDisplayName(room: Room): string {
+  return room.kind === 'dm' ? room.name.replace(/ \((?:私聊|DM)\)$/, '') : room.name;
+}
+
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
   try {
@@ -652,12 +656,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               >
                 {allRooms.map((rm) => (
                   <option key={rm.id} value={rm.id}>
-                    {rm.kind === 'group' ? `# ${rm.name}` : rm.name}
+                    {rm.kind === 'group' ? `# ${rm.name}` : roomDisplayName(rm)}
                   </option>
                 ))}
               </select>
             ) : (
-              <h1 className="text-sm font-semibold text-white truncate">{room.name}</h1>
+              <h1 className="text-sm font-semibold text-white truncate">{roomDisplayName(room)}</h1>
             )}
             <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
               {room.kind === 'group' ? t.aiCount(roomMembers.length) : t.dmTag}
@@ -695,7 +699,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-300 truncate mt-0.5">{room.topic}</p>
+          {room.kind === 'group' && (
+            <p className="text-xs text-slate-300 truncate mt-0.5">{room.topic}</p>
+          )}
         </div>
 
         <div className="flex items-center flex-wrap gap-1.5 @max-2xl:[&>button>span]:sr-only">
@@ -1219,7 +1225,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             placeholder={
               room.kind === 'group'
                 ? t.groupPlaceholder
-                : t.dmPlaceholder(room.name.replace(' (私聊)', '').replace(' (DM)', ''))
+                : t.dmPlaceholder(roomDisplayName(room))
             }
             className="flex-1 bg-slate-950 text-sm leading-5 text-white placeholder-slate-400 outline-none resize-none px-1.5 py-1 overflow-y-auto"
           />
