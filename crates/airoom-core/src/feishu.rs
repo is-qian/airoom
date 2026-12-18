@@ -1,3 +1,4 @@
+use crate::cli_protocols::codex_app_server::APPROVE_TURN;
 use crate::error::{AiRoomError, Result};
 use crate::models::{
     ApprovalRequest, FeishuChatBinding, FeishuConfig, FeishuStatus, GlobalConfig,
@@ -1133,12 +1134,16 @@ impl FeishuManager {
                 ));
             }
             rt.resolve_interaction(ws_id, approval_id, approved, selected_option.clone())?;
-            let status_text = if let Some(opt) = selected_option {
-                format!("已选择：{opt}")
-            } else if approved {
-                "已批准执行".to_string()
-            } else {
+            let status_text = if !approved {
                 "已拒绝操作".to_string()
+            } else if selected_option.as_deref() == Some(APPROVE_TURN) {
+                "已批准本轮全部命令".to_string()
+            } else if selected_option.as_deref() == Some("approve_once") {
+                "已批准本次命令".to_string()
+            } else if let Some(opt) = selected_option {
+                format!("已选择：{opt}")
+            } else {
+                "已批准执行".to_string()
             };
             return Ok(json!({
                 "toast": {
@@ -1326,8 +1331,17 @@ impl FeishuManager {
                     .and_then(|idx| idx.checked_sub(1).and_then(|i| app.options.get(i)))
                     .map(|o| o.id.clone())
                     .unwrap_or_else(|| choice_arg.to_string());
-                rt.resolve_interaction(&ws_id, &app.id, true, Some(chosen.clone()))?;
-                format!("已为 {} 选择：{}", app.agent_name, chosen)
+                if has_turn_approval(&app) {
+                    if let Some(opt) = app.options.iter().find(|opt| opt.id == chosen) {
+                        rt.resolve_interaction(&ws_id, &app.id, chosen != "reject", Some(chosen))?;
+                        format!("已为 {} 选择：{}", app.agent_name, opt.label)
+                    } else {
+                        "选项无效，请按审批卡片中的序号选择。".into()
+                    }
+                } else {
+                    rt.resolve_interaction(&ws_id, &app.id, true, Some(chosen.clone()))?;
+                    format!("已为 {} 选择：{}", app.agent_name, chosen)
+                }
             } else {
                 rt.resolve_interaction(&ws_id, &app.id, true, None)?;
                 format!("已批准 {} 执行：{}", app.agent_name, app.tool_name)
@@ -1877,51 +1891,16 @@ impl FeishuManager {
         approval: &ApprovalRequest,
         label: &str,
     ) -> Result<()> {
-        let mut actions = Vec::new();
-        if approval.kind == "choice" && !approval.options.is_empty() {
-            for (idx, opt) in approval.options.iter().take(4).enumerate() {
-                actions.push(json!({
-                    "tag": "button",
-                    "text": { "tag": "plain_text", "content": format!("{}. {}", idx + 1, opt.label) },
-                    "type": if idx == 0 { "primary" } else { "default" },
-                    "value": {
-                        "workspace_id": approval.workspace_id,
-                        "approval_id": approval.id,
-                        "approved": true,
-                        "selected_option": opt.id,
-                    }
-                }));
-            }
-        } else {
-            actions.push(json!({
-                "tag": "button",
-                "text": { "tag": "plain_text", "content": "批准执行" },
-                "type": "primary",
-                "value": {
-                    "workspace_id": approval.workspace_id,
-                    "approval_id": approval.id,
-                    "approved": true,
-                }
-            }));
-            actions.push(json!({
-                "tag": "button",
-                "text": { "tag": "plain_text", "content": "拒绝" },
-                "type": "danger",
-                "value": {
-                    "workspace_id": approval.workspace_id,
-                    "approval_id": approval.id,
-                    "approved": false,
-                }
-            }));
-        }
-
+        let mut actions = approval_actions(approval);
         let app_id = self.config.read().unwrap().app_id.trim().to_owned();
         for action in &mut actions {
             action["value"]["app_id"] = json!(app_id);
             action["value"]["chat_id"] = json!(chat_id);
         }
 
-        let cmd_hint = if approval.kind == "choice" && !approval.options.is_empty() {
+        let cmd_hint = if (approval.kind == "choice" && !approval.options.is_empty())
+            || has_turn_approval(approval)
+        {
             let list: Vec<String> = approval
                 .options
                 .iter()
@@ -1962,6 +1941,53 @@ impl FeishuManager {
         }
         Ok(())
     }
+}
+
+fn has_turn_approval(approval: &ApprovalRequest) -> bool {
+    approval.kind == "approval"
+        && approval.tool_name == "codex_exec_command"
+        && approval.options.iter().any(|o| o.id == APPROVE_TURN)
+}
+
+fn approval_actions(approval: &ApprovalRequest) -> Vec<Value> {
+    let commands = has_turn_approval(approval);
+    let mut actions = Vec::new();
+    let mut button = |label: &str, style: &str, approved: bool, option: Option<&str>| {
+        let mut value = json!({
+            "workspace_id": approval.workspace_id,
+            "approval_id": approval.id,
+            "approved": approved,
+        });
+        if let Some(id) = option {
+            value["selected_option"] = json!(id);
+        }
+        actions.push(json!({
+            "tag": "button",
+            "text": { "tag": "plain_text", "content": label },
+            "type": style,
+            "value": value,
+        }));
+    };
+    if (approval.kind == "choice" && !approval.options.is_empty()) || commands {
+        for (idx, opt) in approval.options.iter().take(4).enumerate() {
+            let reject = commands && opt.id == "reject";
+            let style = match (reject, idx) {
+                (true, _) => "danger",
+                (_, 0) => "primary",
+                _ => "default",
+            };
+            button(
+                &format!("{}. {}", idx + 1, opt.label),
+                style,
+                !reject,
+                Some(&opt.id),
+            );
+        }
+    } else {
+        button("批准执行", "primary", true, None);
+        button("拒绝", "danger", false, None);
+    }
+    actions
 }
 
 pub fn normalize_domain(raw: &str) -> String {
@@ -2096,6 +2122,33 @@ fn split_markdown_chunks(text: &str, max_chars: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_buttons_preserve_scope_and_rejection() {
+        let mut approval: ApprovalRequest = serde_json::from_value(json!({
+            "id":"a", "workspace_id":"workspace", "room_id":"room", "message_id":"msg",
+            "agent_id":"agent", "agent_name":"Tester", "tool_name":"codex_exec_command",
+            "arguments":{}, "description":"test", "status":"pending", "created_at":"",
+            "options":[
+                {"id":"approve_once","label":"once"},
+                {"id":APPROVE_TURN,"label":"turn"},
+                {"id":"reject","label":"reject"}
+            ]
+        })).unwrap();
+        let actions = approval_actions(&approval);
+        assert_eq!(actions.len(), 3);
+        for (idx, option) in approval.options.iter().enumerate() {
+            let value = &actions[idx]["value"];
+            assert_eq!(value["approval_id"], approval.id);
+            assert_eq!(value["approved"], idx != 2);
+            assert_eq!(value["selected_option"], option.id);
+        }
+        approval.tool_name = "serial_write".into();
+        let serial = approval_actions(&approval);
+        assert_eq!(serial.len(), 2);
+        assert!(serial[0]["value"].get("selected_option").is_none());
+        assert_eq!(serial[1]["value"]["approved"], false);
+    }
 
     #[test]
     fn pbbp2_frame_roundtrip_control_and_data() {

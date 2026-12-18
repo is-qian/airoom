@@ -183,6 +183,15 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
     let mut reported_usage: Option<TokenUsage> = None;
     let mut turn_error: Option<String> = None;
+    let mut commands = CommandApprovals {
+        thread: &thread_id,
+        turn: &turn_id,
+        eligible: sandbox_mode == "workspace-write"
+            && ctx.bmad.as_ref().is_none_or(|b| {
+                b.agent.can_use_shell && matches!(b.stage, Stage::Build | Stage::Test)
+            }),
+        granted: false,
+    };
 
     loop {
         let next_line = tokio::select! {
@@ -275,32 +284,22 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         "running",
                     )
                     .await;
-                    let decision = ask_user_interaction(
-                        &ctx.event_tx,
-                        "approval",
-                        "codex_exec_command",
-                        params.clone(),
-                        format!("{reason}: `{command}`"),
-                        Vec::new(),
-                        &ctx.cancel,
-                    )
-                    .await;
-                    let dec_str = if decision.approved {
-                        "accept"
-                    } else {
-                        "decline"
-                    };
+                    let (approved, source) = commands
+                        .decide(
+                            &ctx.event_tx,
+                            &ctx.cancel,
+                            &params,
+                            format!("{reason}: `{command}`"),
+                        )
+                        .await;
+                    let dec_str = if approved { "accept" } else { "decline" };
                     send_trace_step(
                         &ctx,
                         trace_key,
                         "approval",
                         &format!("Command approval: {command}"),
-                        &format!("decision={dec_str}"),
-                        if decision.approved {
-                            "completed"
-                        } else {
-                            "rejected"
-                        },
+                        &format!("decision={dec_str}, source={source}"),
+                        if approved { "completed" } else { "rejected" },
                     )
                     .await;
                     write_ndjson(
@@ -682,21 +681,108 @@ async fn handle_codex_user_input(ctx: &CliTurnContext<'_>, params: &Value) -> Va
     Value::Object(answers_map)
 }
 
+pub(crate) const APPROVE_TURN: &str = "approve_commands_for_turn";
+
+struct CommandApprovals<'a> {
+    thread: &'a str,
+    turn: &'a str,
+    eligible: bool,
+    granted: bool,
+}
+
+impl CommandApprovals<'_> {
+    fn matches(&self, params: &Value) -> bool {
+        self.eligible
+            && !self.thread.is_empty()
+            && !self.turn.is_empty()
+            && params["threadId"] == self.thread
+            && params["turnId"] == self.turn
+            && (params.get("kind").is_none() || params["kind"] == "command")
+            && params["command"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+            && params["additionalPermissions"].is_null()
+            && params["networkApprovalContext"].is_null()
+            && (params["availableDecisions"].is_null()
+                || params["availableDecisions"]
+                    .as_array()
+                    .is_some_and(|choices| choices.iter().any(|choice| choice == "accept")))
+    }
+
+    async fn decide(
+        &mut self,
+        events: &tokio::sync::mpsc::Sender<CliEvent>,
+        cancel: &tokio_util::sync::CancellationToken,
+        params: &Value,
+        mut description: String,
+    ) -> (bool, &'static str) {
+        if cancel.is_cancelled() {
+            return (false, "canceled");
+        }
+        let eligible = self.matches(params);
+        if eligible && self.granted {
+            return (true, "turn");
+        }
+        let options = if eligible {
+            description.push_str("\n批准本轮全部命令后，该成员本轮后续普通命令可在沙箱外执行，无需逐条确认。重试或换阶段后失效。");
+            [
+                ("approve_once", "仅批准本次"),
+                (APPROVE_TURN, "批准本轮全部命令"),
+                ("reject", "拒绝"),
+            ]
+            .into_iter()
+            .map(|(id, label)| PromptOption {
+                id: id.into(),
+                label: label.into(),
+                description: String::new(),
+            })
+            .collect()
+        } else {
+            Vec::new()
+        };
+        let decision = ask_user_interaction(
+            events,
+            "approval",
+            "codex_exec_command",
+            params.clone(),
+            description,
+            options,
+            cancel,
+        )
+        .await;
+        if cancel.is_cancelled() || !decision.approved {
+            return (false, "manual");
+        }
+        match decision.selected_option.as_deref() {
+            None | Some("approve_once") => (true, "manual"),
+            Some(APPROVE_TURN) if eligible => {
+                self.granted = true;
+                (true, "grant_turn")
+            }
+            _ => (false, "invalid_option"),
+        }
+    }
+}
+
 fn turn_policies(
     tokens: &[String],
     bmad: Option<&super::BmadTurn<'_>>,
 ) -> (&'static str, &'static str) {
     let configured = map_codex_policies(tokens);
     let Some(turn) = bmad else { return configured };
-    // BMAD 只收紧已有沙箱，测试命令需要写入构建产物。
-    let writable = turn.agent.can_use_fs
-        && (turn.stage.allows_file_write()
-            || (turn.stage == Stage::Test && turn.agent.can_use_shell));
-    if !writable || configured.1 == "read-only" || tokens.iter().any(|s| s == "--sandbox=read-only")
+    if !turn.agent.can_use_fs
+        || configured.1 == "read-only"
+        || tokens.iter().any(|s| s == "--sandbox=read-only")
+        || tokens
+            .windows(2)
+            .any(|pair| matches!(pair[0].as_str(), "-s" | "--sandbox") && pair[1] == "read-only")
     {
-        ("never", "read-only")
-    } else {
-        ("on-request", "workspace-write")
+        return ("never", "read-only");
+    }
+    match turn.stage {
+        Stage::Build | Stage::Test if turn.agent.can_use_shell => configured,
+        stage if stage.allows_file_write() => ("on-request", "workspace-write"),
+        _ => ("never", "read-only"),
     }
 }
 
@@ -854,5 +940,85 @@ fn item_to_tool_record(item: &Value, status: &str) -> Option<ToolCallRecord> {
             status: status.to_string(),
         }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_access_respects_stage_and_member_limits() {
+        let mut data = serde_json::to_value(&crate::models::team_templates()[1]).unwrap();
+        data["dm_room_id"] = json!("");
+        data["created_at"] = json!("");
+        let mut agent: crate::models::Agent = serde_json::from_value(data).unwrap();
+        let serial = tools::serial::SerialManager::new(tokio::sync::broadcast::channel(1).0);
+        let policies = |agent: &crate::models::Agent, stage, args: &str| {
+            let turn = super::super::BmadTurn {
+                agent,
+                stage,
+                workspace_id: "workspace",
+                serial_manager: &serial,
+            };
+            let tokens: Vec<_> = args.split_whitespace().map(str::to_string).collect();
+            turn_policies(&tokens, Some(&turn))
+        };
+        let full = "--dangerously-bypass-approvals-and-sandbox";
+        let read = ("never", "read-only");
+        let workspace = ("on-request", "workspace-write");
+        for stage in [
+            Stage::Analyze,
+            Stage::Business,
+            Stage::Product,
+            Stage::Design,
+            Stage::Breakdown,
+            Stage::Review,
+        ] {
+            assert_eq!(policies(&agent, stage, full), read);
+        }
+        assert_eq!(policies(&agent, Stage::UiDesign, full), workspace);
+        for stage in [Stage::Build, Stage::Test] {
+            assert_eq!(policies(&agent, stage, ""), workspace);
+            assert_eq!(policies(&agent, stage, "--sandbox=read-only"), read);
+            assert_eq!(
+                policies(&agent, stage, &format!("{full} -s read-only")),
+                read
+            );
+        }
+        agent.can_use_shell = false;
+        assert_eq!(policies(&agent, Stage::Build, full), workspace);
+        assert_eq!(policies(&agent, Stage::Test, full), read);
+        agent.can_use_shell = true;
+        agent.can_use_fs = false;
+        assert_eq!(policies(&agent, Stage::Build, full), read);
+        assert_eq!(policies(&agent, Stage::Test, full), read);
+    }
+
+    #[test]
+    fn only_ordinary_commands_in_the_current_turn_can_share_approval() {
+        let mut scope = CommandApprovals {
+            thread: "thread",
+            turn: "turn",
+            eligible: true,
+            granted: true,
+        };
+        let params = json!({"threadId":"thread","turnId":"turn","command":"echo test"});
+        assert!(scope.matches(&params));
+        for (field, value) in [
+            ("threadId", json!("other")),
+            ("turnId", json!("other")),
+            ("kind", json!("stdin")),
+            ("command", json!(" ")),
+            ("additionalPermissions", json!({})),
+            ("networkApprovalContext", json!({})),
+            ("availableDecisions", json!(["decline"])),
+        ] {
+            let mut request = params.clone();
+            request[field] = value;
+            assert!(!scope.matches(&request), "{field}");
+        }
+        scope.eligible = false;
+        assert!(!scope.matches(&params));
     }
 }

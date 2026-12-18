@@ -621,12 +621,13 @@ fn serial_grants_are_independent_and_old_tasks_never_gain_build_access() {
 #[tokio::test]
 async fn codex_serial_requires_stage_permission_and_each_write_needs_approval() {
     for build in [true, false] {
-        check_codex_serial(build).await;
+        check_codex_serial(build, false).await;
+        check_codex_serial(build, true).await;
     }
 }
 
 #[cfg(target_os = "linux")]
-async fn check_codex_serial(build: bool) {
+async fn check_codex_serial(build: bool, sandboxed: bool) {
     use std::os::unix::fs::PermissionsExt;
     use tokio::io::AsyncReadExt;
     let temp = tempfile::tempdir().unwrap();
@@ -654,21 +655,33 @@ for line in sys.stdin:
         send(id=msg["id"], result={"thread":{"id":"thread"}})
     elif method == "turn/start":
         send(id=msg["id"], result={"turn":{"id":"turn"}})
+        review = " · Review" in json.dumps(msg, ensure_ascii=False)
+        expected = "workspace-write" if sandboxed else "danger-full-access"
+        assert params["sandbox"] == ("read-only" if review else expected)
+        assert params["approvalPolicy"] == ("on-request" if sandboxed and not review else "never")
+        if sandboxed and not review:
+            for i in range(2):
+                send(id=10+i, method="item/commandExecution/requestApproval", params={
+                    "threadId":"thread","turnId":"turn","itemId":str(i),
+                    "command":"echo " + str(i),"availableDecisions":["accept","decline"]})
+                assert json.loads(next(sys.stdin))["result"]["decision"] == "accept"
         if tools:
+            assert not review
             assert tools == {"serial_list_ports","serial_open","serial_read_logs","serial_write","serial_set_control_lines"}
-            assert params["sandbox"] == "workspace-write"
             send(id=4, method="item/tool/call", params={"tool":"serial_write","arguments":{"data":"PING"},
                 "threadId":"thread","turnId":"turn","callId":"call"})
             response = json.loads(next(sys.stdin))
             assert response["id"] == 4 and response["result"]["contentItems"][0]["type"] == "inputText"
-        else:
-            prompt = json.dumps(msg, ensure_ascii=False)
-            assert params["sandbox"] == ("read-only" if " · Review" in prompt else "workspace-write")
         send(method="item/agentMessage/delta", params={"delta":"Report\n[BMAD_OK]"})
         send(method="turn/completed", params={"turn":{"status":"completed"}})
         break
 "#;
-    std::fs::write(&script, format!("#!{}{stub}", python.display())).unwrap();
+    let mode = if sandboxed { "True" } else { "False" };
+    std::fs::write(
+        &script,
+        format!("#!{}\nsandboxed = {mode}{stub}", python.display()),
+    )
+    .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
     let provider = cfg
         .providers
@@ -679,6 +692,12 @@ for line in sys.stdin:
     for agent in &mut cfg.agent_templates {
         agent.provider_id = provider.id.clone();
         agent.require_approval_for_write = false;
+        agent.extra_cli_args = if sandboxed {
+            "--sandbox workspace-write"
+        } else {
+            "--dangerously-bypass-approvals-and-sandbox"
+        }
+        .into();
     }
     store.save_global_config(&cfg).unwrap();
     let rt = AppRuntime::with_config_store(store).unwrap();
@@ -755,18 +774,17 @@ for line in sys.stdin:
                 .all(|entry| entry.direction != "tx"));
         }
         rt.bmad_command(ws, id, command(&t, Action::Start)).unwrap();
-        let request = timeout(Duration::from_secs(5), async {
-            loop {
-                if let RuntimeEvent::ApprovalRequested { approval } = events.recv().await.unwrap() {
-                    break approval;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        if sandboxed {
+            approve_turn(&rt, ws, &mut events, name).await;
+        }
+        let request = next_approval(&mut events).await;
         assert_eq!(request.tool_name, "serial_write");
         assert_eq!(request.agent_name, name);
+        assert!(request.options.is_empty());
         rt.resolve_approval(ws, &request.id, approve).unwrap();
+    }
+    if sandboxed && build {
+        approve_turn(&rt, ws, &mut events, "Bob").await;
     }
     let mut data = [0; 6];
     timeout(Duration::from_secs(5), device.read_exact(&mut data))
@@ -778,4 +796,35 @@ for line in sys.stdin:
     assert_eq!(final_task.revision, 1);
     assert!(final_task.prompt().contains("Needs serial"));
     rt.close_serial_port(ws).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn approve_turn(
+    rt: &AppRuntime,
+    ws: &str,
+    events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
+    name: &str,
+) {
+    let request = next_approval(events).await;
+    assert_eq!(request.agent_name, name);
+    assert_eq!(request.tool_name, "codex_exec_command");
+    assert_eq!(request.arguments["command"], "echo 0");
+    assert_eq!(request.options[1].id, "approve_commands_for_turn");
+    rt.resolve_interaction(ws, &request.id, true, Some(request.options[1].id.clone()))
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+async fn next_approval(
+    events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
+) -> airoom_core::models::ApprovalRequest {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let RuntimeEvent::ApprovalRequested { approval } = events.recv().await.unwrap() {
+                return approval;
+            }
+        }
+    })
+    .await
+    .expect("expected a pending approval")
 }
