@@ -26,5 +26,7 @@ zbus = "5"
 
 [target.'cfg(unix)'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
+rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 tokio-util = "0.7"
+zeroize = "1"

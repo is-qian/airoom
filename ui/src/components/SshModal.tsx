@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { LoaderCircle, Server, X } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
-import { openSsh, type SshTarget } from '../ssh';
+import { openSsh, passwordDenied, type SshTarget } from '../ssh';
 import { ModalShell } from './Modals';
 
 const historyKey = 'airoom_ssh_recent';
@@ -10,7 +10,8 @@ function readHistory(): SshTarget[] {
   try {
     const items: SshTarget[] = JSON.parse(localStorage.getItem(historyKey) ?? '[]');
     return items.filter(item => typeof item?.host === 'string' &&
-      (item.port === null || Number.isInteger(item.port))).slice(0, 6);
+      (item.port === null || Number.isInteger(item.port))).slice(0, 6)
+      .map(({ host, port }) => ({ host, port }));
   } catch {
     return [];
   }
@@ -22,6 +23,7 @@ export function SshModal({ lang, onClose }: { lang: Lang; onClose: () => void })
   const [aliases, setAliases] = useState<string[]>([]);
   const [host, setHost] = useState('');
   const [port, setPort] = useState('');
+  const password = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -44,11 +46,15 @@ export function SshModal({ lang, onClose }: { lang: Lang; onClose: () => void })
     setBusy(true);
     setError('');
     try {
-      await openSsh(target);
+      const pending = openSsh(target, password.current?.value);
+      if (password.current) password.current.value = '';
+      await pending;
       save([target, ...recent.filter(item => item.host !== target.host || item.port !== target.port)].slice(0, 6));
       onClose();
     } catch (err) {
-      setError(String(err));
+      const reason = String(err);
+      setError(passwordDenied(reason) ? t.sshPasswordDenied
+        : reason.includes('Permission denied (') ? t.sshKeyDenied : reason);
     } finally {
       setBusy(false);
     }
@@ -72,6 +78,13 @@ export function SshModal({ lang, onClose }: { lang: Lang; onClose: () => void })
               value={port} onChange={event => setPort(event.target.value)} />
           </label>
         </div>
+        <label className="block space-y-1.5">
+          <span>{t.sshPassword}</span>
+          <input key={JSON.stringify([host, port])} ref={password} type="password" autoComplete="off"
+            disabled={busy} placeholder={t.sshPasswordPlaceholder}
+            className="block w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 outline-none focus:border-teal-500" />
+          <span className="block text-slate-400">{t.sshPasswordHint}</span>
+        </label>
         {recent.length > 0 && (
           <div className="space-y-1">
             <p className="text-slate-400">{t.sshRecent}</p>

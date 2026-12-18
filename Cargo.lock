@@ -25,6 +25,7 @@ dependencies = [
  "anyhow",
  "clap",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "tauri",
@@ -35,6 +36,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]

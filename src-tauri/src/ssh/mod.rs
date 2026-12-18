@@ -1,6 +1,8 @@
+mod askpass;
 mod transport;
 
 use anyhow::{ensure, Context, Result};
+pub use askpass::run_askpass_if_requested;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -9,9 +11,11 @@ use tauri::{
 };
 use tokio_util::sync::CancellationToken;
 use transport::{Target, Tunnel};
+use zeroize::Zeroizing;
 
 struct Session {
     target: Target,
+    password: Option<Zeroizing<String>>,
     tunnel: tokio::sync::Mutex<Option<Tunnel>>,
     closed: CancellationToken,
     subscription: Mutex<CancellationToken>,
@@ -75,8 +79,10 @@ pub fn ssh_cancel(window: WebviewWindow, sessions: State<'_, Sessions>) {
 pub async fn ssh_open(
     window: WebviewWindow,
     target: Target,
+    password: Option<String>,
     sessions: State<'_, Sessions>,
 ) -> Result<(), String> {
+    let password = password.map(Zeroizing::new);
     if window.label() != "main" {
         return Err("Open SSH connections from the local window".into());
     }
@@ -98,7 +104,7 @@ pub async fn ssh_open(
     let result = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err("SSH connection cancelled".into()),
-        result = Tunnel::connect(&target) => result.map_err(|e| format!("{e:#}")),
+        result = Tunnel::connect(&target, password.as_ref().map(|p| p.as_str())) => result.map_err(|e| format!("{e:#}")),
     };
     sessions.pending.lock().unwrap().take();
     let tunnel = result?;
@@ -112,6 +118,7 @@ pub async fn ssh_open(
             label.clone(),
             Arc::new(Session {
                 target,
+                password,
                 tunnel: tokio::sync::Mutex::new(Some(tunnel)),
                 closed: CancellationToken::new(),
                 subscription: Mutex::new(CancellationToken::new()),
@@ -181,7 +188,13 @@ pub async fn ssh_request(
 async fn stream(session: &Session, channel: Channel<Value>) -> Result<()> {
     let mut guard = session.tunnel.lock().await;
     if guard.is_none() {
-        *guard = Some(Tunnel::connect(&session.target).await?);
+        *guard = Some(
+            Tunnel::connect(
+                &session.target,
+                session.password.as_ref().map(|p| p.as_str()),
+            )
+            .await?,
+        );
     }
     let tunnel = guard.as_ref().unwrap();
     let mut response = tunnel.events().await?;

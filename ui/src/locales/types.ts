@@ -130,6 +130,12 @@ export interface TranslationMessages {
   sshOpen: string;
   sshHost: string;
   sshPort: string;
+  sshPassword: string;
+  sshPasswordPlaceholder: string;
+  sshPasswordHint: string;
+  sshPasswordDenied: string;
+  sshKeyDenied: string;
+  sshLoginExpired: string;
   sshDefault: string;
   sshHelp: string;
   sshRecent: string;

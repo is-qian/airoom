@@ -1067,6 +1067,8 @@ async fn restart_app(app: AppHandle, state: State<'_, DesktopState>) -> Result<(
 }
 
 fn main() {
+    #[cfg(unix)]
+    ssh::run_askpass_if_requested();
     let args = CliArgs::parse();
     if let Some(CliSubcommand::Serve {
         path,

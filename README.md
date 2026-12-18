@@ -148,11 +148,13 @@ airoom/
 
 ## Open a project over SSH
 
-1. Verify the Linux host key in a terminal and configure non-interactive OpenSSH authentication with a key or agent. The host must allow Unix socket forwarding and provide a POSIX-compatible login shell, `sha256sum` and `nohup`.
-2. Click **SSH** in the desktop sidebar. Enter a host alias from `~/.ssh/config` or an SSH destination. Leave the port blank to use your SSH settings.
+1. Verify the Linux host key in a terminal with OpenSSH. The host must allow Unix socket forwarding and provide a POSIX-compatible login shell, `sha256sum` and `nohup`.
+2. Click **SSH** in the desktop sidebar. Enter a host alias from `~/.ssh/config` or `user@host`. Leave the port blank to use your SSH settings. Leave the password blank to use a key or agent, or enter a password if the server supports SSH `password` authentication.
 3. Choose a remote directory in the new window. Install and sign in to your AI CLIs on the host, then select the corresponding providers for your agents.
 
 Each connection uses its own window. Files, terminals, Git, agent processes and chat history stay on the host. The app installs the service under `~/.airoom/ssh` and uses the remote account’s airoom settings. Only a private Unix socket is required. Closing the window disconnects the tunnel. Tasks can continue if the host allows background processes after logout. Open windows reconnect automatically.
+
+The password stays in session memory until you close the remote window. Recent connections store only the destination and port. If the server rejects the password during reconnection, retries stop. Close the remote window and sign in again from the local window. Jump hosts need their own non-interactive authentication.
 
 Release builds include the Linux x86_64 server. For a source build on Linux, place the matching `airoom-server` next to the desktop executable for a host of the same architecture. For other targets, supply `airoom-server-linux-x86_64` or `airoom-server-linux-aarch64` alongside the desktop executable. Check `~/.airoom/ssh/service.log` on the host for startup errors. For a version mismatch, wait for tasks to finish, close remote windows, stop the remote `airoom-server ssh-serve` process and reconnect.
 

@@ -32,7 +32,7 @@ import { RightPanel, type RightPanelTab } from './components/RightPanel';
 import { resolveSearchTarget, type RoomSearchTarget } from './components/RoomSearch';
 import { Sidebar } from './components/Sidebar';
 import { SshModal } from './components/SshModal';
-import { desktop, sshWindow, storagePrefix, type SshConnection } from './ssh';
+import { desktop, passwordDenied, sshWindow, storagePrefix, type SshConnection } from './ssh';
 import { WorkspaceRail } from './components/WorkspaceRail';
 import {
   clampNumber,
@@ -1507,7 +1507,9 @@ export const App: React.FC = () => {
           <strong>SSH</strong>
           <span className="truncate">{ssh?.target.host}{ssh?.target.port ? ` · ${ssh.target.port}` : ''}</span>
           {sshError ? (
-            <span className="truncate" title={sshError}>{t.sshReconnecting} · {sshError}</span>
+            passwordDenied(sshError)
+              ? <span>{t.sshLoginExpired}</span>
+              : <span className="truncate" title={sshError}>{t.sshReconnecting} · {sshError}</span>
           ) : ssh && (
             <span className="truncate opacity-80">{ssh.info.tools.join(' · ') || t.sshNoTools}</span>
           )}

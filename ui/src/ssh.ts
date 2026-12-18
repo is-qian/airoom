@@ -17,8 +17,12 @@ export interface SshConnection {
   info: { version: string; tools: string[] };
 }
 
-export function openSsh(target: SshTarget) {
-  return invoke<void>('ssh_open', { target });
+export function openSsh(target: SshTarget, password?: string) {
+  return invoke<void>('ssh_open', { target, password: password || null });
+}
+
+export function passwordDenied(error: string) {
+  return error.endsWith('SSH_PASSWORD_DENIED');
 }
 
 export function sshRequest<T>(path: string, init: RequestInit): Promise<T> {
@@ -58,7 +62,9 @@ export function listenSsh(
       await invoke('ssh_events', { channel });
     } catch (err) {
       if (stopped) return;
-      disconnected?.(String(err));
+      const reason = String(err);
+      disconnected?.(reason);
+      if (passwordDenied(reason)) return;
       timer = window.setTimeout(subscribe, delay);
       delay = Math.min(delay * 2, 30000);
     }
