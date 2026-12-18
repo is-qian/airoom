@@ -106,7 +106,7 @@ jobs:
           npm --prefix ui run build
 
       - name: Run Rust core tests
-        run: cargo test -p airoom-core
+        run: cargo test -p airoom-core -p airoom-server
 
       - name: Build headless server & desktop packages (.deb / .AppImage)
         env:
@@ -114,6 +114,7 @@ jobs:
           NO_STRIP: 'true'
         run: |
           cargo build -p airoom-server --release
+          export AIROOM_SSH_SERVER="$PWD/target/release/airoom-server"
           (cd src-tauri && cargo tauri build --bundles deb,appimage --config '{"build":{"beforeBuildCommand":""}}')
 
       - name: Package Linux release archives
@@ -139,7 +140,7 @@ jobs:
 
   build-macos:
     name: Build macOS (${{ matrix.arch_label }})
-    needs: prepare
+    needs: [prepare, build-linux]
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -186,8 +187,16 @@ jobs:
         if: ${{ matrix.run_tests }}
         run: cargo test -p airoom-core --target ${{ matrix.rust_target }}
 
+      - name: Get Linux SSH server for the desktop app
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-x86_64
+          path: ssh-bundle
+
       - name: Build headless server & macOS .app bundle
         run: |
+          tar -xzf ssh-bundle/airoom-server-*-linux-x86_64.tar.gz -C ssh-bundle airoom-server
+          export AIROOM_SSH_SERVER="$PWD/ssh-bundle/airoom-server"
           cargo build -p airoom-server --release --target ${{ matrix.rust_target }}
           (cd src-tauri && cargo tauri build --target ${{ matrix.rust_target }} --bundles app --config '{"build":{"beforeBuildCommand":""}}')
 

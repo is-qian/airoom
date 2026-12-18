@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderPlus, Languages, Palette, Settings, Trash2 } from 'lucide-react';
+import { FolderPlus, Server, Languages, Palette, Settings, Trash2 } from 'lucide-react';
 import { getLocale, getT, type Lang } from '../i18n';
 import type { WorkspaceInfo } from '../types';
 
@@ -26,6 +26,7 @@ interface WorkspaceRailProps {
   unreadByWorkspace: Record<string, number>;
   onSelectWorkspace: (workspaceId: string) => void;
   onAddWorkspace: () => void;
+  onOpenSsh?: () => void;
   onRemoveWorkspace: (workspaceId: string) => void;
   onCycleWorkspaceColor: (workspaceId: string, nextColor: string) => void;
   onReorderWorkspaces: (orderedIds: string[]) => void;
@@ -40,6 +41,7 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
   unreadByWorkspace,
   onSelectWorkspace,
   onAddWorkspace,
+  onOpenSsh,
   onRemoveWorkspace,
   onCycleWorkspaceColor,
   onReorderWorkspaces,
@@ -263,6 +265,13 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
         >
           <FolderPlus className="w-5 h-5" />
         </button>
+        {onOpenSsh && (
+          <button type="button" onClick={onOpenSsh} title={t.sshOpen} aria-label={t.sshOpen}
+            className="w-11 h-11 shrink-0 rounded-2xl border border-teal-800/80 hover:border-teal-400 text-teal-400 hover:bg-teal-950 flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer">
+            <Server className="w-4 h-4" />
+            <span className="text-[10px] font-semibold">SSH</span>
+          </button>
+        )}
       </div>
 
       <button

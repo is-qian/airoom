@@ -1,3 +1,4 @@
+import { desktop, listenSsh, sshRequest, sshWindow, type SshConnection } from './ssh';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
@@ -40,7 +41,7 @@ import type {
 } from './types';
 
 export function isTauriEnv(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  return desktop && !sshWindow;
 }
 
 const REMOTE_TOKEN_KEY = 'airoom_remote_token';
@@ -76,6 +77,7 @@ async function apiFetch<T>(
   init: RequestInit = {},
   overrideToken?: string,
 ): Promise<T> {
+  if (sshWindow) return sshRequest<T>(path, init);
   const token = overrideToken ?? getRemoteToken();
   const headers = new Headers(init.headers ?? {});
   if (token) {
@@ -839,8 +841,10 @@ export const api = {
 
   listenEvents: async (
     handler: (ev: RuntimeEvent) => void,
-    onConnected?: () => void,
+    onConnected?: (connection?: SshConnection) => void,
+    onDisconnected?: (reason: string) => void,
   ): Promise<UnlistenFn> => {
+    if (sshWindow) return listenSsh(handler, onConnected, onDisconnected);
     if (isTauriEnv()) {
       return listen<RuntimeEvent>('airoom://event', (event) => {
         handler(event.payload);

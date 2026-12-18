@@ -146,6 +146,16 @@ airoom/
 
 ---
 
+## Open a project over SSH
+
+1. Verify the Linux host key in a terminal and configure non-interactive OpenSSH authentication with a key or agent. The host must allow Unix socket forwarding and provide a POSIX-compatible login shell, `sha256sum` and `nohup`.
+2. Click **SSH** in the desktop sidebar. Enter a host alias from `~/.ssh/config` or an SSH destination. Leave the port blank to use your SSH settings.
+3. Choose a remote directory in the new window. Install and sign in to your AI CLIs on the host, then select the corresponding providers for your agents.
+
+Each connection uses its own window. Files, terminals, Git, agent processes and chat history stay on the host. The app installs the service under `~/.airoom/ssh` and uses the remote account’s airoom settings. Only a private Unix socket is required. Closing the window disconnects the tunnel. Tasks can continue if the host allows background processes after logout. Open windows reconnect automatically.
+
+Release builds include the Linux x86_64 server. For a source build on Linux, place the matching `airoom-server` next to the desktop executable for a host of the same architecture. For other targets, supply `airoom-server-linux-x86_64` or `airoom-server-linux-aarch64` alongside the desktop executable. Check `~/.airoom/ssh/service.log` on the host for startup errors. For a version mismatch, wait for tasks to finish, close remote windows, stop the remote `airoom-server ssh-serve` process and reconnect.
+
 ## Build, Test & Run
 
 1. **Run Rust core tests** (covers multi-AI group orchestration, workspace isolation, CJK/FTS5 search, PTY serial I/O & port locks, and bidirectional CLI protocol round-trips):

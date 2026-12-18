@@ -19,6 +19,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod desktop_notify;
+#[cfg(unix)]
+mod ssh;
 mod window_state;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
@@ -1113,6 +1115,8 @@ fn main() {
             remote_server,
         })
         .setup(move |app| {
+            #[cfg(unix)]
+            app.manage(ssh::Sessions::default());
             #[cfg(target_os = "linux")]
             ensure_linux_desktop_icon();
 
@@ -1208,6 +1212,16 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(unix)]
+            ssh::ssh_aliases,
+            #[cfg(unix)]
+            ssh::ssh_cancel,
+            #[cfg(unix)]
+            ssh::ssh_open,
+            #[cfg(unix)]
+            ssh::ssh_request,
+            #[cfg(unix)]
+            ssh::ssh_events,
             get_workspaces,
             get_startup_workspace_id,
             open_workspace,

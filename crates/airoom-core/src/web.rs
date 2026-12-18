@@ -11,7 +11,7 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::time::{interval, Duration};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -89,7 +89,7 @@ pub async fn start_web_server(
             let assets_ref = Arc::clone(&assets);
             let conn_cancel = loop_cancel.clone();
             tokio::spawn(async move {
-                let _ = handle_connection(stream, rt, &tok, startup_ws, assets_ref, conn_cancel).await;
+                let _ = handle_connection(stream, rt, Some(&tok), startup_ws, assets_ref, conn_cancel).await;
             });
         }
     });
@@ -100,6 +100,12 @@ pub async fn start_web_server(
         status,
     })
 }
+
+#[cfg(unix)]
+mod ssh;
+
+#[cfg(unix)]
+pub use ssh::run_ssh_server;
 
 pub fn run_headless_serve(
     path: Option<PathBuf>,
@@ -327,7 +333,7 @@ struct ParsedRequest {
     body: Vec<u8>,
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Result<Option<ParsedRequest>> {
+async fn read_http_request(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Option<ParsedRequest>> {
     let mut reader = BufReader::new(stream);
     let mut req_line = String::new();
     let n = reader.read_line(&mut req_line).await?;
@@ -387,9 +393,9 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<Option<ParsedReques
 }
 
 async fn handle_connection(
-    mut stream: TcpStream,
+    mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     runtime: Arc<AppRuntime>,
-    token: &str,
+    token: Option<&str>,
     startup_workspace_id: Option<String>,
     assets: AssetLookup,
     cancel: CancellationToken,
@@ -416,7 +422,15 @@ async fn handle_connection(
         .unwrap_or((req.raw_target.as_str(), ""));
     let query = parse_query(query_str);
 
-    // Public endpoints: health check & static UI assets (HTML/JS/CSS carry no secrets)
+    #[cfg(unix)]
+    if token.is_none() {
+        if req.method == "GET" && raw_path == "/api/ssh/info" {
+            return write_json(&mut stream, 200, &ssh::server_info()).await;
+        }
+        if raw_path.starts_with("/api/update/") {
+            return write_json(&mut stream, 403, &json!({ "error": "SSH server is managed by the desktop app" })).await;
+        }
+    }
     if req.method == "GET" && raw_path == "/api/health" {
         return write_json(&mut stream, 200, &json!({ "ok": true, "requires_auth": true })).await;
     }
@@ -469,8 +483,7 @@ async fn handle_connection(
         };
     }
 
-    // All other /api/* endpoints require valid Bearer or X-Airoom-Token
-    if !is_authorized(&req.headers, token) {
+    if token.is_some_and(|token| !is_authorized(&req.headers, token)) {
         return write_json(&mut stream, 401, &json!({ "error": "Unauthorized" })).await;
     }
 
@@ -496,7 +509,7 @@ async fn handle_connection(
 }
 
 async fn stream_sse_events(
-    mut stream: TcpStream,
+    mut stream: impl tokio::io::AsyncWrite + Unpin,
     runtime: Arc<AppRuntime>,
     cancel: CancellationToken,
 ) -> Result<()> {
@@ -1233,7 +1246,7 @@ fn parse_json_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T> {
 
 fn is_authorized(headers: &HashMap<String, String>, expected_token: &str) -> bool {
     if expected_token.is_empty() {
-        return true;
+        return false;
     }
     if let Some(auth) = headers.get("authorization") {
         if let Some(bearer) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
@@ -1303,7 +1316,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-async fn write_json(stream: &mut TcpStream, status: u16, value: &Value) -> Result<()> {
+async fn write_json(stream: &mut (impl tokio::io::AsyncWrite + Unpin), status: u16, value: &Value) -> Result<()> {
     let body = serde_json::to_vec(value)?;
     let reason = match status {
         200 => "OK",
@@ -1325,7 +1338,7 @@ async fn write_json(stream: &mut TcpStream, status: u16, value: &Value) -> Resul
 }
 
 async fn write_response(
-    stream: &mut TcpStream,
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
     status: u16,
     reason: &str,
     content_type: &str,

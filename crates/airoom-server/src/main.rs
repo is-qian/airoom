@@ -26,6 +26,9 @@ struct ServerCli {
 
 #[derive(Subcommand, Debug)]
 enum ServerSubcommand {
+    /// Serve the desktop SSH client on a private Unix socket
+    #[cfg(unix)]
+    SshServe,
     /// Compatibility alias: start headless HTTP + SSE server
     Serve {
         /// Project directory to open (defaults to current working directory)
@@ -46,6 +49,14 @@ fn embedded_asset_lookup() -> AssetLookup {
 fn main() {
     let args = ServerCli::parse();
     let (path, listen, token) = match args.command {
+        #[cfg(unix)]
+        Some(ServerSubcommand::SshServe) => {
+            if let Err(err) = airoom_core::web::run_ssh_server() {
+                eprintln!("SSH service failed: {err}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(ServerSubcommand::Serve {
             path,
             listen,

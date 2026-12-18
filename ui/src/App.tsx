@@ -30,6 +30,8 @@ import { AgentModal, GroupModal, RemoteDirModal, SettingsModal } from './compone
 import { RightPanel, type RightPanelTab } from './components/RightPanel';
 import { resolveSearchTarget, type RoomSearchTarget } from './components/RoomSearch';
 import { Sidebar } from './components/Sidebar';
+import { SshModal } from './components/SshModal';
+import { desktop, sshWindow, storagePrefix, type SshConnection } from './ssh';
 import { WorkspaceRail } from './components/WorkspaceRail';
 import {
   clampNumber,
@@ -71,8 +73,8 @@ import type {
   WorkspaceSnapshot,
 } from './types';
 
-const LAST_ROOM_STORAGE_KEY = 'airoom_last_room_by_ws';
-const LAST_WORKSPACE_STORAGE_KEY = 'airoom_last_workspace_id';
+const LAST_ROOM_STORAGE_KEY = storagePrefix + 'airoom_last_room_by_ws';
+const LAST_WORKSPACE_STORAGE_KEY = storagePrefix + 'airoom_last_workspace_id';
 
 function resolveInitialWorkspaceId(
   wsList: WorkspaceInfo[],
@@ -248,9 +250,12 @@ export const App: React.FC = () => {
   const [editingAgent, setEditingAgent] = useState<Agent | null | undefined>(undefined); // undefined=closed, null=new
   const [editingGroup, setEditingGroup] = useState<Room | null | undefined>(undefined); // undefined=closed, null=new
   const [showSettings, setShowSettings] = useState(false);
+  const [showSsh, setShowSsh] = useState(false);
+  const [ssh, setSsh] = useState<SshConnection | null>(null);
+  const [sshError, setSshError] = useState('');
   const [showRemoteDirModal, setShowRemoteDirModal] = useState(false);
   const [remoteAuthRequired, setRemoteAuthRequired] = useState(
-    () => !isTauriEnv() && !getDemoScene() && !getRemoteToken(),
+    () => !desktop && !getDemoScene() && !getRemoteToken(),
   );
   const [remoteTokenInput, setRemoteTokenInput] = useState('');
   const [remoteLoginError, setRemoteLoginError] = useState<string | null>(null);
@@ -528,7 +533,7 @@ export const App: React.FC = () => {
   }, [clearRoomUnread]);
 
   useEffect(() => {
-    const demoScene = !isTauriEnv() ? getDemoScene() : null;
+    const demoScene = !desktop ? getDemoScene() : null;
     if (demoScene) {
       setGlobalConfig(DEMO_GLOBAL_CONFIG);
       setWorkspaces(DEMO_WORKSPACES);
@@ -565,17 +570,18 @@ export const App: React.FC = () => {
     }
 
     const unsubAuth = onRemoteAuthRequired(() => {
-      if (!isTauriEnv() && !getDemoScene()) {
+      if (!desktop && !getDemoScene()) {
         setRemoteAuthRequired(true);
       }
     });
 
-    if (!isTauriEnv() && !getRemoteToken()) {
+    if (!desktop && !getRemoteToken()) {
       return () => {
         unsubAuth();
       };
     }
 
+    let disposed = false;
     const init = async () => {
       try {
         const [cfg, wsList, startupWsId] = await Promise.all([
@@ -583,24 +589,26 @@ export const App: React.FC = () => {
           api.getInitialWorkspaces(),
           api.getStartupWorkspaceId(),
         ]);
+        if (disposed) return;
         setRemoteAuthRequired(false);
         setGlobalConfig(cfg);
         setWorkspaces(wsList);
         const targetId = resolveInitialWorkspaceId(wsList, startupWsId);
+        if (sshWindow && !targetId) setShowRemoteDirModal(true);
         if (targetId) {
           await loadWorkspace(targetId);
         } else {
           void refreshPorts();
         }
       } catch (err) {
-        if (String(err).includes('Unauthorized')) {
+        if (!desktop && String(err).includes('Unauthorized')) {
           setRemoteAuthRequired(true);
         } else {
           setToastError(String(err));
         }
       }
     };
-    void init();
+    if (!sshWindow) void init();
 
     let logFrame: number | undefined;
     let pendingLogs: SerialEvent[] = [];
@@ -609,6 +617,7 @@ export const App: React.FC = () => {
 
     void api
       .listenEvents((ev: RuntimeEvent) => {
+        if (disposed) return;
         if (ev.type === 'workspace_opened') {
           setWorkspaces((prev) => {
             const exists = prev.some((w) => w.id === ev.workspace.id);
@@ -846,9 +855,19 @@ export const App: React.FC = () => {
             break;
           }
         }
-      }, () => void refreshAgentActivity(true))
+      }, (connection) => {
+        if (disposed) return;
+        if (connection) {
+          setSsh(connection);
+          setSshError('');
+          void init();
+        } else if (!isTauriEnv()) void refreshAgentActivity(true);
+      }, (reason) => {
+        if (!disposed) setSshError(reason);
+      })
       .then((fn) => {
-        unlistenEvents = fn;
+        if (disposed) fn();
+        else unlistenEvents = fn;
       });
 
     void api
@@ -860,10 +879,12 @@ export const App: React.FC = () => {
         })();
       })
       .then((fn) => {
-        unlistenSwitch = fn;
+        if (disposed) fn();
+        else unlistenSwitch = fn;
       });
 
     return () => {
+      disposed = true;
       unsubAuth();
       if (logFrame !== undefined) window.cancelAnimationFrame(logFrame);
       unlistenEvents?.();
@@ -1269,10 +1290,10 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.lang = lang;
-    const wsName = snapshot?.workspace.name ?? 'airoom';
+    const wsName = (ssh ? 'SSH · ' + ssh.target.host + ' · ' : '') + (snapshot?.workspace.name ?? 'airoom');
     document.title =
       totalUnread > 0 ? `(${totalUnread}) airoom - ${wsName}` : `airoom - ${wsName}`;
-  }, [totalUnread, snapshot?.workspace.name, lang]);
+  }, [totalUnread, snapshot?.workspace.name, lang, ssh]);
 
   useEffect(() => {
     if (!getDemoScene()) {
@@ -1280,7 +1301,7 @@ export const App: React.FC = () => {
     }
   }, [totalUnread]);
 
-  if (!isTauriEnv() && !getDemoScene() && remoteAuthRequired) {
+  if (!desktop && !getDemoScene() && remoteAuthRequired) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-slate-950 text-slate-100 p-6">
         <form
@@ -1434,7 +1455,21 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden relative">
+    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden relative">
+      {sshWindow && (
+        <div className={`flex items-center gap-3 px-4 py-1 text-xs shrink-0 w-full ${sshError ? 'bg-amber-950 text-amber-200' : 'bg-teal-950 text-teal-100'}`}>
+          <strong>SSH</strong>
+          <span className="truncate">{ssh?.target.host}{ssh?.target.port ? ` · ${ssh.target.port}` : ''}</span>
+          {sshError ? (
+            <span className="truncate" title={sshError}>{t.sshReconnecting} · {sshError}</span>
+          ) : ssh && (
+            <span className="truncate opacity-80">{ssh.info.tools.join(' · ') || t.sshNoTools}</span>
+          )}
+          <button type="button" disabled={!!sshError} onClick={() => setShowRemoteDirModal(true)}
+            className="ml-auto cursor-pointer hover:underline shrink-0">{t.remoteDirTitle}</button>
+        </div>
+      )}
+      <div className="flex flex-1 min-h-0">
       {toastError && (
         <div className="fixed top-3 right-3 z-50 max-w-sm px-3.5 py-2 rounded-xl bg-rose-950/90 border border-rose-500/50 text-xs text-rose-200 shadow-xl">
           {toastError}
@@ -1448,6 +1483,7 @@ export const App: React.FC = () => {
         unreadByWorkspace={unreadByWorkspace}
         onSelectWorkspace={(id) => void loadWorkspace(id)}
         onAddWorkspace={() => void handleAddWorkspace()}
+        onOpenSsh={isTauriEnv() && !navigator.userAgent.includes('Windows') ? () => setShowSsh(true) : undefined}
         onRemoveWorkspace={(id) => void handleRemoveWorkspace(id)}
         onCycleWorkspaceColor={(id, color) => void handleCycleWorkspaceColor(id, color)}
         onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
@@ -1693,6 +1729,8 @@ export const App: React.FC = () => {
         />
       )}
 
+      {showSsh && <SshModal lang={lang} onClose={() => setShowSsh(false)} />}
+
       {showRemoteDirModal && (
         <RemoteDirModal
           lang={lang}
@@ -1717,6 +1755,7 @@ export const App: React.FC = () => {
           onClose={() => setInspecting(null)}
         />
       )}
+      </div>
     </div>
   );
 };

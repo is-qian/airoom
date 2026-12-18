@@ -127,6 +127,17 @@ export interface TranslationMessages {
   remoteLoginPlaceholder: string;
   remoteLoginSubmit: string;
   remoteLoginInvalid: string;
+  sshOpen: string;
+  sshHost: string;
+  sshPort: string;
+  sshDefault: string;
+  sshHelp: string;
+  sshRecent: string;
+  sshForget: string;
+  sshConnecting: string;
+  sshConnect: string;
+  sshReconnecting: string;
+  sshNoTools: string;
   remoteDirTitle: string;
   remoteDirPathLabel: string;
   remoteDirOpenBtn: string;

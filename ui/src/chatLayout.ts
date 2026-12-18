@@ -1,3 +1,5 @@
+import { storagePrefix } from './ssh';
+
 export type SplitDirection = 'horizontal' | 'vertical';
 
 export interface ChatLayoutLeaf {
@@ -17,7 +19,7 @@ export interface ChatLayoutSplit {
 
 export type ChatLayoutNode = ChatLayoutLeaf | ChatLayoutSplit;
 
-const LAYOUT_STORAGE_PREFIX = 'airoom_chat_layout_v1:';
+const LAYOUT_STORAGE_PREFIX = storagePrefix + 'airoom_chat_layout_v1:';
 const MIN_SPLIT_RATIO = 0.2;
 const MAX_SPLIT_RATIO = 0.8;
 

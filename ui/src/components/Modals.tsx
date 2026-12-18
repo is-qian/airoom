@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { sshWindow } from '../ssh';
 import { api, isTauriEnv, setRemoteToken } from '../api';
 import { getDemoScene } from '../demoData';
 import { ModelInput } from './ModelInput';
@@ -1036,6 +1037,7 @@ export const SettingsModal: React.FC<{
   const [updateError, setUpdateError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (sshWindow) return;
     if (!getDemoScene()) {
       void api
         .getUpdateInfo()
@@ -1282,6 +1284,7 @@ export const SettingsModal: React.FC<{
           <p className="text-[11px] text-slate-400">{t.interfaceLangDesc}</p>
         </div>
 
+        {!sshWindow && <>
         {isTauriEnv() ? (
           <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1650,6 +1653,7 @@ export const SettingsModal: React.FC<{
             </div>
           )}
         </div>
+        </>}
 
         <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
@@ -2042,7 +2046,7 @@ export const SettingsModal: React.FC<{
   );
 };
 
-const ModalShell: React.FC<{
+export const ModalShell: React.FC<{
   title: string;
   onClose: () => void;
   children: React.ReactNode;

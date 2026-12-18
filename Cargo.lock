@@ -24,13 +24,16 @@ dependencies = [
  "airoom-core",
  "anyhow",
  "clap",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "tempfile",
  "tokio",
+ "tokio-util",
  "zbus",
 ]
 
@@ -71,6 +74,8 @@ version = "1.0.4"
 dependencies = [
  "airoom-core",
  "clap",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
