@@ -870,6 +870,7 @@ impl FeishuManager {
                 RuntimeEvent::MessageCompleted {
                     workspace_id,
                     message,
+                    ..
                 } if message.sender_kind == SenderKind::Agent
                     && !matches!(message.content.trim(), "" | "[PASS]") =>
                 {

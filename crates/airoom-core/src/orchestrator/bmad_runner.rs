@@ -1,6 +1,21 @@
 use super::*;
-use crate::bmad::{invalid, Action, Command, Status, Task};
+use crate::bmad::{invalid, Action, Command, Stage, Status, Task};
 use std::fs::{File, TryLockError};
+
+pub(super) fn check_serial_access(agent: &Agent, kind: &ProviderKind) -> Result<()> {
+    if !agent.can_use_serial {
+        return Err(invalid(
+            "请先为该阶段成员开启串口权限，或关闭该阶段的串口授权",
+        ));
+    }
+    if !matches!(
+        kind,
+        ProviderKind::OpenAiCompatible | ProviderKind::CodexCli
+    ) {
+        return Err(invalid("串口测试需要使用支持工具的 API 或 Codex CLI"));
+    }
+    Ok(())
+}
 
 impl RoomOrchestrator {
     // Desktop and standalone servers may have the same workspace open.
@@ -23,10 +38,9 @@ impl RoomOrchestrator {
         }
     }
 
-    fn task_changed(&self, room_id: &str) {
+    fn task_changed(&self, task: &Task) {
         let _ = self.event_tx.send(RuntimeEvent::BmadChanged {
-            workspace_id: self.workspace_id.clone(),
-            room_id: room_id.into(),
+            update: task.update(&self.workspace_id),
         });
     }
 
@@ -40,7 +54,7 @@ impl RoomOrchestrator {
                 task.status = Status::Paused;
                 task.error = "上次运行中断，请检查已产生的变更后再重试当前阶段。".into();
                 self.db.save_bmad_task(task)?;
-                self.task_changed(room_id);
+                self.task_changed(task);
             }
         }
         Ok(tasks)
@@ -57,6 +71,11 @@ impl RoomOrchestrator {
             }
         }
         let configuring = matches!(cmd.action, Action::Create { .. } | Action::Edit { .. });
+        let enabling_serial = match cmd.action {
+            Action::SetBuildSerial { enabled: true } => Some(Stage::Build),
+            Action::SetTestSerial { enabled: true } => Some(Stage::Test),
+            _ => None,
+        };
         let mut task = match cmd.action {
             Action::Create { .. } if room.kind != RoomKind::Group => {
                 return Err(invalid("请在群聊中创建 BMAD 任务"));
@@ -91,6 +110,34 @@ impl RoomOrchestrator {
                 task
             }
         };
+        if (configuring && (task.spec.build_serial || task.spec.test_serial))
+            || enabling_serial.is_some()
+        {
+            let cfg = self.config_store.load_global_config()?;
+            for (i, stage) in task.spec.stages().into_iter().enumerate() {
+                if !task.spec.serial_enabled(stage)
+                    || (!configuring && enabling_serial != Some(stage))
+                {
+                    continue;
+                }
+                let id = task
+                    .spec
+                    .members
+                    .get(i)
+                    .filter(|id| room.member_ids.contains(id))
+                    .ok_or_else(|| invalid("请为串口调试或测试选择群内成员"))?;
+                let agent = self
+                    .db
+                    .get_agent(id)?
+                    .ok_or_else(|| invalid("成员已移除"))?;
+                let provider = cfg
+                    .providers
+                    .iter()
+                    .find(|p| p.id == agent.provider_id)
+                    .ok_or_else(|| invalid("请先配置成员的模型提供商"))?;
+                check_serial_access(&agent, &provider.kind)?;
+            }
+        }
         if configuring
             && task
                 .spec
@@ -104,7 +151,7 @@ impl RoomOrchestrator {
                 workspace_id: self.workspace_id.clone(),
                 room,
             });
-            self.task_changed(room_id);
+            self.task_changed(&task);
             return Ok(());
         }
         if !task.closed() {
@@ -112,7 +159,7 @@ impl RoomOrchestrator {
         }
         if task.status != Status::Running {
             self.db.save_bmad_task(&mut task)?;
-            self.task_changed(room_id);
+            self.task_changed(&task);
             return Ok(());
         }
         if room.is_paused {
@@ -121,7 +168,7 @@ impl RoomOrchestrator {
         let cfg = self.config_store.load_global_config()?;
         let mut mocks = 0;
         let stages = task.spec.stages();
-        for (stage, id) in stages.iter().zip(&task.spec.members) {
+        for (i, id) in task.spec.members.iter().enumerate() {
             let agent = self
                 .db
                 .get_agent(id)?
@@ -131,11 +178,8 @@ impl RoomOrchestrator {
                 .iter()
                 .find(|p| p.id == agent.provider_id)
                 .ok_or_else(|| invalid("请先配置成员的模型提供商"))?;
-            if task.spec.test_serial
-                && *stage == crate::bmad::Stage::Test
-                && (!agent.can_use_serial || provider.kind != ProviderKind::OpenAiCompatible)
-            {
-                return Err(invalid("串口测试需要具备串口权限并使用内置工具的 API 成员"));
+            if task.spec.serial_enabled(stages[i]) && i >= task.step {
+                check_serial_access(&agent, &provider.kind)?;
             }
             if matches!(provider.kind, ProviderKind::Mock) {
                 mocks += 1;
@@ -162,7 +206,7 @@ impl RoomOrchestrator {
             }
         }
         self.bmad_cancels.insert(task.id.clone(), cancel.clone());
-        self.task_changed(room_id);
+        self.task_changed(&task);
         let orch = self.clone();
         tokio::spawn(async move {
             let result = orch.run_bmad(&mut task, &cancel).await;
@@ -170,7 +214,9 @@ impl RoomOrchestrator {
             orch.active_cancels
                 .remove_if(&task.room_id, |_, active| Arc::ptr_eq(active, &cancel));
             drop(lock);
-            orch.task_changed(&task.room_id);
+            if result.is_ok() {
+                orch.task_changed(&task);
+            }
             if let Err(err) = result {
                 let _ = orch.event_tx.send(RuntimeEvent::Error {
                     workspace_id: Some(orch.workspace_id.clone()),
@@ -211,7 +257,7 @@ impl RoomOrchestrator {
             }
             self.db.save_bmad_task(task)?;
             if task.status == Status::Running {
-                self.task_changed(&task.room_id);
+                self.task_changed(task);
             }
         }
         Ok(())
@@ -230,20 +276,18 @@ impl RoomOrchestrator {
             .db
             .get_agent(&task.spec.members[task.step])?
             .ok_or_else(|| invalid("成员已移除"))?;
-        agent.can_use_serial &= task.stage() == crate::bmad::Stage::Test && task.spec.test_serial;
-        if task.stage() == crate::bmad::Stage::Test
-            && task.spec.test_serial
-            && !agent.can_use_serial
-        {
-            return Err(invalid("测试成员没有串口权限"));
+        let stage = task.stage();
+        if task.spec.serial_enabled(stage) {
+            if !agent.can_use_serial {
+                return Err(invalid("当前成员没有串口权限"));
+            }
+            if stage == Stage::Test {
+                agent.require_approval_for_write = true;
+            }
+        } else {
+            agent.can_use_serial = false;
         }
-        if agent.can_use_serial {
-            agent.require_approval_for_write = true;
-        }
-        if !matches!(
-            task.stage(),
-            crate::bmad::Stage::Build | crate::bmad::Stage::Test
-        ) {
+        if !matches!(stage, Stage::Build | Stage::Test) {
             agent.can_use_shell = false;
             agent.require_approval_for_write = true;
         }

@@ -476,6 +476,7 @@ impl RoomOrchestrator {
             if let Ok(Some(ref msg)) = res {
                 let _ = self.event_tx.send(RuntimeEvent::MessageCompleted {
                     workspace_id: self.workspace_id.clone(),
+                    bmad: task.is_some(),
                     message: msg.clone(),
                 });
             }
@@ -516,8 +517,8 @@ impl RoomOrchestrator {
             .validate_reasoning_effort(&agent.reasoning_effort)?;
         let all_agents = self.db.list_agents()?;
         let history = if let Some(task) = task {
-            if agent.can_use_serial && provider.kind != ProviderKind::OpenAiCompatible {
-                return Err(crate::bmad::invalid("当前模型不支持内置串口工具"));
+            if agent.can_use_serial {
+                bmad_runner::check_serial_access(agent, &provider.kind)?;
             }
             if task.demo != matches!(provider.kind, ProviderKind::Mock) {
                 return Err(crate::bmad::invalid("模型配置变化，请检查成员设置"));
@@ -531,7 +532,9 @@ impl RoomOrchestrator {
         // Stage reports have their own required output format.
         let skill_prompt = if let Some(task) = task {
             let mut ids = agent.skill_ids.clone();
-            ids.retain(|id| task.stage().uses_skill(id));
+            ids.retain(|id| {
+                task.stage().uses_skill(id) && (id != "serial-diagnostics" || agent.can_use_serial)
+            });
             catalog.render_for(&ids)
         } else {
             catalog.render_for(&agent.skill_ids)
@@ -565,7 +568,7 @@ impl RoomOrchestrator {
         };
         let provider_label = provider_kind_label(&provider.kind).to_string();
 
-        let tool_defs = if matches!(
+        let mut tool_defs = if matches!(
             provider.kind,
             ProviderKind::CodexCli | ProviderKind::ClaudeCli | ProviderKind::AgyCli
         ) {
@@ -573,6 +576,11 @@ impl RoomOrchestrator {
         } else {
             tools::tool_definitions_for_agent(agent)
         };
+
+        let read_only_files = task.is_some_and(|t| !t.stage().allows_file_write());
+        if read_only_files {
+            tool_defs.retain(|tool| tool["function"]["name"] != "write_file");
+        }
 
         let mut placeholder_msg: Option<Message> = None;
         let mut accumulated_tool_records: Vec<ToolCallRecord> = Vec::new();
@@ -592,6 +600,7 @@ impl RoomOrchestrator {
                     turn_started,
                     initial_context,
                     &llm_messages,
+                    task,
                     cancel,
                 )
                 .await;
@@ -936,7 +945,18 @@ impl RoomOrchestrator {
                     status: "running".to_string(),
                 };
 
-                let approved = if tools::requires_approval(agent, &tc.function.name) {
+                let denied = task.is_some()
+                    && !tool_defs.iter().any(|t| t["function"]["name"] == tc.function.name);
+                let approved = if denied {
+                    accumulated_tool_records.push(record.clone());
+                    false
+                } else if tools::requires_approval(agent, &tc.function.name)
+                    || (task.is_some()
+                        && matches!(
+                            tc.function.name.as_str(),
+                            "serial_open" | "serial_write" | "serial_set_control_lines"
+                        ))
+                {
                     let approval_id = Uuid::new_v4().to_string();
                     let req = ApprovalRequest {
                         id: approval_id.clone(),
@@ -1004,12 +1024,23 @@ impl RoomOrchestrator {
                     true
                 };
 
+                if cancel.is_cancelled() {
+                    break;
+                }
                 let tool_output = if !approved {
                     if let Some(last) = accumulated_tool_records.last_mut() {
                         last.status = "rejected".to_string();
-                        last.result = Some("用户拒绝了此次操作".to_string());
+                        last.result = Some(if denied {
+                            "当前阶段无此工具权限".into()
+                        } else {
+                            "用户拒绝了此次操作".into()
+                        });
                     }
-                    "Error: User rejected this tool call.".to_string()
+                    if denied {
+                        "Error: Tool not available in this stage.".to_string()
+                    } else {
+                        "Error: User rejected this tool call.".to_string()
+                    }
                 } else {
                     match tools::execute_tool(
                         &self.workspace_id,
@@ -1150,6 +1181,7 @@ impl RoomOrchestrator {
         turn_started: std::time::Instant,
         initial_context: Vec<ContextMessageSnapshot>,
         llm_messages: &[LlmMessage],
+        task: Option<&crate::bmad::Task>,
         cancel: &CancellationToken,
     ) -> Result<Option<Message>> {
         let running_trace = AgentTurnTrace {
@@ -1376,6 +1408,12 @@ impl RoomOrchestrator {
             reasoning_effort: &agent.reasoning_effort,
             workspace_root: &effective_root,
             messages: llm_messages,
+            bmad: task.map(|task| crate::cli_protocols::BmadTurn {
+                stage: task.stage(),
+                agent,
+                workspace_id: &self.workspace_id,
+                serial_manager: &self.serial_manager,
+            }),
             event_tx,
             cancel: cancel.clone(),
         })

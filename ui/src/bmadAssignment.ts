@@ -52,6 +52,34 @@ const skills: Record<BmadStage, string> = {
   build: 'implementation-verification', test: 'test-design', review: 'code-review',
 };
 
+export const serialStages = ['build', 'test'] as const;
+export type SerialStage = typeof serialStages[number];
+
+export function serialAccess(spec: BmadSpec, members: Agent[], providers: string[], stage: SerialStage) {
+  const list = taskStages(spec);
+  const id = list.includes('test') ? spec.members[list.indexOf(stage)] : undefined;
+  const agent = members.find(a => a.id === id);
+  const available = !!agent?.can_use_serial && providers.includes(agent.provider_id);
+  const skill = stage === 'build' ? 'feature-implementation' : 'independent-testing';
+  const specialist = agent && (roles[stage].test(agent.role) || agent.skill_ids.includes(skill));
+  const enabled = available && (spec[`${stage}_serial`] ?? !!specialist);
+  return { agent, available, enabled };
+}
+
+export function serialSettings(spec: BmadSpec, members: Agent[], providers: string[]) {
+  return {
+    build_serial: serialAccess(spec, members, providers, 'build').enabled,
+    test_serial: serialAccess(spec, members, providers, 'test').enabled,
+  };
+}
+
+export function serialOptOuts(spec: BmadSpec) {
+  return {
+    build_serial: spec.build_serial === false ? false : undefined,
+    test_serial: spec.test_serial === false ? false : undefined,
+  };
+}
+
 export function initialSpec(members: Agent[], flow: BmadFlow, text: string): BmadSpec {
   const real = members.filter(a => a.provider_id !== 'mock');
   const people = real.length ? real : members;

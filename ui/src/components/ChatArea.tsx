@@ -140,7 +140,8 @@ interface ChatAreaProps {
     roomId?: string | null;
   } | null;
   onInsertTextHandled?: (seq: number) => void;
-  bmadUpdate?: number;
+  bmadUpdate?: string;
+  onOpenBmadHandled?: () => void;
   isRunning?: boolean;
   onFocusPane?: () => void;
   onClearSidebarTarget: () => void;
@@ -184,6 +185,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   insertTextRequest,
   onInsertTextHandled,
   bmadUpdate,
+  onOpenBmadHandled,
   isRunning = false,
   onFocusPane,
   onClearSidebarTarget,
@@ -1115,8 +1117,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             toolbar={taskToolbar}
             update={bmadUpdate}
             draft={draft}
-            seed={taskSeed?.room === room.id ? taskSeed : null}
-            clearSeed={() => setTaskSeed(null)}
+            seed={onOpenBmadHandled ? {} : taskSeed?.room === room.id ? taskSeed : null}
+            clearSeed={onOpenBmadHandled ?? (() => setTaskSeed(null))}
             waiting={roomPendingApprovals.length > 0}
           />
         )}

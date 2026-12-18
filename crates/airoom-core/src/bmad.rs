@@ -52,6 +52,8 @@ pub struct Spec {
     #[serde(default)]
     pub extras: Vec<Stage>,
     #[serde(default)]
+    pub build_serial: bool,
+    #[serde(default)]
     pub test_serial: bool,
     #[serde(default, alias = "auto_fix", deserialize_with = "read_auto_fix_limit")]
     pub auto_fix_limit: usize,
@@ -98,6 +100,27 @@ pub struct Task {
     retries: usize,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TaskUpdate {
+    pub workspace_id: String,
+    pub room_id: String,
+    pub task_id: String,
+    pub version: u64,
+    pub status: Status,
+}
+
+impl Task {
+    pub(crate) fn update(&self, workspace_id: &str) -> TaskUpdate {
+        TaskUpdate {
+            workspace_id: workspace_id.into(),
+            room_id: self.room_id.clone(),
+            task_id: self.id.clone(),
+            version: self.version,
+            status: self.status,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
@@ -112,6 +135,12 @@ pub enum Action {
     Respond {
         approved: bool,
         note: String,
+    },
+    SetBuildSerial {
+        enabled: bool,
+    },
+    SetTestSerial {
+        enabled: bool,
     },
     Split {
         developer: String,
@@ -142,6 +171,10 @@ pub struct Command {
 const OLD_REPORT_ERROR: &str = "未收到有效的阶段通过报告。请核对聊天记录，补充需求或重试。";
 
 impl Stage {
+    pub(crate) fn allows_file_write(self) -> bool {
+        matches!(self, Self::Build | Self::UiDesign)
+    }
+
     pub(crate) fn uses_skill(self, id: &str) -> bool {
         use Stage::*;
         match id {
@@ -205,6 +238,14 @@ impl Spec {
         }
     }
 
+    pub(crate) fn serial_enabled(&self, stage: Stage) -> bool {
+        match stage {
+            Stage::Build => self.build_serial,
+            Stage::Test => self.test_serial,
+            _ => false,
+        }
+    }
+
     pub fn validate(&self, members: &[String]) -> Result<()> {
         use Stage::*;
         if (!self.extras.is_empty() && self.flow != Flow::Feature)
@@ -213,9 +254,9 @@ impl Spec {
                 !matches!(s, Business | Product | UiDesign | Breakdown)
                     || self.extras[..i].contains(s)
             })
-            || (self.test_serial && !self.stages().contains(&Test))
+            || ((self.build_serial || self.test_serial) && !self.stages().contains(&Test))
         {
-            return Err(invalid("工作流与可选阶段或测试授权不匹配"));
+            return Err(invalid("工作流与可选阶段或串口授权不匹配"));
         }
         if self.auto_fix_limit > 3 {
             return Err(invalid("自动返工次数须在 0 到 3 次之间"));
@@ -323,6 +364,20 @@ impl Task {
         match (self.status, action) {
             (Running, Action::Pause) => self.status = Paused,
             (Running, _) => return Err(invalid("请先暂停执行")),
+            (
+                Ready | Paused | Blocked | AwaitingUser | Confirm | Changes,
+                Action::SetBuildSerial { enabled },
+            ) if self.spec.stages().contains(&Stage::Test) => {
+                self.spec.build_serial = enabled;
+                return Ok(());
+            }
+            (
+                Ready | Paused | Blocked | AwaitingUser | Confirm | Changes,
+                Action::SetTestSerial { enabled },
+            ) if self.spec.stages().contains(&Stage::Test) => {
+                self.spec.test_serial = enabled;
+                return Ok(());
+            }
             (_, Action::Edit { spec }) => {
                 self.revision += 1;
                 self.spec = spec;
@@ -404,7 +459,7 @@ impl Task {
             Stage::Design => "仅设计技术方案、任务拆分与测试计划，标明需确认的假设，不修改文件。",
             Stage::Build if self.spec.legacy() => "按已确认的目标实现并测试，处理返工意见。列出变更文件、实际测试及未验证项。",
             Stage::Build => "负责开发实现、编译和必要自检，处理返工意见。列出变更文件和交给测试人员的验证步骤，不代替独立测试验收。",
-            Stage::Test => "独立测试验收。按验收标准逐条实际验证，列出操作、结果、证据和未验证项。不要修改实现。发现需要开发修复的问题时末行写 [BMAD_FIX]。环境不具备或不能验证时写 [BMAD_BLOCKED]。",
+            Stage::Test => "独立测试验收。按验收标准逐条实际验证，列出操作、结果、证据和未验证项。不要修改实现。发现需要开发修复的问题时末行写 [BMAD_FIX]。仅缺用户授权或实机证据时写 [BMAD_CONFIRM]。其他环境故障无法继续验证时，说明恢复条件并写 [BMAD_BLOCKED]。",
             Stage::Review => "只读审查当前代码及变更，独立核对每条验收标准、异常路径和测试证据，列出问题及文件位置。需要返工时末行写 [BMAD_FIX]。无法检查时写 [BMAD_BLOCKED]。",
         };
         let current = self
@@ -464,8 +519,12 @@ impl Task {
         } else {
             "用户要求先预览时，由开发阶段先交付预览并请求确认，确认后才能实现。"
         };
-        let hardware = if self.stage() == Stage::Test && self.spec.test_serial {
-            "仅允许通过已授权的串口工具执行本任务测试，遵守审批要求，禁止其他硬件操作。"
+        let hardware = if self.spec.serial_enabled(self.stage()) {
+            "仅在当前阶段需要实机调试或验证时使用 airoom 的 serial_list_ports、serial_open、serial_read_logs、serial_write、serial_set_control_lines。核对目标设备，打开串口、发送和切换控制线需逐次审批。禁止绕过串口工具、刷写固件或操作其他硬件。需要用户刷写、现场观察或提供实机证据时写 [BMAD_CONFIRM]，并列明操作和所需证据。"
+        } else if self.stage() == Stage::Build {
+            "禁止操作硬件。若开发需要实机调试，请列出已完成的自检、所需串口授权或人工验证步骤及证据，末行写 [BMAD_CONFIRM]。"
+        } else if self.stage() == Stage::Test {
+            "禁止操作硬件。先完成软件验证，若还需实机验收，请列出已通过项、所需串口授权或人工验证步骤及证据，末行写 [BMAD_CONFIRM]，不要因此退回开发。"
         } else {
             "禁止操作硬件。"
         };
@@ -557,6 +616,7 @@ mod tests {
             ],
             flow,
             extras: vec![],
+            build_serial: false,
             test_serial: false,
             auto_fix_limit: 0,
         };

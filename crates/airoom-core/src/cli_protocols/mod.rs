@@ -46,7 +46,15 @@ pub enum CliEvent {
     ContextCompacted { detail: String },
 }
 
+pub struct BmadTurn<'a> {
+    pub stage: crate::bmad::Stage,
+    pub agent: &'a crate::models::Agent,
+    pub workspace_id: &'a str,
+    pub serial_manager: &'a crate::tools::serial::SerialManager,
+}
+
 pub struct CliTurnContext<'a> {
+    pub bmad: Option<BmadTurn<'a>>,
     pub provider: &'a ProviderConfig,
     pub model: &'a str,
     pub extra_cli_args: &'a str,

@@ -894,6 +894,17 @@ impl AppRuntime {
         ws.db.list_input_history(room_id, before)
     }
 
+    pub fn active_bmad_updates(&self) -> Result<Vec<crate::bmad::TaskUpdate>> {
+        let mut updates = Vec::new();
+        for ws in self.list_workspaces()? {
+            let path = ConfigStore::workspace_db_path(&ws.path);
+            if let Ok(rows) = WorkspaceDb::active_bmad_updates(&path, &ws.id) {
+                updates.extend(rows);
+            }
+        }
+        Ok(updates)
+    }
+
     pub fn bmad_tasks(&self, workspace_id: &str, room_id: &str) -> Result<Vec<crate::bmad::Task>> {
         self.get_or_load_workspace(workspace_id)?.orchestrator.bmad_tasks(room_id)
     }

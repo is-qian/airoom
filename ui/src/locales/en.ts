@@ -290,7 +290,7 @@ export const enMessages: TranslationMessages = {
   skillMissing: 'Missing skill',
   noSkillsAvailable: 'No skills available',
   permissionsLabel: 'Host & Hardware Permissions (Built-in API Tools)',
-  permissionsCliNote: 'API / Mock only; CLI uses the flags above',
+  permissionsCliNote: 'CLI uses its own flags. BMAD also checks serial access for Codex.',
   permReadWriteFs: 'Read / write project directory',
   permExecShell: 'Execute terminal commands',
   permOperateSerial: 'Operate host serial devices',

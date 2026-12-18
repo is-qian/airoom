@@ -349,6 +349,13 @@ async fn save_global_config(
 }
 
 #[tauri::command]
+async fn active_bmad_updates(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<airoom_core::bmad::TaskUpdate>, String> {
+    state.runtime.active_bmad_updates().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn bmad_tasks(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -1242,6 +1249,7 @@ fn main() {
             list_provider_models,
             get_global_config,
             save_global_config,
+            active_bmad_updates,
             bmad_tasks,
             bmad_command,
             list_messages,

@@ -919,6 +919,24 @@ impl WorkspaceDb {
         Ok(rooms)
     }
 
+    pub(crate) fn active_bmad_updates(
+        path: &Path,
+        workspace_id: &str,
+    ) -> Result<Vec<crate::bmad::TaskUpdate>> {
+        // Checking badges must not initialize or migrate inactive projects.
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut stmt = conn.prepare("SELECT data FROM bmad_tasks WHERE closed = 0")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut updates = Vec::new();
+        for data in rows {
+            if let Ok(mut task) = serde_json::from_str::<crate::bmad::Task>(&data?) {
+                task.restore_legacy_block();
+                updates.push(task.update(workspace_id));
+            }
+        }
+        Ok(updates)
+    }
+
     pub fn bmad_tasks(&self, room_id: &str) -> Result<Vec<crate::bmad::Task>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

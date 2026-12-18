@@ -1,4 +1,4 @@
-import { configureTeam, isExtra, specialists, initialSpec, stages, taskStages } from '../bmadAssignment';
+import { configureTeam, serialAccess, serialOptOuts, serialStages, type SerialStage, isExtra, specialists, initialSpec, stages, taskStages } from '../bmadAssignment';
 import type { Agent, BmadFlow, BmadSpec, ExtraStage } from '../types';
 
 export const field = 'block w-full mt-1.5 rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm text-slate-100 focus:outline-none focus:border-sky-500';
@@ -31,7 +31,7 @@ export function BmadFields({ serialProviders, lang, members, agents, form, setEd
   const outside = agents.filter(a => !members.some(m => m.id === a.id));
   const extras = form.extras ?? [];
   const source = members.find(a => a.id === form.members[list.indexOf('design')]);
-  const testerAgent = members.find(a => a.id === form.members[tester]);
+
   return <>
     <div className="grid grid-cols-3 gap-1 bg-slate-950 p-1 rounded-xl">
       {(Object.keys(stages) as BmadFlow[]).map(flow => <button key={flow} type="button"
@@ -40,6 +40,7 @@ export function BmadFields({ serialProviders, lang, members, agents, form, setEd
           if (form.flow === flow) return;
           setEditing({
             ...initialSpec(members, flow, form.goal), criteria: form.criteria,
+            ...serialOptOuts(form),
             auto_fix_limit: flow === 'review' ? 0 : form.auto_fix_limit,
           });
         }}>{flows[flow]}</button>)}
@@ -74,7 +75,8 @@ export function BmadFields({ serialProviders, lang, members, agents, form, setEd
       {list.map((s, i) => <label key={s} className="grid grid-cols-[100px_1fr] items-center gap-2">
         <span>{i + 1}　{labels[s]}</span>
         <select className={field + ' min-w-0 !mt-0 !py-2'} value={form.members[i]} onChange={e => setEditing({
-          ...form, test_serial: s === 'test' ? false : form.test_serial, members: form.members.map((id, j) => j === i ? e.target.value : id),
+          ...form, ...(s === 'build' || s === 'test' ? { [`${s}_serial`]: false } : {}),
+          members: form.members.map((id, j) => j === i ? e.target.value : id),
         })}>
           {!members.some(a => a.id === form.members[i]) && !form.members[i]?.startsWith('new:') && !form.members[i]?.startsWith('invite:') && <option value="">{tr('选择成员', 'Select member')}</option>}
           {isExtra(s) && <>
@@ -85,10 +87,8 @@ export function BmadFields({ serialProviders, lang, members, agents, form, setEd
         </select>
       </label>)}
     </div>
-    {testerAgent?.can_use_serial && serialProviders.includes(testerAgent.provider_id) && <label className="flex gap-2 items-center">
-      <input type="checkbox" checked={!!form.test_serial} onChange={e => setEditing({ ...form, test_serial: e.target.checked })} />
-      {tr('仅测试验收阶段允许使用串口工具，写入需审批', 'Allow serial tools only during testing, with write approval')}
-    </label>}
+    <SerialFields lang={lang} spec={form} members={members} serialProviders={serialProviders}
+      onChange={(stage, enabled) => setEditing({ ...form, [`${stage}_serial`]: enabled })} />
     {tester >= 0 && developer && developer === form.members[tester] && <p role="alert" className="text-amber-300">
       {tr('请选择另一位成员负责测试验收。', 'Select a different member for independent testing.')}
     </p>}
@@ -108,4 +108,38 @@ export function BmadFields({ serialProviders, lang, members, agents, form, setEd
       </p>}
     </div>}
   </>;
+}
+
+export function SerialFields({ lang, spec, members, serialProviders, onChange, saved = false, busy }: {
+  lang: string;
+  spec: BmadSpec;
+  members: Agent[];
+  serialProviders: string[];
+  onChange: (stage: SerialStage, enabled: boolean) => void;
+  saved?: boolean;
+  busy?: boolean;
+}) {
+  const { tr } = bmadLabels(lang);
+  const fields = serialStages.map(stage => {
+    const { agent, available, enabled } = serialAccess(spec, members, serialProviders, stage);
+    if (!agent || agent.provider_id === 'mock') return null;
+    const checked = saved ? !!spec[`${stage}_serial`] : enabled;
+    return <div key={stage}>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={checked} disabled={busy || (!available && !checked)}
+          onChange={e => onChange(stage, e.target.checked)} />
+        {stage === 'build' ? tr('允许开发阶段使用串口', 'Allow serial access during development')
+          : tr('允许测试阶段使用串口', 'Allow serial access during testing')} · {agent.name}
+      </label>
+      {!available && <p className="text-amber-300">{!agent.can_use_serial
+        ? tr('请先在该成员设置中开启串口权限。', 'Enable serial access in this member’s settings first.')
+        : tr('串口调试和测试支持 Codex CLI 和支持工具的 API 模型。', 'Serial access requires Codex CLI or an API model with tools.')}</p>}
+    </div>;
+  });
+  if (!fields.some(Boolean)) return null;
+  return <div className="rounded-lg bg-slate-950/60 p-3 space-y-1 leading-5">
+    {fields}
+    <p className="text-slate-400">{tr('可列出端口、读取日志。打开端口、发送数据和切换控制线需逐次审批。', 'Port listing and log reads are allowed. Opening, sending and control line changes each require approval.')}</p>
+    {saved && <p className="text-sky-300">{tr('更改立即保存，保留当前进度。继续执行时生效。', 'Saved immediately without restarting. Applies when you resume.')}</p>}
+  </div>;
 }

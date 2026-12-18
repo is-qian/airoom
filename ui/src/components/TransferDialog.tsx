@@ -3,7 +3,7 @@ import { Forward, X } from 'lucide-react';
 import { api } from '../api';
 import { transferDraft } from '../transferDraft';
 import type { Agent, BmadSpec, Room } from '../types';
-import { assignment, initialSpec, recommendedSpec, configureTeam } from '../bmadAssignment';
+import { assignment, initialSpec, recommendedSpec, configureTeam, serialSettings, serialOptOuts } from '../bmadAssignment';
 import { BmadFields, bmadLabels, button, field } from './BmadFields';
 
 interface Props {
@@ -57,7 +57,7 @@ export function TransferDialog({ serialProviders, lang, workspaceId, rooms, agen
     setAvailable(false);
     setError('');
     const base = initialSpec(people, form.flow, form.goal);
-    setForm(configureTeam({ ...base, criteria: form.criteria, auto_fix_limit: form.auto_fix_limit }, form.extras ?? [], people, agents));
+    setForm(configureTeam({ ...base, criteria: form.criteria, auto_fix_limit: form.auto_fix_limit, ...serialOptOuts(form) }, form.extras ?? [], people, agents));
   }
 
   useEffect(() => {
@@ -79,7 +79,7 @@ export function TransferDialog({ serialProviders, lang, workspaceId, rooms, agen
     setBusy(true);
     setError('');
     try {
-      await api.bmadCommand(workspaceId, target.id, { action: 'create', spec: { ...form, criteria } });
+      await api.bmadCommand(workspaceId, target.id, { action: 'create', spec: { ...form, criteria, ...serialSettings(form, members, serialProviders) } });
       if (dialog.current?.open) onCreated(target.id);
     } catch (e) {
       setBusy(false);

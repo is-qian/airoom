@@ -288,7 +288,7 @@ export const zhCnMessages: TranslationMessages = {
   skillMissing: '技能缺失',
   noSkillsAvailable: '暂无可用技能',
   permissionsLabel: '主机与硬件权限（内置 API 工具）',
-  permissionsCliNote: '仅对 API / Mock 生效，CLI 由上方参数控制',
+  permissionsCliNote: 'CLI 由参数控制。BMAD 也会检查 Codex 成员的串口权限。',
   permReadWriteFs: '读写当前项目目录',
   permExecShell: '执行终端命令',
   permOperateSerial: '操作主机串口设备',

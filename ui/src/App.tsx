@@ -6,6 +6,7 @@ import {
   onRemoteAuthRequired,
   setRemoteToken,
 } from './api';
+import { BmadSync, bmadStatuses, needsBmadAction, withBmadBadges } from './bmadNotifications';
 import { ActivitySync, applyActivityEvent, summarizeActivity } from './agentActivity';
 import { appendSerialLogs, SerialSync, type SerialEvent } from './serialSession';
 import { ROOM_MESSAGE_LIMIT } from './inputHistory';
@@ -57,6 +58,7 @@ import {
 import type {
   Agent,
   ApprovalRequest,
+  BmadUpdate,
   CreateRoomInput,
   GlobalConfig,
   Message,
@@ -243,7 +245,23 @@ export const App: React.FC = () => {
     tab: RightPanelTab;
   } | null>(null);
   const rightTabSeqRef = useRef(0);
-  const [bmadUpdates, setBmadUpdates] = useState<Record<string, number>>({});
+  const [bmadSync] = useState(() => new BmadSync());
+  const [bmadUpdates, setBmadUpdates] = useState(bmadSync.rooms);
+  const [bmadNotice, setBmadNotice] = useState<BmadUpdate | null>(null);
+  const [openBmad, setOpenBmad] = useState<BmadUpdate | null>(null);
+  const lang = useMemo(() => normalizeLang(globalConfig?.language), [globalConfig?.language]);
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const restoreBmad = useCallback(() => {
+    void bmadSync.restore(api.activeBmadUpdates).then(rooms => {
+      if (rooms) setBmadUpdates(rooms);
+    }).catch(() => { /* Keep live events if the snapshot is unavailable. */ });
+  }, [bmadSync]);
+  useEffect(() => {
+    if (!bmadNotice) return;
+    const timer = window.setTimeout(() => setBmadNotice(null), 9000);
+    return () => window.clearTimeout(timer);
+  }, [bmadNotice]);
   const [gitRefreshSignal, setGitRefreshSignal] = useState(0);
 
   // Modals
@@ -615,10 +633,26 @@ export const App: React.FC = () => {
     let unlistenEvents: (() => void) | undefined;
     let unlistenSwitch: (() => void) | undefined;
 
+    const notifyBmad = async (update: BmadUpdate) => {
+      const { workspace_id: ws, room_id: room, status } = update;
+      const known = workspacesRef.current.find(w => w.id === ws);
+      const current = snapshotRef.current;
+      const channel = current?.workspace.id === ws ? current.rooms.find(r => r.id === room) : undefined;
+      const [project, group] = await Promise.all([
+        known ?? api.getInitialWorkspaces().then(list => list.find(w => w.id === ws)).catch(() => undefined),
+        channel ?? api.listRooms(ws).then(list => list.find(r => r.id === room)).catch(() => undefined),
+      ]);
+      const latest = bmadSync.rooms[ws]?.[room];
+      if (disposed || latest?.task_id !== update.task_id || latest.status !== status) return;
+      const title = ['BMAD', project?.name, group?.name].filter(Boolean).join(' · ');
+      await api.sendDesktopNotification(title, bmadStatuses(langRef.current)[status]).catch(() => {});
+    };
+
     void api
       .listenEvents((ev: RuntimeEvent) => {
         if (disposed) return;
         if (ev.type === 'workspace_opened') {
+          restoreBmad();
           setWorkspaces((prev) => {
             const exists = prev.some((w) => w.id === ev.workspace.id);
             return exists
@@ -734,8 +768,20 @@ export const App: React.FC = () => {
           return;
         }
 
+        if (ev.type === 'bmad_changed') {
+          const notify = bmadSync.record(ev);
+          setBmadUpdates(bmadSync.rooms);
+          if (notify) {
+            setBmadNotice(ev);
+            if (!isViewingRoom(ev.workspace_id, ev.room_id)) {
+              void notifyBmad(ev);
+            }
+          }
+          return;
+        }
+
         if ('workspace_id' in ev && ev.workspace_id !== activeWsRef.current) {
-          if (ev.type === 'message_completed' && ev.message.sender_kind !== 'user') {
+          if (ev.type === 'message_completed' && !ev.bmad && ev.message.sender_kind !== 'user') {
             bumpRoomUnread(ev.workspace_id, ev.message.room_id);
             notifyIncoming(
               ev.workspace_id,
@@ -748,9 +794,6 @@ export const App: React.FC = () => {
         }
 
         switch (ev.type) {
-          case 'bmad_changed':
-            setBmadUpdates((prev) => ({ ...prev, [ev.room_id]: (prev[ev.room_id] ?? 0) + 1 }));
-            break;
           case 'message_created': {
             const rid = ev.message.room_id;
             setMessagesByRoom((prev) => {
@@ -801,7 +844,7 @@ export const App: React.FC = () => {
               return { ...prev, [rid]: nextList };
             });
             if (
-              ev.message.sender_kind !== 'user' &&
+              !ev.bmad && ev.message.sender_kind !== 'user' &&
               !isViewingRoom(ev.workspace_id, ev.message.room_id)
             ) {
               bumpRoomUnread(ev.workspace_id, ev.message.room_id);
@@ -857,6 +900,7 @@ export const App: React.FC = () => {
         }
       }, (connection) => {
         if (disposed) return;
+        restoreBmad();
         if (connection) {
           setSsh(connection);
           setSshError('');
@@ -890,9 +934,8 @@ export const App: React.FC = () => {
       unlistenEvents?.();
       unlistenSwitch?.();
     };
-  }, [loadWorkspace, refreshPorts, bumpRoomUnread, activitySync, refreshAgentActivity, remoteAuthRequired, serialSync]);
+  }, [loadWorkspace, refreshPorts, bumpRoomUnread, activitySync, refreshAgentActivity, remoteAuthRequired, serialSync, bmadSync, restoreBmad]);
 
-  const lang = useMemo(() => normalizeLang(globalConfig?.language), [globalConfig?.language]);
   const t = getT(lang);
   const searchWorkspaceId = searchAllWorkspaces ? null : activeWorkspaceId;
   const showHistoryError = useCallback(() => {
@@ -993,6 +1036,7 @@ export const App: React.FC = () => {
 
   const handleRemoveWorkspace = async (wsId: string) => {
     await api.removeWorkspace(wsId);
+    restoreBmad();
     rememberWorkspaceRoom(wsId, null);
     const next = await api.getInitialWorkspaces();
     setWorkspaces(next);
@@ -1058,14 +1102,7 @@ export const App: React.FC = () => {
     images: SendImageInput[] = [],
   ) => {
     if (!activeWorkspaceId || !roomId) return;
-    if (
-      !isTauriEnv() &&
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      window.Notification.permission === 'default'
-    ) {
-      void window.Notification.requestPermission().catch(() => {});
-    }
+    api.requestNotificationPermission();
     clearSidebarTarget();
     await api.sendMessage(activeWorkspaceId, roomId, content, null, images);
   };
@@ -1107,6 +1144,7 @@ export const App: React.FC = () => {
   const handleDeleteRoom = async (roomId: string) => {
     if (!activeWorkspaceId) return;
     await api.deleteRoom(activeWorkspaceId, roomId);
+    restoreBmad();
     await loadWorkspace(activeWorkspaceId);
   };
 
@@ -1270,19 +1308,23 @@ export const App: React.FC = () => {
     return map;
   }, [snapshot?.pending_approvals]);
 
+  const badges = useMemo(() => withBmadBadges(unreadByWsAndRoom, bmadUpdates), [unreadByWsAndRoom, bmadUpdates]);
+  const bmadPending = useMemo(() => new Set(
+    Object.values(bmadUpdates[activeWorkspaceId ?? ''] ?? {}).filter(u => needsBmadAction(u.status)).map(u => u.room_id),
+  ), [activeWorkspaceId, bmadUpdates]);
   const unreadByWorkspace = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const [wsId, roomsMap] of Object.entries(unreadByWsAndRoom)) {
+    for (const [wsId, roomsMap] of Object.entries(badges)) {
       const sum = Object.values(roomsMap).reduce((a, b) => a + b, 0);
       if (sum > 0) map[wsId] = sum;
     }
     return map;
-  }, [unreadByWsAndRoom]);
+  }, [badges]);
 
   const unreadByRoom = useMemo(() => {
     if (!activeWorkspaceId) return {};
-    return unreadByWsAndRoom[activeWorkspaceId] ?? {};
-  }, [unreadByWsAndRoom, activeWorkspaceId]);
+    return badges[activeWorkspaceId] ?? {};
+  }, [badges, activeWorkspaceId]);
 
   const totalUnread = useMemo(() => {
     return Object.values(unreadByWorkspace).reduce((a, b) => a + b, 0);
@@ -1374,6 +1416,7 @@ export const App: React.FC = () => {
     const isFocusedPane = node.paneId === focusedPaneId || paneCount === 1;
     const paneMessages = paneRoomId ? (messagesByRoom[paneRoomId] ?? []) : [];
     const paneRunning = runningRooms.has(paneRoomId);
+    const update = bmadUpdates[activeWorkspaceId ?? '']?.[paneRoomId];
 
     return (
       <ChatArea
@@ -1386,7 +1429,7 @@ export const App: React.FC = () => {
         paneCount={paneCount}
         room={paneRoom}
         agents={snapshot?.agents ?? []}
-        serialProviders={globalConfig?.providers.filter(p => p.kind === 'open_ai_compatible').map(p => p.id) ?? []}
+        serialProviders={globalConfig?.providers.filter(p => p.kind === 'open_ai_compatible' || p.kind === 'codex_cli').map(p => p.id) ?? []}
         messages={paneMessages}
         pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
         roomAgentStats={snapshot?.room_agent_stats ?? []}
@@ -1413,7 +1456,10 @@ export const App: React.FC = () => {
         onInsertTextHandled={(seq) =>
           setInsertTextRequest((prev) => (prev?.seq === seq ? null : prev))
         }
-        bmadUpdate={bmadUpdates[paneRoomId]}
+        bmadUpdate={update && update.task_id + ':' + update.version}
+        onOpenBmadHandled={isFocusedPane && openBmad && openBmad.workspace_id === activeWorkspaceId &&
+          openBmad.room_id === paneRoomId && openBmad.task_id === update?.task_id
+          ? () => setOpenBmad(null) : undefined}
         isRunning={paneRunning}
         onClearSidebarTarget={clearSidebarTarget}
         onFocusPane={() => {
@@ -1476,6 +1522,23 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {bmadNotice && bmadUpdates[bmadNotice.workspace_id]?.[bmadNotice.room_id]?.task_id === bmadNotice.task_id &&
+        bmadUpdates[bmadNotice.workspace_id][bmadNotice.room_id].status === bmadNotice.status && (
+        <button type="button" onClick={() => {
+          setBmadNotice(null);
+          setOpenBmad(bmadNotice);
+          if (bmadNotice.workspace_id !== activeWorkspaceId) {
+            void loadWorkspace(bmadNotice.workspace_id, bmadNotice.room_id);
+          } else if (bmadNotice.room_id !== activeRoomId) {
+            void handleSelectRoom(bmadNotice.room_id);
+          }
+        }} className="fixed top-3 left-1/2 -translate-x-1/2 z-[90] max-w-sm rounded-xl border border-amber-400/50 bg-slate-900 px-4 py-2 text-sm text-amber-200 shadow-xl cursor-pointer hover:bg-slate-800">
+          <span role="status" className="block truncate">
+            {workspaces.find(ws => ws.id === bmadNotice.workspace_id)?.name} · BMAD · {bmadStatuses(lang)[bmadNotice.status]} →
+          </span>
+        </button>
+      )}
+
       <WorkspaceRail
         lang={lang}
         workspaces={workspaces}
@@ -1505,6 +1568,7 @@ export const App: React.FC = () => {
         agentStatuses={agentStatuses}
         roomAgentStats={snapshot?.room_agent_stats ?? []}
         unreadByRoom={unreadByRoom}
+        bmadPending={bmadPending}
         pendingApprovalRoomIds={pendingApprovalRoomIds}
         searchQuery={searchQuery}
         searchAllWorkspaces={searchAllWorkspaces}

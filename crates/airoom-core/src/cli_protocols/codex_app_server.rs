@@ -3,8 +3,10 @@ use super::{
     effective_cli_tokens, effective_model, send_trace_step, spawn_ndjson_cli,
     update_reported_usage, write_ndjson, CliEvent, CliTurnContext, CliTurnResult,
 };
+use crate::bmad::Stage;
 use crate::error::{AiRoomError, Result};
 use crate::models::{PromptOption, TokenUsage, ToolCallRecord};
+use crate::tools;
 use serde_json::{json, Value};
 
 pub(crate) async fn start_server(
@@ -75,7 +77,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let custom_tokens = effective_cli_tokens(ctx.provider, ctx.extra_cli_args);
     let model = effective_model(ctx.provider, ctx.model);
 
-    let (approval_policy, sandbox_mode) = map_codex_policies(&custom_tokens);
+    let (approval_policy, sandbox_mode) = turn_policies(&custom_tokens, ctx.bmad.as_ref());
     let (mut proc, cli_command) =
         start_server(raw_bin, &custom_tokens, ctx.workspace_root, &ctx.cancel).await?;
 
@@ -93,6 +95,10 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         "sandbox": sandbox_mode,
         "ephemeral": true
     });
+    let serial_tools = serial_tool_specs(ctx.bmad.as_ref());
+    if !serial_tools.is_empty() {
+        thread_params["dynamicTools"] = Value::Array(serial_tools.clone());
+    }
     if !model.is_empty() {
         thread_params["model"] = Value::String(model.clone());
     }
@@ -215,6 +221,40 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         // ServerRequest (has "id" and expects JSON-RPC response)
         if let Some(req_id) = msg.get("id").cloned() {
             match method {
+                "item/tool/call" => {
+                    let name = params["tool"].as_str().unwrap_or_default();
+                    let args = &params["arguments"];
+                    let allowed = params["threadId"] == thread_id
+                        && params["turnId"] == turn_id
+                        && !turn_id.is_empty()
+                        && params["namespace"].is_null()
+                        && args.is_object()
+                        && serial_tools.iter().any(|spec| spec["name"] == name);
+                    let (status, text) = match ctx.bmad.as_ref().filter(|_| allowed) {
+                        Some(turn) => run_serial_tool(&ctx, turn, name, args).await,
+                        None => ("rejected", "Tool not available for this turn".to_string()),
+                    };
+                    let rec = ToolCallRecord {
+                        id: format!("codex:serial:{req_id}"),
+                        name: name.into(),
+                        arguments: args.clone(),
+                        result: Some(text.clone()),
+                        status: status.into(),
+                    };
+                    tool_calls.push(rec.clone());
+                    let _ = ctx.event_tx.send(CliEvent::Tool(rec)).await;
+                    write_ndjson(
+                        &mut proc.stdin,
+                        &json!({
+                            "jsonrpc": "2.0", "id": req_id,
+                            "result": {
+                                "success": status == "completed",
+                                "contentItems": [{ "type": "inputText", "text": text }]
+                            }
+                        }),
+                    )
+                    .await?;
+                }
                 "item/commandExecution/requestApproval" | "execCommandApproval" => {
                     let trace_key = format!("codex:approval:{req_id}");
                     let command = params
@@ -640,6 +680,86 @@ async fn handle_codex_user_input(ctx: &CliTurnContext<'_>, params: &Value) -> Va
     }
 
     Value::Object(answers_map)
+}
+
+fn turn_policies(
+    tokens: &[String],
+    bmad: Option<&super::BmadTurn<'_>>,
+) -> (&'static str, &'static str) {
+    let configured = map_codex_policies(tokens);
+    let Some(turn) = bmad else { return configured };
+    // BMAD 只收紧已有沙箱，测试命令需要写入构建产物。
+    let writable = turn.agent.can_use_fs
+        && (turn.stage.allows_file_write()
+            || (turn.stage == Stage::Test && turn.agent.can_use_shell));
+    if !writable || configured.1 == "read-only" || tokens.iter().any(|s| s == "--sandbox=read-only")
+    {
+        ("never", "read-only")
+    } else {
+        ("on-request", "workspace-write")
+    }
+}
+
+fn serial_tool_specs(turn: Option<&super::BmadTurn<'_>>) -> Vec<Value> {
+    let Some(turn) =
+        turn.filter(|t| matches!(t.stage, Stage::Build | Stage::Test) && t.agent.can_use_serial)
+    else {
+        return Vec::new();
+    };
+    tools::tool_definitions_for_agent(turn.agent)
+        .into_iter()
+        .map(|tool| tool["function"].clone())
+        .filter(|f| {
+            f["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("serial_"))
+        })
+        .map(|f| {
+            json!({
+                "type": "function", "name": f["name"], "description": f["description"],
+                "inputSchema": f["parameters"]
+            })
+        })
+        .collect()
+}
+
+async fn run_serial_tool(
+    ctx: &CliTurnContext<'_>,
+    turn: &super::BmadTurn<'_>,
+    name: &str,
+    args: &Value,
+) -> (&'static str, String) {
+    if !matches!(name, "serial_list_ports" | "serial_read_logs") {
+        let decision = ask_user_interaction(
+            &ctx.event_tx,
+            "approval",
+            name,
+            args.clone(),
+            tools::describe_tool_call(name, args),
+            Vec::new(),
+            &ctx.cancel,
+        )
+        .await;
+        if !decision.approved {
+            return ("rejected", "Serial operation not approved".into());
+        }
+    }
+    if ctx.cancel.is_cancelled() {
+        return ("rejected", "Turn canceled".into());
+    }
+    match tools::execute_tool(
+        turn.workspace_id,
+        ctx.workspace_root,
+        turn.agent,
+        turn.serial_manager,
+        name,
+        args,
+    )
+    .await
+    {
+        Ok(output) => ("completed", output),
+        Err(error) => ("error", error.to_string()),
+    }
 }
 
 pub fn map_codex_policies(tokens: &[String]) -> (&'static str, &'static str) {

@@ -519,13 +519,21 @@ export interface WorkspaceSnapshot extends WorkspaceActivity {
   room_agent_stats?: RoomAgentStats[];
 }
 
+export interface BmadUpdate {
+  workspace_id: string;
+  room_id: string;
+  task_id: string;
+  version: number;
+  status: BmadTask['status'];
+}
+
 export type RuntimeEvent =
-  | { type: 'bmad_changed'; workspace_id: string; room_id: string }
+  | ({ type: 'bmad_changed' } & BmadUpdate)
   | { type: 'workspace_opened'; workspace: WorkspaceInfo }
   | { type: 'message_created'; workspace_id: string; message: Message }
   | { type: 'message_delta'; workspace_id: string; room_id: string; message_id: string; delta: string }
   | { type: 'message_updated'; workspace_id: string; message: Message }
-  | { type: 'message_completed'; workspace_id: string; message: Message }
+  | { type: 'message_completed'; workspace_id: string; message: Message; bmad?: boolean }
   | { type: 'agent_status_changed'; workspace_id: string; trace_id?: string; agent_id: string; status: string; room_id: string | null }
   | { type: 'agent_usage_updated'; workspace_id: string; stats: RoomAgentStats }
   | { type: 'approval_requested'; approval: ApprovalRequest }
@@ -543,6 +551,7 @@ export type ExtraStage = 'business' | 'product' | 'ui_design' | 'breakdown';
 export type BmadStage = ExtraStage | 'analyze' | 'design' | 'build' | 'test' | 'review';
 export interface BmadSpec {
   extras?: ExtraStage[];
+  build_serial?: boolean;
   test_serial?: boolean;
   goal: string;
   criteria: string[];
@@ -567,6 +576,7 @@ export interface BmadTask {
 export type BmadAction =
   | { action: 'create' | 'edit'; spec: BmadSpec }
   | { action: 'start' | 'confirm' | 'pause' | 'accept' | 'drop' }
+  | { action: 'set_build_serial' | 'set_test_serial'; enabled: boolean }
   | { action: 'save'; evidence: string[] }
   | { action: 'respond'; approved: boolean; note: string }
   | { action: 'split'; developer: string; tester: string; reviewer: string }

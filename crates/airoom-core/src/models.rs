@@ -1123,6 +1123,8 @@ pub enum RuntimeEvent {
     MessageCompleted {
         workspace_id: String,
         message: Message,
+        #[serde(default)]
+        bmad: bool,
     },
     AgentStatusChanged {
         workspace_id: String,
@@ -1147,8 +1149,8 @@ pub enum RuntimeEvent {
         selected_option: Option<String>,
     },
     BmadChanged {
-        workspace_id: String,
-        room_id: String,
+        #[serde(flatten)]
+        update: crate::bmad::TaskUpdate,
     },
     RoomUpdated {
         workspace_id: String,

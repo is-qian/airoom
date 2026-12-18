@@ -10,6 +10,7 @@ import type {
   AppUpdateInfo,
   ApplyUpdateResult,
   BmadTask,
+  BmadUpdate,
   BmadAction,
   CreateRoomInput,
   FeishuConfig,
@@ -329,6 +330,11 @@ export const api = {
           method: 'POST',
           body: JSON.stringify(config),
         }),
+
+  activeBmadUpdates: () =>
+    isTauriEnv()
+      ? invoke<BmadUpdate[]>('active_bmad_updates')
+      : apiFetch<BmadUpdate[]>('/api/active_bmad_updates'),
 
   bmadTasks: (workspaceId: string, roomId: string) =>
     isTauriEnv()
@@ -846,9 +852,11 @@ export const api = {
   ): Promise<UnlistenFn> => {
     if (sshWindow) return listenSsh(handler, onConnected, onDisconnected);
     if (isTauriEnv()) {
-      return listen<RuntimeEvent>('airoom://event', (event) => {
+      const unlisten = await listen<RuntimeEvent>('airoom://event', (event) => {
         handler(event.payload);
       });
+      onConnected?.();
+      return unlisten;
     }
 
     const controller = new AbortController();
@@ -960,6 +968,13 @@ export const api = {
       disposed = true;
       unlisteners.forEach((fn) => fn());
     });
+  },
+
+  requestNotificationPermission: () => {
+    if (!isTauriEnv() && typeof window !== 'undefined' && 'Notification' in window &&
+        window.Notification.permission === 'default') {
+      void window.Notification.requestPermission().catch(() => {});
+    }
   },
 
   syncUnreadBadge: async (count: number): Promise<void> => {

@@ -63,7 +63,7 @@ test('role recommendations are limited to the feature workflow and never authori
   assert.deepEqual(parseTaskBrief(card(feature)).spec, feature);
   assert.deepEqual(transferDraft(card(feature), 'zh', 'feature').recommendedRoles, [ux]);
   for (const patch of [
-    {flow:'fix'}, {test_serial:true}, {recommendedRoles:[ux, ux]}, {recommendedRoles:[]},
+    {flow:'fix'}, {test_serial:true}, {build_serial:true}, {recommendedRoles:[ux, ux]}, {recommendedRoles:[]},
     {recommendedRoles:[{...ux, role:'__proto__'}]}, {recommendedRoles:[{...ux, reason:' '}]},
     {recommendedRoles:[{...ux, id:'a'}]}, {confirmAfter:['build']}, {recommendedRoles:[{...ux, reason:'a'.repeat(201)}]},
   ]) assert.equal(parseTaskBrief(card({...feature,...patch})), null);

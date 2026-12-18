@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Circle, ClipboardList, LoaderCircle, Pause, X } from 'lucide-react';
-import { assignment, initialSpec, recommendedSpec, taskStages } from '../bmadAssignment';
-import { BmadFields, bmadLabels, button, field } from './BmadFields';
+import { assignment, initialSpec, recommendedSpec, serialSettings, taskStages } from '../bmadAssignment';
+import { BmadFields, SerialFields, bmadLabels, button, field } from './BmadFields';
 import { api } from '../api';
+import { bmadStatuses, needsBmadAction } from '../bmadNotifications';
 import { parseTaskBrief } from '../taskBrief';
 import type { Agent, BmadAction, BmadSpec, BmadTask, Room } from '../types';
 
@@ -29,7 +30,7 @@ interface Props {
   members: Agent[];
   agents: Agent[];
   serialProviders: string[];
-  update?: number;
+  update?: string;
   draft: string;
   toolbar: HTMLDivElement | null;
   seed: { text?: string } | null;
@@ -39,12 +40,7 @@ interface Props {
 
 export function BmadPanel({ serialProviders, lang, workspaceId, room, members, agents, update, draft, toolbar, seed, clearSeed, waiting }: Props) {
   const { tr, flows, labels } = bmadLabels(lang);
-  const statuses = {
-    ready: tr('待开始', 'Ready'), running: tr('执行中', 'Running'), confirm: tr('待确认方案', 'Confirm plan'),
-    awaiting_user: tr('等待用户确认', 'Awaiting your input'),
-    paused: tr('已暂停', 'Paused'), blocked: tr('已阻塞', 'Blocked'), changes: tr('需返工', 'Changes needed'),
-    acceptance: tr('待人工验收', 'Awaiting acceptance'), done: tr('已验收', 'Accepted'), dropped: tr('已终止', 'Stopped'),
-  };
+  const statuses = bmadStatuses(lang);
   const [tasks, setTasks] = useState<BmadTask[]>([]);
   const [open, setOpen] = useState(false);
   const [historyId, setHistoryId] = useState('');
@@ -104,9 +100,12 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
     setHistoryId('');
     setBase(current);
     const brief = current ? undefined : parseTaskBrief(text);
-    const currentSpec = current && group && legacy
-      ? { ...current.spec, members: initialSpec(members, current.spec.flow, '').members }
-      : current ? { ...current.spec, test_serial: false } : undefined;
+    const currentSpec = current && {
+      ...current.spec,
+      members: group && legacy ? initialSpec(members, current.spec.flow, '').members : current.spec.members,
+      build_serial: !!current.spec.build_serial,
+      test_serial: !!current.spec.test_serial,
+    };
     setEditing(currentSpec ?? (brief
       ? recommendedSpec({ ...initialSpec(members, brief.spec.flow, brief.spec.goal), criteria: brief.spec.criteria }, brief.spec.recommendedRoles, members, agents)
       : initialSpec(members, 'feature', brief === null ? '' : text)));
@@ -116,7 +115,7 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
     setDropping(false);
   }
   useEffect(() => {
-    if (!seed || !group) return;
+    if (!seed || (!group && seed.text !== undefined)) return;
     setOpen(true);
     setHistoryId('');
     if (seed.text === undefined) setEditing(null);
@@ -130,6 +129,7 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
     setBusy(true);
     setError('');
     try {
+      if (['start', 'confirm', 'respond'].includes(action.action)) api.requestNotificationPermission();
       const target = action.action === 'edit' ? base : task;
       await api.bmadCommand(workspaceId, room.id, { ...action, id: target?.id, version: target?.version });
       setEditing(null);
@@ -169,7 +169,9 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
         <span className="@max-2xl:sr-only">{group ? newTask : tr('历史任务', 'History')}</span>
       </button>, toolbar)}
     {active && <button type="button" onClick={showPanel}
-      className="flex w-full min-w-0 items-center gap-2 text-xs cursor-pointer text-slate-400 hover:text-sky-200 mb-1.5 py-1">
+      className={'flex w-full min-w-0 items-center gap-2 text-xs cursor-pointer text-slate-400 hover:text-sky-200 mb-1.5 py-1 ' +
+        (needsBmadAction(active.status) ? 'rounded-lg px-2 bg-amber-400/10 ring-1 ring-amber-400/40' : '')}>
+      {needsBmadAction(active.status) && <span className="rounded-full bg-rose-500 text-white text-[10px] font-bold w-4 h-4 shrink-0">1</span>}
       <span className="inline-flex gap-1.5 items-center font-semibold text-sky-300">
         <ClipboardList size={15} /> BMAD
       </span>
@@ -201,7 +203,9 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
               {base && <p className="text-amber-300">{tr('保存后从第一阶段重新开始，返工次数归零，验收记录清空，旧报告保留。', 'Saving restarts the workflow and resets the rework count and evidence. Previous reports remain available.')}</p>}
             </> : task && <>
               <div className="flex items-center gap-2 text-sky-300">
-                <span>{flows[task.spec.flow]} · V{task.revision}{task.spec.test_serial && tr(' · 测试串口已授权', ' · Serial test enabled')}</span>
+                <span>{flows[task.spec.flow]} · V{task.revision}
+                  {task.spec.build_serial && tr(' · 开发串口已授权', ' · Development serial enabled')}
+                  {task.spec.test_serial && tr(' · 测试串口已授权', ' · Serial test enabled')}</span>
                 <span className="ml-auto rounded-full bg-sky-400/10 px-3 py-1">{task.demo && done ? tr('演示已完成', 'Demo complete') : statuses[task.status]}</span>
               </div>
               <h3 className="text-sm whitespace-pre-wrap leading-6 text-white">{task.spec.goal}</h3>
@@ -213,6 +217,9 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
                   <span>{legacy && s === 'build' ? tr('开发与测试', 'Build & test') : labels[s]}</span><span className="ml-auto text-slate-400">{name(task.spec.members[i])}</span>
                 </li>)}
               </ol>
+              {group && !running && !closed(task) && !pending && list.includes('test') &&
+                <SerialFields lang={lang} spec={task.spec} members={members} serialProviders={serialProviders}
+                  saved busy={busy} onChange={(stage, enabled) => act({ action: `set_${stage}_serial`, enabled })} />}
               {split && <div className="space-y-2 rounded-xl bg-sky-400/10 p-3 leading-5 text-sky-200">
                 <p>{tr('可保留当前进度和报告，更新后续分工。', 'Keep progress and reports while splitting upcoming work.')}</p>
                 <p>{labels.build} · {name(developer)} → {labels.test} · {name(tester)} → {labels.review} · {name(reviewer)}</p>
@@ -269,7 +276,7 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
             {sameReviewer && <p className="leading-5 text-slate-400">{tr('开发和审查由同一成员执行。需要独立审查时，请在群聊中选择另一位成员。', 'The developer also reviews this task. Select another group member for independent review.')}</p>}
             {mixed ? <p className="text-amber-300">{tr('演示与真实模型不能混用，请调整分工。', 'Choose either all real models or all mock models.')}</p>
               : isDemo ? <p className="text-amber-300">{tr('Mock 演示仅模拟交接，不会修改文件或执行测试。要实际执行，请为参与成员配置真实模型。', 'Mock demo only. No files, tests or real verification.')}</p>
-              : <p className="text-slate-400 leading-5">{tr('沿用成员权限与 CLI 配置。CLI 可能直接执行命令，请核对权限。任务使用目标与交接记录，发送聊天消息会中断任务。', 'Uses existing member and CLI permissions. Only task data and handoffs are passed. Chat interrupts the run.')}</p>}
+              : <p className="text-slate-400 leading-5">{tr('Codex 按阶段限制沙箱，其他 CLI 沿用自身配置。请核对命令权限。任务使用目标与交接记录，发送聊天消息会中断任务。', 'Codex uses stage-specific sandbox limits. Other CLIs use their own settings. Only task data and handoffs are passed. Chat interrupts the run.')}</p>}
             {!form && task && !closed(task) && !running && <button className="cursor-pointer text-rose-300" onClick={() => setDropping(true)}>{tr('终止任务', 'Stop task')}</button>}
           </div>
           <footer className="border-t border-slate-700 p-4 space-y-2">
@@ -282,7 +289,7 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
               {form ? <>
                 {editing && <button className={secondary} onClick={() => { setEditing(null); setBase(undefined); setError(''); }}>{tr('取消', 'Cancel')}</button>}
                 <button className={primary} disabled={!valid}
-                  onClick={() => act({ action: base ? 'edit' : 'create', spec: { ...form, criteria } })}>
+                  onClick={() => act({ action: base ? 'edit' : 'create', spec: { ...form, criteria, ...serialSettings(form, members, serialProviders) } })}>
                   {base ? tr('保存新版本', 'Save revision') : tr('创建任务', 'Create task')}
                 </button>
               </> : task && (closed(task) ? (group || active) && <button className={primary} onClick={() => { setHistoryId(''); if (!active) edit(); }}>

@@ -24,6 +24,7 @@ interface SidebarProps {
   agentStatuses: Record<string, string>;
   roomAgentStats: RoomAgentStats[];
   unreadByRoom: Record<string, number>;
+  bmadPending: Set<string>;
   pendingApprovalRoomIds: Record<string, number>;
   searchQuery: string;
   searchAllWorkspaces: boolean;
@@ -53,6 +54,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   agentStatuses,
   roomAgentStats,
   unreadByRoom,
+  bmadPending,
   pendingApprovalRoomIds,
   searchQuery,
   searchAllWorkspaces,
@@ -213,7 +215,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"
                         />
                       )}
-                      {unread > 0 && !active && (
+                      {unread > 0 && (!active || bmadPending.has(room.id)) && (
                         <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shadow">
                           {unread > 99 ? '99+' : unread}
                         </span>

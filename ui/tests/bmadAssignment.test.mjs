@@ -56,3 +56,47 @@ test('optional roles have a fixed order and can be removed without changing othe
   assert.equal(configureTeam(base, ['ui_design'], all, all).members[2], 'artist');
   assert.equal(configureTeam(initialSpec(team, 'fix', ''), ['ui_design'], team, all).members.length, 3);
 });
+
+test('serial defaults require a capable specialist and respect explicit opt-out', async () => {
+  const { serialAccess } = await import('../src/bmadAssignment.ts');
+  const members = team.map(a => ({ ...a, can_use_serial: a.id === 'Bob' }));
+  for (const flow of ['feature', 'fix']) {
+    const spec = initialSpec(members, flow, 'goal');
+    const access = (form = spec, people = members) => serialAccess(form, people, ['real'], 'test');
+    assert.equal(access().enabled, true);
+    assert.equal(access({ ...spec, test_serial: false }).enabled, false);
+    assert.equal(access({ ...spec, test_serial: true }, team).enabled, false);
+    assert.equal(serialAccess(spec, members, [], 'test').enabled, false);
+    const custom = members.map(a => ({ ...a, role: 'Custom' }));
+    assert.equal(access(spec, custom).enabled, false);
+    assert.equal(access({ ...spec, test_serial: true }, custom).enabled, true);
+  }
+  assert.equal(serialAccess(initialSpec(members, 'review', ''), members, ['real'], 'test').available, false);
+  assert.equal(serialAccess({ flow: 'fix', members: ['Amelia', 'Bob'] }, members, ['real'], 'test').enabled, false);
+});
+
+test('build and test serial grants have separate defaults and never cross stages', async () => {
+  const { serialSettings, serialOptOuts, configureTeam } = await import('../src/bmadAssignment.ts');
+  const people = team.map(a => ({ ...a, can_use_serial: true }));
+  const access = (form, members = people, providers = ['real']) => serialSettings(form, members, providers);
+  const neither = { build_serial: false, test_serial: false };
+  const both = { build_serial: true, test_serial: true };
+  for (const flow of ['feature', 'fix']) {
+    const spec = initialSpec(people, flow, 'goal');
+    assert.deepEqual(access(spec), both);
+    assert.deepEqual(access(configureTeam(spec, ['ui_design'], people, people)), both);
+    assert.deepEqual(access({ ...spec, ...neither }), neither);
+    assert.deepEqual(access({ ...spec, build_serial: false }), { ...both, build_serial: false });
+    assert.deepEqual(access({ ...spec, test_serial: false }), { ...both, test_serial: false });
+    assert.deepEqual(access({ ...spec, ...both }, people, []), neither);
+    const denied = people.map(a => a.id === 'Amelia' ? { ...a, can_use_serial: false } : a);
+    assert.deepEqual(access({ ...spec, ...both }, denied), { ...both, build_serial: false });
+    const custom = people.map(a => a.id === 'Amelia' ? { ...a, role: 'Custom' } : a);
+    assert.deepEqual(access(spec, custom), { ...both, build_serial: false });
+    assert.deepEqual(access({ ...spec, build_serial: true }, custom), both);
+    assert.deepEqual(serialOptOuts({ ...spec, build_serial: false, test_serial: true }),
+      { build_serial: false, test_serial: undefined });
+  }
+  assert.deepEqual(access({ ...initialSpec(people, 'review', ''), ...both }), neither);
+  assert.deepEqual(access({ flow: 'fix', members: ['Amelia', 'Carol'], ...both }), neither);
+});
