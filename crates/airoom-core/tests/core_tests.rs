@@ -31,6 +31,28 @@ fn make_runtime() -> (TempDir, TempDir, TempDir, AppRuntime) {
 }
 
 #[test]
+fn file_manager_paths_stay_inside_the_project() {
+    let (_g, ws, outside, rt) = make_runtime();
+    let id = rt.open_workspace(ws.path()).unwrap().workspace.id;
+    let root = ws.path().canonicalize().unwrap();
+    let resolve = |path| rt.project_entry_path_in_room(&id, None, path);
+    std::fs::create_dir(root.join("资料 space")).unwrap();
+    std::fs::write(root.join("资料 space/test #1.txt"), "").unwrap();
+
+    for path in ["", "资料 space", "资料 space/test #1.txt"] {
+        assert_eq!(resolve(path).unwrap(), root.join(path));
+    }
+    assert!(resolve("missing").is_err());
+    assert!(resolve("..").is_err());
+    assert!(resolve(outside.path().to_str().unwrap()).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+        assert!(resolve("link").is_err());
+    }
+}
+
+#[test]
 fn project_directory_listing_is_sorted_and_confined_to_workspace() {
     let (_g, ws1, _ws2, rt) = make_runtime();
     std::fs::create_dir(ws1.path().join("src")).unwrap();
@@ -2633,6 +2655,10 @@ async fn room_worktree_isolates_directory_and_exposes_git_diff_and_web_api() {
         .list_project_directory_in_room(&snap.workspace.id, Some(&wt_room.id), Some(""))
         .unwrap();
     assert!(wt_list.entries.iter().any(|e| e.name == "only_in_wt.txt"));
+    let target = rt
+        .project_entry_path_in_room(&snap.workspace.id, Some(&wt_room.id), "only_in_wt.txt")
+        .unwrap();
+    assert_eq!(target, fs::canonicalize(&wt_path).unwrap().join("only_in_wt.txt"));
 
     let st = rt
         .get_git_status(&snap.workspace.id, Some(&wt_room.id))

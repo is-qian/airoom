@@ -294,6 +294,17 @@ impl AppRuntime {
         Ok((root, relative, target))
     }
 
+    pub fn project_entry_path_in_room(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        path: &str,
+    ) -> Result<PathBuf> {
+        let (_, _, target) =
+            self.resolve_workspace_path_in_room(workspace_id, room_id, Some(path))?;
+        Ok(target)
+    }
+
     pub fn list_project_directory(
         &self,
         workspace_id: &str,

@@ -19,6 +19,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod desktop_notify;
+mod file_manager;
 #[cfg(unix)]
 mod ssh;
 mod window_state;
@@ -199,6 +200,24 @@ fn list_project_directory(
         .runtime
         .list_project_directory_in_room(&workspace_id, room_id.as_deref(), Some(&path))
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_in_file_manager(
+    window: tauri::WebviewWindow,
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: Option<String>,
+    path: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only local projects can be opened in the file manager".into());
+    }
+    let target = state
+        .runtime
+        .project_entry_path_in_room(&workspace_id, room_id.as_deref(), &path)
+        .map_err(|e| e.to_string())?;
+    file_manager::open(&target).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1238,6 +1257,7 @@ fn main() {
             get_workspace_activity,
             list_rooms,
             list_project_directory,
+            open_in_file_manager,
             read_project_file,
             import_project_paths,
             upload_project_files,

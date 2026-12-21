@@ -168,6 +168,9 @@ export const api = {
           `/api/workspaces/${encodeURIComponent(workspaceId)}/project${qs({ path, room_id: roomId })}`,
         ),
 
+  openInFileManager: (workspaceId: string, path: string, roomId?: string | null) =>
+    invoke<void>('open_in_file_manager', { workspaceId, roomId: roomId ?? null, path }),
+
   readProjectFile: (workspaceId: string, path: string, roomId?: string | null) =>
     isTauriEnv()
       ? invoke<ProjectFilePreview>('read_project_file', {

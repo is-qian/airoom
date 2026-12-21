@@ -160,6 +160,8 @@ export const enMessages: TranslationMessages = {
   projectEmpty: 'Empty directory',
   refreshProjectTree: 'Refresh project tree',
   previewFile: 'Preview file',
+  openInFileManager: 'Open in File Manager',
+  fileManagerError: (reason: string) => `Could not open the file manager. ${reason}`,
   insertRelativePath: 'Insert relative path to input',
   copyRelativePath: 'Copy relative path',
   copiedPath: 'Path copied',

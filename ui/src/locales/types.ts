@@ -158,6 +158,8 @@ export interface TranslationMessages {
   projectEmpty: string;
   refreshProjectTree: string;
   previewFile: string;
+  openInFileManager: string;
+  fileManagerError: (reason: string) => string;
   insertRelativePath: string;
   copyRelativePath: string;
   copiedPath: string;

@@ -10,6 +10,7 @@ import {
   FileWarning,
   Folder,
   FolderOpen,
+  FolderOpenDot,
   FolderPlus,
   LoaderCircle,
   Pencil,
@@ -17,7 +18,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, isTauriEnv } from '../api';
 import { getT, type Lang } from '../i18n';
 import type { ProjectEntry, ProjectFilePreview } from '../types';
 
@@ -301,15 +302,30 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
     }
   };
 
+  const openInFileManager = async (path: string) => {
+    setContextMenu(null);
+    setError(null);
+    const generation = generationRef.current;
+    try {
+      await api.openInFileManager(workspaceId, path, roomId);
+    } catch (reason) {
+      if (generation === generationRef.current) setError(t.fileManagerError(String(reason)));
+    }
+  };
+
   const handleContextMenu = (e: React.MouseEvent, entry: ProjectEntry) => {
     e.preventDefault();
     e.stopPropagation();
     const menuWidth = 224;
-    const menuHeight = entry.is_dir ? 226 : 260;
+    const menuHeight = !entry.path ? 104 : entry.is_dir ? 236 : 264;
     const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth));
     const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight));
     setContextMenu({ entry, x, y });
   };
+
+  const rootContextMenu = isTauriEnv()
+    ? (e: React.MouseEvent) => handleContextMenu(e, { name: workspaceName, path: '', is_dir: true })
+    : undefined;
 
   const openNameDialog = (
     mode: 'create-file' | 'create-folder' | 'rename',
@@ -531,7 +547,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
       }`}
     >
       <div className="px-3 py-2 bg-slate-900/60 border-b border-slate-800/60 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-slate-300">
+        <div onContextMenu={rootContextMenu} className="flex items-center gap-1.5 min-w-0 text-[11px] text-slate-300">
           <FolderOpen className="w-3.5 h-3.5 text-blue-400 shrink-0" />
           <span className="truncate" title={workspaceName}>
             {workspaceName}
@@ -580,7 +596,9 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
           {error}
         </div>
       )}
-      <div className="flex-1 min-h-0 overflow-auto py-1.5 px-1">{renderDirectory('')}</div>
+      <div onContextMenu={rootContextMenu} className="flex-1 min-h-0 overflow-auto py-1.5 px-1">
+        {renderDirectory('')}
+      </div>
 
       {/* Floating Right-Click Context Menu */}
       {contextMenu && (
@@ -601,6 +619,16 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
             >
               <Eye className="w-3.5 h-3.5 text-blue-400 shrink-0" />
               <span className="truncate">{t.previewFile}</span>
+            </button>
+          )}
+          {isTauriEnv() && (
+            <button
+              type="button"
+              onClick={() => void openInFileManager(contextMenu.entry.path)}
+              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-800 text-left cursor-pointer"
+            >
+              <FolderOpenDot className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <span className="truncate">{t.openInFileManager}</span>
             </button>
           )}
           <button
@@ -629,61 +657,65 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
             <FolderPlus className="w-3.5 h-3.5 text-blue-400 shrink-0" />
             <span className="truncate">{t.newFolder}</span>
           </button>
-          <div className="my-1 border-t border-slate-800" />
-          <button
-            type="button"
-            onClick={() => {
-              const relPath = contextMenu.entry.path;
-              setContextMenu(null);
-              onInsertPath(relPath);
-            }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-blue-600/30 text-left cursor-pointer"
-          >
-            <CornerDownLeft className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="truncate">{t.insertRelativePath}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const relPath = contextMenu.entry.path;
-              setContextMenu(null);
-              void handleCopyPath(relPath);
-            }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-800 text-left cursor-pointer"
-          >
-            {copiedPath === contextMenu.entry.path ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            ) : (
-              <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            )}
-            <span className="truncate">{t.copyRelativePath}</span>
-          </button>
-          <div className="my-1 border-t border-slate-800" />
-          <button
-            type="button"
-            onClick={() => {
-              const entry = contextMenu.entry;
-              setContextMenu(null);
-              openNameDialog('rename', parentDirOf(entry.path), entry);
-            }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-800 text-left cursor-pointer"
-          >
-            <Pencil className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span className="truncate">{t.renameEntry}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const entry = contextMenu.entry;
-              setContextMenu(null);
-              setError(null);
-              setDeleteTarget(entry);
-            }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-rose-600/25 text-rose-300 text-left cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{t.deleteEntry}</span>
-          </button>
+          {contextMenu.entry.path && (
+            <>
+              <div className="my-1 border-t border-slate-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  const relPath = contextMenu.entry.path;
+                  setContextMenu(null);
+                  onInsertPath(relPath);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-blue-600/30 text-left cursor-pointer"
+              >
+                <CornerDownLeft className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">{t.insertRelativePath}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const relPath = contextMenu.entry.path;
+                  setContextMenu(null);
+                  void handleCopyPath(relPath);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-800 text-left cursor-pointer"
+              >
+                {copiedPath === contextMenu.entry.path ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                )}
+                <span className="truncate">{t.copyRelativePath}</span>
+              </button>
+              <div className="my-1 border-t border-slate-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  const entry = contextMenu.entry;
+                  setContextMenu(null);
+                  openNameDialog('rename', parentDirOf(entry.path), entry);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-800 text-left cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="truncate">{t.renameEntry}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const entry = contextMenu.entry;
+                  setContextMenu(null);
+                  setError(null);
+                  setDeleteTarget(entry);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-rose-600/25 text-rose-300 text-left cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t.deleteEntry}</span>
+              </button>
+            </>
+          )}
         </div>
       )}
 

@@ -160,6 +160,8 @@ export const zhCnMessages: TranslationMessages = {
   projectEmpty: '空目录',
   refreshProjectTree: '刷新项目目录',
   previewFile: '打开预览',
+  openInFileManager: '在文件浏览器中打开',
+  fileManagerError: (reason: string) => `无法打开文件浏览器。 ${reason}`,
   insertRelativePath: '插入相对路径到输入框',
   copyRelativePath: '复制相对路径',
   copiedPath: '已复制路径',
