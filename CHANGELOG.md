@@ -1,6 +1,11 @@
 # Changelog
 
-All notable changes to **airoom** are documented in this file.
+[English guide](docs/guide.md) · [中文使用指南](docs/guide_zh.md) · [Releases](https://github.com/is-qian/airoom/releases)
+
+## [Unreleased]
+
+- 在本地桌面端右键项目目录、文件或空白处，选择「在文件浏览器中打开」。支持当前群聊的 Git 工作树，SSH 和网页窗口隐藏该选项。
+- On the local desktop, right-click a file, folder or empty space in the project tree and choose **Open in File Manager**. It follows the active Git worktree and is hidden in SSH and browser windows.
 
 ## [v1.0.5] - 2026-12-19
 

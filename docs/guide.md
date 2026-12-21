@@ -1,0 +1,118 @@
+# Using airoom
+
+[Home](../README.md) · [简体中文](guide_zh.md) · [Downloads](https://github.com/is-qian/airoom/releases/latest) · [Changelog](../CHANGELOG.md)
+
+[First task](#your-first-task) · [Models](#connect-your-models) · [Git](#review-a-patch) · [SSH](#remote-ssh) · [Browser](#browser-access) · [Feishu](#feishu-and-lark) · [Build](#build-from-source)
+
+## Install
+
+Choose a file from the [release assets](https://github.com/is-qian/airoom/releases/latest). Compare its SHA256 digest with the entry in `SHA256SUMS.txt` for the same release.
+
+| Target | Package | How to start |
+| --- | --- | --- |
+| Linux x86_64 | `.deb`, AppImage or desktop `.tar.gz` | Install the Debian package, make the AppImage executable, or extract the archive and run `./install.sh`. |
+| Apple Silicon | `macos-aarch64.dmg` | Open the disk image and copy airoom to Applications. |
+| Intel Mac | `macos-x86_64.dmg` | Open the disk image and copy airoom to Applications. |
+| Headless host | `airoom-server-…tar.gz` for your OS and CPU | Extract the archive and [start the server](#browser-access). |
+
+The Linux installer in the desktop archive creates a launcher and installs `airoom` under `~/.local/bin`. With that directory on your shell’s search path, run `airoom .` inside a project. Select your UI language before opening a new folder to initialize the team and group in that language.
+
+## Your first task
+
+Open a new folder and choose **General → BMAD → Feature**. Use the default Mock team to learn the controls without a model account. The screenshots show sample data with CLI agents so you can see how roles map to providers.
+
+1. Set the goal to **Retry webhooks only on HTTP 429 or 5xx**. Give each expected outcome its own line. Try `Stop immediately on 404` and `Make at most three attempts on 503`.
+2. Check the assignments. The default team gives Alice analysis and design, Amelia implementation, Bob testing, and Carol review. Development and testing require different agents. All participants must use Mock or all must use real providers.
+3. Select **Create task → Start**. Read the design and click **Approve & continue**. Open the task again to see the latest report and earlier handoffs. Sending a regular chat message to the room interrupts the task.
+4. At acceptance, record a result for every criterion, then **Save evidence**. Use **Finish demo** for Mock. For a real run, verify the results before choosing **Accept**, or explain what failed and return it to development. Mock does not run tests or change code.
+
+<details>
+<summary>Compare the task setup with the acceptance screen</summary>
+
+| Assign the stages | Check the evidence |
+| --- | --- |
+| ![Feature goal, acceptance criteria and per-stage CLI selection](screenshots/task-en.png) | ![Completed handoffs and evidence for two HTTP retry cases](screenshots/acceptance-en.png) |
+
+</details>
+
+**Other starting points.** Choose **Quick fix** to go straight to implementation, independent testing and review. Use **Review** for a report on the current workspace. In a DM, right-click a message or highlighted text and choose **Hand off to group**. Check the destination, goal and criteria before creating the task. The workflow uses task data and handoffs, so include any essential context in the goal.
+
+## Connect your models
+
+Install and sign in to each CLI on the machine that will run the project. Open global settings to configure providers, then use the gear beside an agent to select its provider, model, skills and permissions. Choose a model available to your account. Reasoning levels vary by provider and model.
+
+| Provider | Connection | What to check |
+| --- | --- | --- |
+| Codex CLI | `codex app-server` | Check the sandbox and command approval policy. |
+| Claude Code | `claude` with streaming JSON | Check the CLI permission mode. |
+| Antigravity CLI | `agy acp --stdio` | Check the CLI sandbox and permission prompts. |
+| OpenAI-compatible API, including compatible Ollama endpoints | Streaming chat completions | Configure the base URL and model. Enable only the built-in tools you need. |
+| Local Demo (Mock) | Built in | Use it to explore the interface and simulate task handoffs. |
+
+**Check CLI flags before the first run.** Some provider defaults bypass approvals. Built-in API tool permissions and CLI flags are separate. Review both global and agent settings. For a first review, choose a restrictive preset and verify the flags it applies. A Git worktree separates changes but does not sandbox a process.
+
+If a CLI is missing, check its version in a terminal on the execution host. The desktop app reads the interactive shell’s search path. For SSH, check the remote login environment, including any version managers.
+
+## Review a patch
+
+1. In a Git project, create a group with its own worktree, or open **Diff → Enable Worktree** in an existing room. Check the branch before editing.
+2. Open a changed file in **Diff**, click a line and select **Add Note**. Choose an agent, then **Insert to Input** to edit your request or **Send to AI** to send it directly.
+3. Review the updated diff, rerun the relevant tests and commit or merge when ready. Check the directory in an existing terminal before running commands. Use **Switch Terminal to Worktree** when needed.
+
+In **Project Files**, preview files, upload by dragging, or right-click to insert a relative path into chat. **Unreleased on main** — **Open in File Manager** opens a folder or reveals a file in its parent directory on the local desktop. It follows the current worktree and is hidden in SSH and browser windows.
+
+## Remote SSH
+
+Use this when the repository and development tools are on a Linux machine. Desktop releases include a **Linux x86_64** server. You do not need to enable web access.
+
+1. Verify the host key in a terminal using OpenSSH. The host needs a POSIX-compatible login shell, `sha256sum`, `nohup` and permission to forward Unix sockets.
+2. Click **SSH** in the desktop sidebar. Enter an alias from `~/.ssh/config` or a login and host. A blank port follows OpenSSH settings. A blank password uses your key or agent. Password login requires SSH `password` authentication. Jump hosts need their own non-interactive authentication.
+3. Connect and choose a directory in the new window. The app installs the service under `~/.airoom/ssh` and forwards a private Unix socket. The remote account supplies the CLI logins, tools, airoom settings and project history.
+
+<img src="screenshots/ssh-en.png" width="512" alt="Remote SSH dialog with an example alias and optional port and password">
+
+| Symptom | What to check |
+| --- | --- |
+| Password field missing on v1.0.5 | Download the [reissued v1.0.5](https://github.com/is-qian/airoom/releases/tag/v1.0.5) or a newer build. |
+| Disconnected | An open window reconnects automatically. If the password is rejected, retries stop. Close the remote window and sign in again. Only the destination and port go into recent connections. The password stays in session memory until the window closes. |
+| Service fails to start | Inspect `~/.airoom/ssh/service.log` on the host. For a version mismatch, let active tasks finish, close remote windows, stop the old `airoom-server ssh-serve` process and reconnect. |
+
+Closing a remote window disconnects the tunnel. Background work can continue if the host allows processes to survive logout.
+
+## Browser access
+
+From a directory containing the extracted server, run `./airoom-server .` to open that directory, or pass the project directory instead of `.`. The default listener uses loopback on port `8765`. Open the printed URL and enter the access token shown in the terminal. For access from another machine, forward that port over SSH.
+
+With the desktop app installed, use **Settings → Remote Web Access** or run `airoom serve`. Both browser options use HTTP and server-sent events. Anyone with access to the authenticated session can operate the workspace, including its terminal.
+
+## Feishu and Lark
+
+In global settings, add a bot. For a long connection, enable the bot capability and subscribe to `im.message.receive_v1` in the platform console. Select WebSocket mode and test the connection. You can configure multiple bots.
+
+Send `/rooms` to list projects, then `/rooms <project>` to see conversations and their bind commands. Pin the main room to keep its binding across restarts. Commands and approvals go to the main room. Additional subscriptions are read-only. **All conversations includes DMs and future conversations** within the selected scope. Review the audience and forwarding options before enabling it.
+
+## Data and permissions
+
+- **Global** — `~/.airoom/config.json` holds providers, templates and integration settings. `~/.airoom/workspaces.json` tracks registered projects and colors.
+- **Project** — `.airoom/workspace.json` stores workspace settings. `.airoom/chat.db` holds rooms, messages, approvals and search data. Keep `.airoom/` out of version control.
+- **Sharing** — Selected providers can receive context, tool results and attachments. Review bot subscriptions and redact execution traces before sharing them.
+- **Hardware** — The serial panel shows port ownership and timestamped traffic. Linux supports virtual port monitoring. BMAD can grant serial access separately for build and test. Opening a port, transmitting or changing control lines requires individual approval through the built-in serial tools.
+
+## Build from source
+
+Use stable Rust and Node.js with npm. On Debian or Ubuntu, install `build-essential pkg-config libudev-dev`. The desktop build also needs `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf`. The standalone server has no Tauri, GTK or WebKit dependency.
+
+From the repository root, build the UI first so the binaries can embed it.
+
+```sh
+npm --prefix ui ci
+npm --prefix ui run build
+npx tsx --test ui/tests/*.test.mjs
+cargo test -p airoom-core -p airoom-server
+cargo build -p airoom-server --release
+cargo build -p airoom --release
+```
+
+Skip the final command for a server-only build. Run `./target/release/airoom .` or `./target/release/airoom-server .`. A Linux desktop build can use a matching Linux server beside it for a host of the same architecture. For a different target, supply the matching Linux binary named `airoom-server-linux-x86_64` or `airoom-server-linux-aarch64` next to the desktop executable.
+
+The [Rust core](../crates/airoom-core/) manages projects, agent scheduling and storage. The [desktop shell](../src-tauri/) and [headless server](../crates/airoom-server/) share the [React UI](../ui/src/). See the [release workflow](../.github/workflows/release.yml) for packaging.
