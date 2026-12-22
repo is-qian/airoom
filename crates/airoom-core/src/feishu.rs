@@ -1,3 +1,6 @@
+mod attachments;
+
+use attachments::Resource;
 use crate::cli_protocols::codex_app_server::APPROVE_TURN;
 use crate::error::{AiRoomError, Result};
 use crate::models::{
@@ -1234,9 +1237,29 @@ impl FeishuManager {
             }
         }
 
-        let extracted = extract_feishu_message_text(msg_type, raw_content);
+        let mut resources = Vec::new();
+        let extracted = parse_content(msg_type, raw_content, &mut resources);
         let clean_text = strip_feishu_mentions(&extracted, &mentions, bot_open_id.as_deref());
         let trimmed = clean_text.trim();
+        if !resources.is_empty() {
+            let result = self
+                .receive_attachments(rt, &chat_id, &message_id, trimmed, &resources)
+                .await;
+            match result {
+                Ok(room) => self.notify_if_paused(&room, &chat_id, &message_id).await,
+                Err(err) => {
+                    let reason = match err {
+                        AiRoomError::InvalidInput(reason) => reason,
+                        AiRoomError::Http(_) => "下载失败，请检查网络和机器人读取消息资源的权限。".into(),
+                        _ => "请检查项目、对话和目录写入权限。".into(),
+                    };
+                    let hint = format!("未保存附件，本条消息未转交。{reason}");
+                    self.status.write().unwrap().last_error = Some(hint.clone());
+                    self.send_im_message(&chat_id, "text", json!({"text":hint})).await?;
+                }
+            }
+            return Ok(json!({ "ok": true }));
+        }
         if trimmed.is_empty() {
             return Ok(json!({ "ok": true }));
         }
@@ -1364,20 +1387,21 @@ impl FeishuManager {
 
         let forwarded = format!("[飞书] {trimmed}");
         let ws = rt.get_or_load_workspace(&ws_id)?;
-        ws.orchestrator
-            .create_user_message(&room_id, &forwarded, vec![], None, Some("feishu".into()))
-            .await?;
-
-        if let Ok(Some(rm)) = ws.db.get_room(&room_id) {
-            if rm.is_paused {
-                let hint = format!(
-                    "提示：房间「{}」当前处于暂停状态，AI 暂未回复。可发送 /resume 恢复执行，或在 airoom 中点击「恢复 AI」。",
-                    rm.name
-                );
-                let _ = self.reply_text(&chat_id, &message_id, &hint).await;
-            }
-        }
+        let room = ws.db.get_room(&room_id)?
+            .ok_or_else(|| AiRoomError::NotFound("Feishu room".into()))?;
+        ws.orchestrator.create_user_message(&room, &forwarded, vec![], None, Some("feishu".into()))?;
+        self.notify_if_paused(&room, &chat_id, &message_id).await;
         Ok(json!({ "ok": true }))
+    }
+
+    async fn notify_if_paused(&self, room: &Room, chat_id: &str, message_id: &str) {
+        if room.is_paused {
+            let hint = format!(
+                "提示：房间「{}」当前处于暂停状态，AI 暂未回复。可发送 /resume 恢复执行，或在 airoom 中点击「恢复 AI」。",
+                room.name
+            );
+            let _ = self.reply_text(chat_id, message_id, &hint).await;
+        }
     }
 
     fn resolve_target_room(
@@ -1474,6 +1498,7 @@ impl FeishuManager {
         format!(
             "airoom 飞书机器人指令说明：\n\
              - 直接发送消息（群聊中 @机器人）：路由到当前绑定的 airoom 房间执行\n\
+             - 图片和文件保存到绑定项目或指定默认项目的 .airoom/attachments/feishu/ 目录\n\
              - 可用 @AI员工名 点名协作（如 @Alice 请分析这段代码）\n\
              - /status：查看当前绑定的工作区、房间、分支与成员状态\n\
              - /rooms：列出所有项目\n\
@@ -2025,6 +2050,15 @@ fn parse_query_i32(url: &str, key: &str) -> Option<i32> {
 }
 
 pub fn extract_feishu_message_text(msg_type: &str, raw_content: &str) -> String {
+    parse_content(msg_type, raw_content, &mut Vec::new())
+}
+
+fn parse_content(msg_type: &str, raw_content: &str, resources: &mut Vec<Resource>) -> String {
+    if matches!(msg_type, "image" | "file") {
+        let value = serde_json::from_str(raw_content).unwrap_or(Value::Null);
+        resources.push(Resource::parse(&value, msg_type == "image"));
+        return String::new();
+    }
     let Ok(val) = serde_json::from_str::<Value>(raw_content) else {
         return raw_content.to_string();
     };
@@ -2049,6 +2083,7 @@ pub fn extract_feishu_message_text(msg_type: &str, raw_content: &str) -> String 
                     for el in elems {
                         let tag = el.get("tag").and_then(|v| v.as_str()).unwrap_or("");
                         match tag {
+                            "img" => resources.push(Resource::parse(el, true)),
                             "text" | "a" => {
                                 line.push_str(el.get("text").and_then(|v| v.as_str()).unwrap_or(""));
                             }

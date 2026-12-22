@@ -91,6 +91,10 @@ In global settings, add a bot. For a long connection, enable the bot capability 
 
 Send `/rooms` to list projects, then `/rooms <project>` to see conversations and their bind commands. Pin the main room to keep its binding across restarts. Commands and approvals go to the main room. Additional subscriptions are read-only. **All conversations includes DMs and future conversations** within the selected scope. Review the audience and forwarding options before enabling it.
 
+Before sending attachments, bind the chat or set the bot’s default project and grant [message resource access](https://open.feishu.cn/document/server-docs/im-v1/message-resource/get). Use `/status` to check the target. When group mentions are required, mention the bot in the same message or send the file in a direct chat.
+
+Images, rich text images and files are stored under `.airoom/attachments/feishu/<date>/<message-directory>/` in the target project. Each message gets its own directory to avoid name collisions. Chat previews PNG, JPEG, GIF and WebP images and shows a copyable project-relative path for files. Agents with read access can use this path. Each message accepts up to six images of 15 MiB each or a file of up to 100 MiB. If a download fails or the destination changes during transfer, resend the message after checking the bot’s reply.
+
 ## Data and permissions
 
 - **Global** — `~/.airoom/config.json` holds providers, templates and integration settings. `~/.airoom/workspaces.json` tracks registered projects and colors.

@@ -12,7 +12,7 @@ use crate::llm::{
 };
 use crate::media::{load_attachment_base64, save_image_attachment};
 use crate::models::{
-    Agent, AgentActivity, AgentTurnTrace, ApprovalRequest, ApprovalStatus, ContextMessageSnapshot,
+    Agent, AgentActivity, AgentTurnTrace, ApprovalRequest, ApprovalStatus, Attachment, ContextMessageSnapshot,
     Message, ProviderConfig, ProviderKind, Room, RoomKind, RoutingMode, RuntimeEvent,
     SendImageInput, SenderKind, TokenUsage, ToolCallRecord, TraceStep, WorkspaceActivity,
 };
@@ -210,18 +210,6 @@ impl RoomOrchestrator {
         images: Vec<SendImageInput>,
         reply_to_id: Option<String>,
     ) -> Result<Message> {
-        self.create_user_message(room_id, content, images, reply_to_id, None)
-            .await
-    }
-
-    pub(crate) async fn create_user_message(
-        self: &Arc<Self>,
-        room_id: &str,
-        content: &str,
-        images: Vec<SendImageInput>,
-        reply_to_id: Option<String>,
-        sender_id: Option<String>,
-    ) -> Result<Message> {
         let room = self
             .db
             .get_room(room_id)?
@@ -238,6 +226,18 @@ impl RoomOrchestrator {
             attachments.push(save_image_attachment(&self.workspace_root, img)?);
         }
 
+        self.create_user_message(&room, content, attachments, reply_to_id, None)
+    }
+
+    pub(crate) fn create_user_message(
+        self: &Arc<Self>,
+        room: &Room,
+        content: &str,
+        attachments: Vec<Attachment>,
+        reply_to_id: Option<String>,
+        sender_id: Option<String>,
+    ) -> Result<Message> {
+        let room_id = room.id.as_str();
         // Live User Intervention: cancel any in-flight agent loop in this room
         self.cancel_room(room_id);
 
@@ -249,7 +249,7 @@ impl RoomOrchestrator {
             sender_name: "You".to_string(),
             content: content.to_string(),
             tool_calls: Vec::new(),
-            attachments: attachments.clone(),
+            attachments,
             reply_to_id,
             created_at: Utc::now().to_rfc3339(),
         };
@@ -263,7 +263,7 @@ impl RoomOrchestrator {
             let orch = Arc::clone(self);
             let room_id_owned = room_id.to_string();
             let initial_text = if content.trim().is_empty() {
-                attachments
+                user_msg.attachments
                     .iter()
                     .map(|a| a.name.as_str())
                     .collect::<Vec<_>>()
@@ -1770,7 +1770,7 @@ fn build_llm_messages(
     let mut image_msg_indices: Vec<usize> = history
         .iter()
         .enumerate()
-        .filter(|(_, m)| !m.attachments.is_empty())
+        .filter(|(_, m)| m.attachments.iter().any(|a| a.kind == "image"))
         .map(|(idx, _)| idx)
         .collect();
     if image_msg_indices.len() > 3 {
@@ -1799,6 +1799,8 @@ fn build_llm_messages(
                         total_attached_images += 1;
                     }
                 }
+            } else if att.kind == "file" {
+                att_notes.push(format!("[Attached file: {} ({} bytes)]", att.rel_path, att.size_bytes));
             }
         }
         let combined_content = if att_notes.is_empty() {

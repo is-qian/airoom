@@ -1024,7 +1024,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       <span className="text-xs text-slate-400 italic">{t.thinkingPlaceholder}</span>
                     )}
 
-                    {/* Image Attachments */}
+                    {/* Attachments */}
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-2">
                         {msg.attachments.map((att) =>
@@ -1035,7 +1035,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                               onClick={() =>
                                 setLightboxImage({ url: att.data_url!, name: att.name })
                               }
-                              title={att.name}
+                              title={att.rel_path}
                               className="group relative rounded-lg overflow-hidden border border-slate-700/80 hover:border-blue-400 bg-slate-950 cursor-pointer transition-colors"
                             >
                               <img
@@ -1047,9 +1047,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           ) : (
                             <span
                               key={att.id}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-[11px] text-slate-300 border border-slate-700"
+                              className="inline-flex max-w-full flex-col gap-1 break-all px-2 py-1 rounded bg-slate-900 text-[11px] text-slate-300 border border-slate-700"
                             >
                               {att.name}
+                              {att.kind === 'file' && (
+                                <code className="select-all text-slate-400">{att.rel_path}</code>
+                              )}
                             </span>
                           ),
                         )}

@@ -174,6 +174,10 @@ pub fn resolve_attachment_abs_path(workspace_root: &Path, rel_path: &str) -> Opt
     if !candidate.starts_with(&attach_dir) || !candidate.is_file() {
         return None;
     }
+    // A stored path may have been replaced with a link since the download.
+    if candidate.canonicalize().ok()? != workspace_root.canonicalize().ok()?.join(rel) {
+        return None;
+    }
     Some(candidate)
 }
 

@@ -380,6 +380,10 @@ async fn approval_cards_require_the_originating_bot_and_bound_chat() {
 }
 
 async fn respond(listener: &TcpListener, body: Value) -> String {
+    respond_bytes(listener, "application/json", body.to_string().as_bytes()).await
+}
+
+async fn respond_bytes(listener: &TcpListener, mime: &str, body: &[u8]) -> String {
     let (socket, _) = listener.accept().await.unwrap();
     let mut stream = BufReader::new(socket);
     let mut headers = String::new();
@@ -397,8 +401,9 @@ async fn respond(listener: &TcpListener, body: Value) -> String {
     }
     let mut bytes = vec![0; length];
     stream.read_exact(&mut bytes).await.unwrap();
-    let reply = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}");
+    let reply = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {mime}\r\n\r\n");
     stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+    stream.get_mut().write_all(body).await.unwrap();
     headers.push_str("\r\n");
     headers.push_str(&String::from_utf8(bytes).unwrap());
     headers
@@ -841,6 +846,244 @@ async fn subscriptions_fan_out_once_and_keep_inbound_messages_in_the_primary_roo
             .unwrap();
         assert_eq!(reloaded.feishu.subscriptions[0].room_id, *other);
         assert!(!reloaded.feishu.forward_agent_replies);
+    })
+    .await
+    .unwrap();
+}
+
+fn attachment_event(bot: &FeishuConfig, id: &str, kind: &str, body: Value) -> Value {
+    let mut payload = event(bot, id, "");
+    let message = &mut payload["event"]["message"];
+    message["message_type"] = json!(kind);
+    message["message_id"] = json!(format!("om_{id}"));
+    message["content"] = json!(body.to_string());
+    payload
+}
+
+#[tokio::test]
+async fn inbound_attachments_stay_in_the_bound_project_and_survive_reload() {
+    timeout(Duration::from_secs(8), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store.clone()).unwrap());
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("files");
+        let mut rooms = vec![];
+        for chat in ["shared", "second"] {
+            let path = tmp.path().join(chat);
+            std::fs::create_dir(&path).unwrap();
+            let snap = rt.open_workspace(&path).unwrap();
+            let ws = snap.workspace.id;
+            let mut room = snap.rooms.into_iter().find(|r| r.kind == RoomKind::Group).unwrap();
+            room.member_ids.clear();
+            rt.update_room(&ws, room.clone()).unwrap();
+            cfg.feishu.bindings.push(serde_json::from_value(json!({
+                "workspace_id":ws,"room_id":room.id,"chat_id":chat
+            })).unwrap());
+            rooms.push((ws, room.id, path));
+        }
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        for (id, chat) in [("first", "shared"), ("again", "shared"), ("other", "second")] {
+            let mut msg = attachment_event(&cfg.feishu, id, "file", json!({
+                "file_key":"file_v2-example", "file_name":"../../日志.txt"
+            }));
+            msg["event"]["message"]["chat_id"] = json!(chat);
+            let (result, req) = tokio::join!(
+                rt.handle_feishu_webhook(msg.clone()),
+                respond_bytes(&api, "application/octet-stream", id.as_bytes())
+            );
+            result.unwrap();
+            assert!(req.starts_with(&format!("GET /open-apis/im/v1/messages/om_{id}/resources/file_v2-example?type=file ")));
+            assert!(req.to_lowercase().contains("authorization: bearer "));
+            assert_eq!(rt.handle_feishu_webhook(msg).await.unwrap()["dedup"], true);
+        }
+        let png = airoom_core::media::decode_base64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        ).unwrap();
+        for (kind, body) in [
+            ("image", json!({"image_key":"img_example"})),
+            ("post", json!({"content":[[{"tag":"text","text":"检查显示"},{"tag":"img","image_key":"img_example"}]]})),
+        ] {
+            let msg = attachment_event(&cfg.feishu, kind, kind, body);
+            let (result, req) = tokio::join!(
+                rt.handle_feishu_webhook(msg),
+                respond_bytes(&api, "application/octet-stream", &png)
+            );
+            result.unwrap();
+            assert!(req.contains("/resources/img_example?type=image "));
+        }
+
+        let reloaded = AppRuntime::with_config_store(store).unwrap();
+        for (i, (ws, room, path)) in rooms.iter().enumerate() {
+            let messages = reloaded.list_messages(ws, room, 20).unwrap();
+            let messages: Vec<_> = messages.iter().filter(|m| m.sender_kind == SenderKind::User).collect();
+            assert_eq!(messages.len(), if i == 0 { 4 } else { 1 });
+            assert_eq!(
+                std::fs::read_to_string(path.join(".airoom/attachments/feishu/.gitignore")).unwrap(),
+                "*\n"
+            );
+            for msg in &messages {
+                assert_eq!(msg.attachments.len(), 1);
+                assert!(!msg.content.contains("_key"));
+                let att = &msg.attachments[0];
+                assert!(att.rel_path.starts_with(".airoom/attachments/feishu/"));
+                assert!(!att.rel_path.contains(".."));
+                assert!(!rooms[1 - i].2.join(&att.rel_path).exists());
+                let data = std::fs::read(path.join(&att.rel_path)).unwrap();
+                if att.kind == "file" {
+                    assert_eq!(att.name, "日志.txt");
+                    assert!(att.data_url.is_none());
+                    assert_eq!(data == b"other", i == 1);
+                } else {
+                    assert_eq!(data, png);
+                    assert!(att.data_url.as_ref().unwrap().starts_with("data:image/png;base64,"));
+                }
+            }
+            if i == 0 {
+                assert!(messages.iter().any(|m| m.content == "[飞书] 检查显示"));
+                let mut bodies: Vec<_> = messages.iter()
+                    .map(|msg| &msg.attachments[0])
+                    .filter(|att| att.kind == "file")
+                    .map(|att| std::fs::read_to_string(path.join(&att.rel_path)).unwrap())
+                    .collect();
+                bodies.sort();
+                assert_eq!(bodies, ["again", "first"]);
+            }
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn attachments_require_a_target_and_roll_back_an_incomplete_post() {
+    timeout(Duration::from_secs(8), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+        let snap = rt.open_workspace(tmp.path()).unwrap();
+        let ws = &snap.workspace.id;
+        let room = &snap.agents[0].dm_room_id;
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("files");
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        let msg = attachment_event(
+            &cfg.feishu,
+            "unbound",
+            "image",
+            json!({"image_key":"img_x"}),
+        );
+        let (result, (_, reply)) =
+            tokio::join!(rt.handle_feishu_webhook(msg), receive_notice(&api));
+        result.unwrap();
+        assert!(reply.contains("/rooms"));
+        assert!(!tmp.path().join(".airoom/attachments/feishu").exists());
+
+        cfg.feishu.default_workspace_id = Some(ws.clone());
+        cfg.feishu.default_room_id = Some(room.clone());
+        rt.save_global_config(cfg.clone()).unwrap();
+        let msg = attachment_event(&cfg.feishu, "oversize", "file", json!({"file_key":"file_x","file_name":"data.bin"}));
+        let (result, (_, reply)) = tokio::join!(rt.handle_feishu_webhook(msg), async {
+            let (mut stream, _) = api.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 104857601\r\n\r\n").await.unwrap();
+            receive_notice(&api).await
+        });
+        result.unwrap();
+        assert!(reply.contains("100 MiB"));
+
+        let msg = attachment_event(
+            &cfg.feishu,
+            "failed",
+            "post",
+            json!({"content":[[
+                {"tag":"text","text":"检查两张图"},
+                {"tag":"img","image_key":"img_x"}, {"tag":"img","image_key":"img_y"}
+            ]]}),
+        );
+        let (result, (_, reply)) = tokio::join!(rt.handle_feishu_webhook(msg), async {
+            respond_bytes(&api, "image/gif", b"GIF89a").await;
+            respond(&api, json!({"code": 999, "msg": "private details"})).await;
+            receive_notice(&api).await
+        });
+        result.unwrap();
+        assert!(reply.contains("未保存附件") && !reply.contains("private details"));
+        let base = tmp.path().join(".airoom/attachments/feishu");
+        for entry in base
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+        {
+            assert_eq!(entry.path().read_dir().unwrap().count(), 0);
+        }
+        assert!(rt
+            .list_messages(ws, room, 10)
+            .unwrap()
+            .iter()
+            .all(|m| m.sender_kind != SenderKind::User));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn switching_projects_during_attachment_download_discards_the_message() {
+    timeout(Duration::from_secs(8), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store.clone()).unwrap());
+        let other = AppRuntime::with_config_store(store).unwrap();
+        let open = |name| {
+            let path = tmp.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            rt.open_workspace(&path).unwrap()
+        };
+        let a = open("Alpha");
+        let b = open("Beta");
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("files");
+        cfg.feishu.default_workspace_id = Some(a.workspace.id.clone());
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        let msg = attachment_event(
+            &cfg.feishu,
+            "move",
+            "file",
+            json!({"file_key":"file_x","file_name":"test.txt"}),
+        );
+        let (result, (_, reply)) = tokio::join!(rt.handle_feishu_webhook(msg), async {
+            let (mut stream, _) = api.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            let mut updated = other.get_global_config().unwrap();
+            updated.feishu.default_workspace_id = Some(b.workspace.id.clone());
+            other.save_global_config(updated).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\ndata")
+                .await
+                .unwrap();
+            receive_notice(&api).await
+        });
+        result.unwrap();
+        assert!(reply.contains("绑定已变化"));
+        for snap in [a, b] {
+            for room in snap.rooms {
+                assert!(rt
+                    .list_messages(&snap.workspace.id, &room.id, 10)
+                    .unwrap()
+                    .iter()
+                    .all(|m| m.sender_kind != SenderKind::User));
+            }
+        }
+        assert!(!tmp.path().join("Beta/.airoom/attachments/feishu").exists());
+        let base = tmp.path().join("Alpha/.airoom/attachments/feishu");
+        for entry in base
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+        {
+            assert_eq!(entry.path().read_dir().unwrap().count(), 0);
+        }
     })
     .await
     .unwrap();
