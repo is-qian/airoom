@@ -1,6 +1,5 @@
 use super::{AiRoomError, Result, SerialPort, SerialStream, Session};
 use inotify::{EventMask, Inotify, WatchMask};
-use std::fmt::Write;
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use tokio::io::unix::AsyncFd;
@@ -81,22 +80,12 @@ async fn client_changed(
 }
 
 fn record(session: &Session, direction: &str, bytes: &[u8]) {
-    let mut hex = String::with_capacity(bytes.len() * 3);
-    for b in bytes {
-        if !hex.is_empty() {
-            hex.push(' ');
-        }
-        write!(hex, "{b:02X}").unwrap();
-    }
     let text = std::str::from_utf8(bytes).ok().filter(|s| {
         s.chars()
             .all(|c| !c.is_control() || matches!(c, '\r' | '\n' | '\t'))
             && !s.trim().is_empty()
     });
-    match text {
-        Some(text) => session.log(direction, text.into(), Some(hex)),
-        None => session.log(direction, format!("[HEX] {hex}"), None),
-    }
+    session.log_bytes(direction, bytes, text);
 }
 
 pub(super) async fn forward(

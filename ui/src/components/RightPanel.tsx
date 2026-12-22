@@ -3,6 +3,7 @@ import {
   Cable,
   Radio,
   Cpu,
+  Eraser,
   FolderTree,
   GitBranch,
   PanelRightClose,
@@ -12,7 +13,6 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
-  Terminal,
   TerminalSquare,
 } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
@@ -24,7 +24,7 @@ import type {
   TerminalStatus,
   WorkspaceInfo,
 } from '../types';
-import { serialTerminalEntries } from '../serialTerminal';
+import { serialHex, serialTerminalEntries } from '../serialTerminal';
 import { GitChangesPanel } from './GitChangesPanel';
 import { ProjectTerminal } from './ProjectTerminal';
 import { ProjectTree } from './ProjectTree';
@@ -47,6 +47,9 @@ function SerialDirection({ direction }: { direction: string }) {
 }
 
 export type RightPanelTab = 'project' | 'changes' | 'terminal' | 'serial';
+
+const serialViews = { direct: ['log', 'hex'], monitor: ['terminal', 'log', 'hex'] } as const;
+type SerialView = typeof serialViews.monitor[number];
 
 interface RightPanelProps {
   lang: Lang;
@@ -141,18 +144,34 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [pausedLogs, setPausedLogs] = useState<SerialSessionStatus['recent_logs'] | null>(null);
 
   const [copied, setCopied] = useState(false);
-  const [monitorView, setMonitorView] = useState<'terminal' | 'log' | 'hex'>('terminal');
-  const view = serialStatus?.virtual_port ? monitorView : 'log';
+  const [views, setViews] = useState<Record<keyof typeof serialViews, SerialView>>({ direct: 'log', monitor: 'terminal' });
+  const sessionMode = serialStatus?.virtual_port ? 'monitor' : 'direct';
+  const view = views[sessionMode];
   const connected = !!serialStatus?.connected;
   const disconnectError = !connected && serialStatus?.disconnect_error;
   const monitoring = connected && !!serialStatus?.virtual_port;
   const direct = connected && !monitoring;
-  const logs = pausedLogs ?? serialStatus?.recent_logs ?? [];
+  const [cleared, setCleared] = useState(() => new Map<string, { session: string; sequence: number }>());
+  const cutoff = serialStatus && cleared.get(serialStatus.workspace_id);
+  const clearedThrough = cutoff && cutoff.session === serialStatus?.session_id ? cutoff.sequence : 0;
+  const logs = useMemo(() => {
+    const entries = pausedLogs ?? serialStatus?.recent_logs ?? [];
+    return clearedThrough ? entries.filter(entry => entry.sequence > clearedThrough) : entries;
+  }, [pausedLogs, serialStatus?.recent_logs, clearedThrough]);
   const visibleLogs = useMemo(
     () => view === 'terminal' && panelMode === 'serial' && !collapsed ? serialTerminalEntries(logs) : logs,
     [view, panelMode, collapsed, logs],
   );
-  const omitted = (logs[logs.length - 1]?.sequence ?? 0) - logs.length;
+  const omitted = (logs[logs.length - 1]?.sequence ?? clearedThrough) - clearedThrough - logs.length;
+  const clearLogs = () => {
+    if (!serialStatus) return;
+    const { workspace_id, session_id, recent_logs } = serialStatus;
+    // Include live events received while the user was reading older rows.
+    const sequence = recent_logs[recent_logs.length - 1]?.sequence;
+    if (sequence == null) return;
+    setCleared(prev => new Map(prev).set(workspace_id, { session: session_id, sequence }));
+    setPausedLogs(null);
+  };
   const occupied = useMemo(() => {
     const notices = new Map<string, string>();
     for (const { port_name, usage } of serialPorts) {
@@ -597,24 +616,21 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           {/* Live Serial Terminal Logs */}
           <div className="flex-1 flex flex-col border-b border-slate-800/80">
         <div className="px-2 py-1.5 bg-slate-900/60 border-b border-slate-800/60 flex flex-wrap items-center gap-1 justify-between text-[11px] text-slate-300">
-          {serialStatus?.virtual_port ? (
-            <div className="flex gap-0.5" role="group" aria-label={t.serialMonitor}>
-              {(['terminal', 'log', 'hex'] as const).map(mode => (
-                <button key={mode} type="button" aria-pressed={view === mode}
-                  title={mode === 'terminal' ? t.serialTerminalHint : undefined}
-                  onClick={() => setMonitorView(mode)}
-                  className="px-1.5 rounded hover:bg-slate-800 aria-pressed:bg-sky-900 aria-pressed:text-sky-100 cursor-pointer">
-                  {mode === 'terminal' ? t.terminalTab : mode === 'log' ? t.serialLog : 'HEX'}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <span className="flex items-center gap-1">
-              <Terminal className="w-3 h-3" />
-              <span>{t.serialMonitor}</span>
-            </span>
-          )}
-          <span>{monitoring ? t.listening : direct ? t.serialReady : t.serialDisconnected}</span>
+          <div className="flex gap-0.5" role="group" aria-label={t.serialMonitor}>
+            {serialViews[sessionMode].map(mode => (
+              <button key={mode} type="button" aria-pressed={view === mode}
+                title={mode === 'terminal' ? t.serialTerminalHint : undefined}
+                onClick={() => setViews(prev => ({ ...prev, [sessionMode]: mode }))}
+                className="px-1.5 py-0.5 rounded hover:bg-slate-800 aria-pressed:bg-sky-900 aria-pressed:text-sky-100 cursor-pointer">
+                {mode === 'terminal' ? t.terminalTab : mode === 'log' ? t.serialLog : 'HEX'}
+              </button>
+            ))}
+          </div>
+          <button type="button" disabled={!logs.length} title={t.serialClearHint} onClick={clearLogs}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer enabled:hover:bg-slate-800 enabled:hover:text-white disabled:opacity-40 disabled:cursor-default">
+            <Eraser className="w-3 h-3" />{t.serialClear}
+          </button>
+          <span className="ml-auto">{monitoring ? t.listening : direct ? t.serialReady : t.serialDisconnected}</span>
         </div>
 
         {disconnectError && (
@@ -643,7 +659,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         >
           {visibleLogs.length === 0 ? (
             <div className="text-slate-400 text-center py-4">
-              {view === 'terminal' ? t.serialTerminalHint : t.serialEmptyHint}
+              {view === 'terminal' ? t.serialTerminalHint : connected ? t.serialWaiting : t.serialEmptyHint}
             </div>
           ) : (
             visibleLogs.map((entry) => (
@@ -652,7 +668,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   {entry.timestamp && serialTime(entry.timestamp)}
                 </span>
                 <SerialDirection direction={entry.direction} />
-                <span className="text-slate-200 whitespace-pre-wrap">{view === 'hex' && entry.hex ? entry.hex : entry.data}</span>
+                <span className="text-slate-200 whitespace-pre-wrap">{view === 'hex' ? serialHex(entry) : entry.data}</span>
               </div>
             ))
           )}

@@ -218,6 +218,9 @@ export interface TranslationMessages {
   serialWriteTimeout: string;
   serialRetry: string;
   serialLatest: string;
+  serialClear: string;
+  serialClearHint: string;
+  serialWaiting: string;
   serialSend: string;
   monitorUnsupported: string;
   virtualPort: string;

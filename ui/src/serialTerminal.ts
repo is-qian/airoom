@@ -5,6 +5,14 @@ const bytesByEntry = new WeakMap<SerialLogEntry, Uint8Array>();
 const encoder = new TextEncoder();
 const MAX_SCREEN_BYTES = 64 * 1024;
 
+export function serialHex(entry: SerialLogEntry) {
+  if (entry.direction !== 'rx' && entry.direction !== 'tx') return entry.data;
+  if (entry.hex != null) return entry.hex;
+  if (entry.data.startsWith('[HEX] ')) return entry.data.slice(6);
+  // Older direct sessions only supplied text.
+  return Array.from(encoder.encode(entry.data), b => b.toString(16).padStart(2, '0')).join(' ').toUpperCase();
+}
+
 function packetBytes(entry: SerialLogEntry) {
   const cached = bytesByEntry.get(entry);
   if (cached) return cached;

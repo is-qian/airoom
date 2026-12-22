@@ -133,6 +133,45 @@
     checkLatest('NEXT');
   }
 
+  async function checkClear(lang, monitoring) {
+    const t = getT(lang);
+    const status = {
+      ...monitor, session_id: lang + monitoring, virtual_port: monitoring ? 'PTY' : null,
+    };
+    const props = { lang, serialStatus: status };
+    await render(props);
+    const logs = host.querySelector('[role=region]');
+    button('HEX').click();
+    await frame();
+    check(logs.textContent.includes('54 45 53 54'), 'Cannot display HEX');
+    if (!monitoring) check(button('TXT'), 'HEX display changed the send mode');
+    logs.scrollTop = 500;
+    await frame();
+    check(button(t.serialLatest), 'Scrolling did not pause');
+    const packet = { ...status.recent_logs[0], sequence: 401, data: '[HEX] 00 FF', hex: undefined };
+    const recent_logs = [...status.recent_logs.slice(1), packet];
+    const updated = { ...status, recent_logs };
+    await render({ lang, serialStatus: updated });
+    button(t.serialClear).click();
+    await frame();
+    check(button(t.serialClear).disabled && !button(t.serialLatest) && logs.textContent === t.serialWaiting,
+      'Clear did not resume live display or left stale data');
+    check(!host.textContent.includes(t.omittedLogs(401)), 'Cleared rows counted as missing');
+    await render({ lang, workspaceId: 'b', serialStatus: { ...status, workspace_id: 'b' } });
+    check(logs.textContent.includes('54 45 53 54'), 'Clear affected another workspace');
+    const next = { ...packet, direction: 'tx', sequence: 402, data: 'AT', hex: '41 54 0D 0A' };
+    await render({ lang, serialStatus: { ...updated, recent_logs: [...recent_logs.slice(1), next] } });
+    check(logs.children.length === 1 && logs.textContent.endsWith('[TX]41 54 0D 0A'),
+      'Lost new data or restored cleared entries');
+    button(t.serialLog).click();
+    await frame();
+    check(logs.children.length === 1 && logs.textContent.endsWith('[TX]AT'), 'Log view ignored clear');
+    await render({ lang, serialStatus: { ...status, session_id: 'new', recent_logs: [{ ...packet, sequence: 1 }] } });
+    button('HEX').click();
+    await frame();
+    check(logs.textContent.endsWith('[TX]00 FF'), 'Replacement session lost binary data');
+  }
+
   try {
     for (const back of [false, true]) {
       await switchWorkspace(false, false, back);
@@ -180,6 +219,7 @@
       for (const width of [240, 320]) {
         for (const height of [480, 520, 560, 600, 640]) await checkLayout(lang, width, height);
       }
+      for (const monitoring of [false, true]) await checkClear(lang, monitoring);
     }
     output.textContent = 'PASS';
   } catch (error) {

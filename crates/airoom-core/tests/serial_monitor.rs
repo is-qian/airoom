@@ -30,6 +30,60 @@ async fn exchange(sender: &mut SerialStream, receiver: &mut SerialStream, bytes:
 }
 
 #[tokio::test]
+async fn direct_logs_preserve_wire_bytes_and_text_labels() {
+    let (events, mut listener) = broadcast::channel(16);
+    let manager = SerialManager::new(events);
+    let (mut device, endpoint) = SerialStream::pair().unwrap();
+    let path = endpoint.name().unwrap();
+    drop(endpoint);
+    manager.open_port("a", &path, 115200, None).await.unwrap();
+    timeout(Duration::from_secs(2), async {
+        manager.write_serial("a", "AT", false, true).await.unwrap();
+        manager
+            .write_serial("a", "00 FF", true, false)
+            .await
+            .unwrap();
+        let mut sent = [0; 6];
+        device.read_exact(&mut sent).await.unwrap();
+        assert_eq!(&sent, b"AT\r\n\x00\xff");
+        let logs = manager.read_recent_logs("a", 2).unwrap();
+        assert_eq!(logs[0].data, "AT");
+        assert_eq!(logs[0].hex.as_deref(), Some("41 54 0D 0A"));
+        assert_eq!(logs[1].data, "[HEX] 00 FF");
+
+        for (bytes, expected) in [
+            (&b"OK\r\n"[..], "4F 4B 0D 0A"),
+            (&b"A\xffB\x00"[..], "41 FF 42 00"),
+        ] {
+            device.write_all(bytes).await.unwrap();
+            let mut hex = String::new();
+            while hex.len() < expected.len() {
+                let RuntimeEvent::SerialLog { entry, .. } = listener.recv().await.unwrap() else {
+                    continue;
+                };
+                if entry.direction != "rx" {
+                    continue;
+                }
+                if !hex.is_empty() {
+                    hex.push(' ');
+                }
+                hex.push_str(
+                    entry
+                        .hex
+                        .as_deref()
+                        .or_else(|| entry.data.strip_prefix("[HEX] "))
+                        .unwrap(),
+                );
+            }
+            assert_eq!(hex, expected);
+        }
+    })
+    .await
+    .unwrap();
+    manager.close_port("a").await;
+}
+
+#[tokio::test]
 async fn binary_and_text_reach_both_endpoints_and_logs() {
     let (manager, mut device, path) = setup();
     let status = manager.start_monitor("a", &path, 115200).await.unwrap();

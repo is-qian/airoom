@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { serialTerminalEntries } from '../src/serialTerminal.ts';
+import { serialHex, serialTerminalEntries } from '../src/serialTerminal.ts';
 import { parseTerminalScreen } from '../src/terminalScreen.ts';
 
 function serialTerminalText(logs) {
@@ -16,6 +16,14 @@ const tx = data => ({ direction: 'tx', data });
 const rx = (data) => ({ direction: 'rx', data });
 const hex = bytes => rx('[HEX] ' + [...bytes].map(b => b.toString(16).padStart(2, '0')).join(' '));
 const packet = text => hex(Buffer.from(text));
+
+test('HEX view uses wire bytes, handles older text entries and preserves system messages', () => {
+  assert.equal(serialHex({ ...tx('AT'), hex: '41 54 0D 0A' }), '41 54 0D 0A');
+  assert.equal(serialHex(rx('[HEX] 00 FF')), '00 FF');
+  assert.equal(serialHex({ ...rx('[HEX] 41'), hex: '5B 48 45 58 5D 20 34 31' }), '5B 48 45 58 5D 20 34 31');
+  assert.equal(serialHex(rx('中\n')), 'E4 B8 AD 0A');
+  assert.equal(serialHex({ direction: 'sys', data: 'Connected' }), 'Connected');
+});
 
 test('monitor displays both command and device echo without OSC 3008', () => {
   const logs = [

@@ -5,6 +5,7 @@ use crate::models::{
 };
 use chrono::Utc;
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -24,7 +25,7 @@ const MAX_LOG_ENTRIES: usize = 300;
 enum SerialActorCmd {
     Write {
         bytes: Vec<u8>,
-        display: String,
+        hex_mode: bool,
         reply: oneshot::Sender<Result<usize>>,
     },
     SetControlLines {
@@ -40,6 +41,20 @@ struct Session {
 }
 
 impl Session {
+    fn log_bytes(&self, direction: &str, bytes: &[u8], text: Option<&str>) {
+        let mut hex = String::with_capacity(bytes.len() * 3);
+        for b in bytes {
+            if !hex.is_empty() {
+                hex.push(' ');
+            }
+            write!(hex, "{b:02X}").unwrap();
+        }
+        match text {
+            Some(text) => self.log(direction, text.into(), Some(hex)),
+            None => self.log(direction, format!("[HEX] {hex}"), None),
+        }
+    }
+
     fn log(&self, direction: &str, data: String, hex: Option<String>) {
         let mut status = self.status.lock().unwrap();
         let entry = SerialLogEntry {
@@ -425,28 +440,21 @@ impl SerialManager {
     ) -> Result<usize> {
         let cmd_tx = self.direct_sender(workspace_id)?;
 
-        let (bytes, display) = if hex_mode {
-            let parsed = parse_hex_bytes(data)?;
-            let hex_disp = parsed
-                .iter()
-                .map(|b| format!("{b:02X}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            (parsed, format!("[HEX] {hex_disp}"))
+        let bytes = if hex_mode {
+            parse_hex_bytes(data)?
         } else {
             let mut text = data.to_string();
             if append_newline && !text.ends_with('\n') {
                 text.push_str("\r\n");
             }
-            let disp = text.trim_end_matches(['\r', '\n']).to_string();
-            (text.into_bytes(), disp)
+            text.into_bytes()
         };
 
         let (reply_tx, reply_rx) = oneshot::channel();
         cmd_tx
             .send(SerialActorCmd::Write {
                 bytes,
-                display,
+                hex_mode,
                 reply: reply_tx,
             })
             .await
@@ -509,13 +517,19 @@ async fn run_serial_actor(
                 if n == 0 {
                     return Err(std::io::ErrorKind::UnexpectedEof.into());
                 }
-                session.log("rx", format_rx_bytes(&buf[..n]), None);
+                let bytes = &buf[..n];
+                session.log_bytes("rx", bytes, rx_text(bytes));
             }
             maybe_cmd = cmd_rx.recv() => {
                 match maybe_cmd {
-                    Some(SerialActorCmd::Write { bytes, display, reply }) => {
+                    Some(SerialActorCmd::Write { bytes, hex_mode, reply }) => {
                         let result = stream.write_all(&bytes).await.map(|_| {
-                            session.log("tx", display, None);
+                            let text = if hex_mode {
+                                None
+                            } else {
+                                std::str::from_utf8(&bytes).ok().map(|s| s.trim_end_matches(['\r', '\n']))
+                            };
+                            session.log_bytes("tx", &bytes, text);
                             bytes.len()
                         }).map_err(|e| AiRoomError::Serial(format!("Write failed: {e}")));
                         let _ = reply.send(result);
@@ -540,22 +554,13 @@ async fn run_serial_actor(
     }
 }
 
-fn format_rx_bytes(bytes: &[u8]) -> String {
-    let lossy = String::from_utf8_lossy(bytes);
-    let printable_ratio = lossy
+fn rx_text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let printable = text
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\r' || *c == '\t')
         .count();
-    if bytes.is_empty() || printable_ratio * 10 >= lossy.chars().count() * 7 {
-        lossy.to_string()
-    } else {
-        let hex = bytes
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        format!("[HEX] {hex}")
-    }
+    (printable * 10 >= text.chars().count() * 7).then_some(text)
 }
 
 fn parse_hex_bytes(input: &str) -> Result<Vec<u8>> {
