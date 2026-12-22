@@ -216,10 +216,90 @@ async fn webhooks_isolate_same_chat_and_event_ids_and_preserve_concurrent_binds(
 }
 
 #[tokio::test]
-async fn approval_cards_require_the_originating_bot_and_bound_chat() {
+async fn bind_in_one_runtime_redirects_the_next_message_in_another() {
+    let tmp = TempDir::new().unwrap();
+    let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+    let server = Arc::new(AppRuntime::with_config_store(store.clone()).unwrap());
+    let snap = server.open_workspace(tmp.path()).unwrap();
+    let ws = &snap.workspace.id;
+    let old = &snap.agents[0].dm_room_id;
+    let new = &snap.agents[1].dm_room_id;
+    for room in [old, new] {
+        server.set_room_paused(ws, room, true).unwrap();
+    }
+    let mut cfg = server.get_global_config().unwrap();
+    cfg.feishu = webhook("a");
+    cfg.feishu.bindings = serde_json::from_value(json!([
+        {"workspace_id":ws, "room_id":old, "chat_id":"shared"}
+    ]))
+    .unwrap();
+    server.save_global_config(cfg.clone()).unwrap();
+    let desktop = Arc::new(AppRuntime::with_config_store(store.clone()).unwrap());
+    let observer = AppRuntime::with_config_store(store).unwrap();
+    let bot = &cfg.feishu;
+    let index = snap.rooms.iter().position(|r| &r.id == new).unwrap() + 1;
+    server
+        .handle_feishu_webhook(event(bot, "bind", &format!("/bind 1:{index}")))
+        .await
+        .unwrap();
+    assert_eq!(server.get_feishu_status().fixed_bindings[0].room_id, *new);
+    desktop
+        .handle_feishu_webhook(event(bot, "after", "after rebind"))
+        .await
+        .unwrap();
+    let received = |room| {
+        desktop
+            .list_messages(ws, room, 10)
+            .unwrap()
+            .iter()
+            .any(|m| m.content == "[飞书] after rebind")
+    };
+    assert!(!received(old));
+    assert!(received(new));
+    assert_eq!(
+        observer.get_feishu_statuses()[0].fixed_bindings[0].room_id,
+        *new
+    );
+    assert_eq!(desktop.get_feishu_status().fixed_bindings[0].room_id, *new);
+}
+
+#[tokio::test]
+async fn unreadable_routes_block_dispatch_until_the_same_event_can_be_retried() {
     let tmp = TempDir::new().unwrap();
     let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
     let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+    let snap = rt.open_workspace(tmp.path()).unwrap();
+    let ws = &snap.workspace.id;
+    let room = &snap.agents[0].dm_room_id;
+    rt.set_room_paused(ws, room, true).unwrap();
+    let mut cfg = rt.get_global_config().unwrap();
+    cfg.feishu = webhook("a");
+    cfg.feishu.default_workspace_id = Some(ws.clone());
+    cfg.feishu.default_room_id = Some(room.clone());
+    let payload = event(&cfg.feishu, "retry", "retry message");
+    rt.save_global_config(cfg).unwrap();
+    let path = rt.global_dir().join("config.json");
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    assert!(rt.handle_feishu_webhook(payload.clone()).await.is_err());
+    assert!(rt.get_feishu_status().last_error.is_some());
+    std::fs::write(&path, saved).unwrap();
+    rt.handle_feishu_webhook(payload).await.unwrap();
+    assert_eq!(
+        rt.list_messages(ws, room, 10)
+            .unwrap()
+            .iter()
+            .filter(|m| m.content == "[飞书] retry message")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn approval_cards_require_the_originating_bot_and_bound_chat() {
+    let tmp = TempDir::new().unwrap();
+    let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+    let rt = Arc::new(AppRuntime::with_config_store(store.clone()).unwrap());
     let snap = rt.open_workspace(tmp.path()).unwrap();
     let mut cfg = rt.get_global_config().unwrap();
     cfg.feishu = webhook("a");
@@ -281,7 +361,18 @@ async fn approval_cards_require_the_originating_bot_and_bound_chat() {
     let mut forged = card(&cfg.feishu, "subscriber");
     forged["event"]["action"]["value"]["chat_id"] = json!("subscriber");
     assert!(rt.handle_feishu_webhook(forged).await.is_err());
+    let other = AppRuntime::with_config_store(store).unwrap();
+    let mut changed = other.get_global_config().unwrap();
+    changed.feishu.bindings[0].room_id = snap.rooms[1].id.clone();
+    other.save_global_config(changed).unwrap();
+    assert!(rt
+        .handle_feishu_webhook(card(&cfg.feishu, "shared"))
+        .await
+        .is_err());
     assert_eq!(db.list_pending_approvals().unwrap().len(), 1);
+    let mut restored = other.get_global_config().unwrap();
+    restored.feishu.bindings[0].room_id = room.clone();
+    other.save_global_config(restored).unwrap();
     rt.handle_feishu_webhook(card(&cfg.feishu, "shared"))
         .await
         .unwrap();
@@ -318,7 +409,7 @@ async fn websocket_dispatch_and_replies_stay_with_the_receiving_bot() {
     timeout(Duration::from_secs(8), async {
         let tmp = TempDir::new().unwrap();
         let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
-        let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+        let rt = Arc::new(AppRuntime::with_config_store(store.clone()).unwrap());
         let api = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let ws = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let mut cfg = rt.get_global_config().unwrap();
@@ -347,6 +438,12 @@ async fn websocket_dispatch_and_replies_stay_with_the_receiving_bot() {
         .await;
         let (stream, _) = ws.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut changed = store.load_global_config().unwrap();
+        changed.additional_feishu_bots[0].bindings = serde_json::from_value(json!([
+            {"workspace_id":"project", "room_id":"updated-room", "chat_id":"shared"}
+        ]))
+        .unwrap();
+        store.save_global_config(&changed).unwrap();
         for (id, mention) in [("other", "bot-a"), ("own", "bot-b")] {
             let mut payload = event(&bot, id, "@bot /help");
             payload["event"]["message"]["chat_type"] = json!("group");
@@ -365,6 +462,7 @@ async fn websocket_dispatch_and_replies_stay_with_the_receiving_bot() {
         let request = respond(&api, json!({"code":0})).await;
         assert!(request.starts_with("POST /open-apis/im/v1/messages"));
         assert!(request.contains(&format!("Bearer {token}")));
+        assert!(request.contains("project / updated-room"));
         let statuses = rt.get_feishu_statuses();
         assert!(statuses[0].last_event_at.is_none());
         assert!(statuses[1].connected && statuses[1].last_event_at.is_some());
@@ -510,6 +608,42 @@ async fn rooms_browses_projects_then_lists_and_binds_their_conversations() {
             rt.get_feishu_status().fixed_bindings[0].room_id,
             first.rooms[0].id
         );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn outbound_notices_follow_external_rebind_without_an_inbound_event() {
+    timeout(Duration::from_secs(8), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store.clone()).unwrap());
+        let snap = rt.open_workspace(tmp.path()).unwrap();
+        let ws = &snap.workspace.id;
+        let old = &snap.agents[0].dm_room_id;
+        let new = &snap.agents[1].dm_room_id;
+        for room in [old, new] {
+            rt.set_room_paused(ws, room, true).unwrap();
+        }
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("a");
+        cfg.feishu.forward_user_messages = true;
+        cfg.feishu.bindings = serde_json::from_value(json!([
+            {"workspace_id":ws, "room_id":old, "chat_id":"shared"}
+        ]))
+        .unwrap();
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        cfg.feishu.bindings[0].room_id = new.clone();
+        store.save_global_config(&cfg).unwrap();
+        rt.send_message(ws, old, "old target", None).await.unwrap();
+        rt.send_message(ws, new, "new target", None).await.unwrap();
+        let (chat, body) = receive_notice(&api).await;
+        assert_eq!(chat, "shared");
+        assert!(body.contains("new target"));
+        assert!(timeout(Duration::from_millis(150), api.accept())
+            .await
+            .is_err());
     })
     .await
     .unwrap();

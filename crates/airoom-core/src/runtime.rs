@@ -79,12 +79,29 @@ impl AppRuntime {
         self.feishu_bots.write().unwrap().start(self);
     }
 
+    pub(crate) fn refresh_feishu_bots(&self) -> Result<()> {
+        // Serialize the read with local saves so an older snapshot cannot win.
+        let mut bots = self.feishu_bots.write().unwrap();
+        if let Some(cfg) = self.config_store.load_if_feishu_changed(bots.revision)? {
+            FeishuBots::validate(&cfg)?;
+            bots.reconcile(self, &cfg);
+        }
+        Ok(())
+    }
+
     pub fn get_feishu_status(&self) -> FeishuStatus {
-        self.feishu_bots.read().unwrap().primary().get_status()
+        self.get_feishu_statuses().remove(0)
     }
 
     pub fn get_feishu_statuses(&self) -> Vec<FeishuStatus> {
-        self.feishu_bots.read().unwrap().statuses()
+        let refresh = self.refresh_feishu_bots();
+        let mut statuses = self.feishu_bots.read().unwrap().statuses();
+        if let Err(err) = refresh {
+            for status in &mut statuses {
+                status.last_error = Some(err.to_string());
+            }
+        }
+        statuses
     }
 
     pub async fn test_feishu_connection(&self, cfg: FeishuConfig) -> Result<FeishuStatus> {
@@ -95,6 +112,7 @@ impl AppRuntime {
         self: &Arc<Self>,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value> {
+        self.refresh_feishu_bots()?;
         let bot = self.feishu_bots.read().unwrap().webhook(&payload)?;
         bot.handle_webhook_payload(self, payload).await
     }
@@ -197,7 +215,10 @@ impl AppRuntime {
             bot.verification_token = bot.verification_token.trim().to_string();
         }
         FeishuBots::validate(&cfg)?;
-        self.config_store.save_global_config(&cfg)?;
+        let cfg = self.config_store.update_global_config(|current| {
+            *current = cfg;
+            Ok(())
+        })?;
         bots.reconcile(self, &cfg);
         Ok(())
     }

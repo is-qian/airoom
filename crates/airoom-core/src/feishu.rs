@@ -235,6 +235,7 @@ struct FragmentBuffer {
 }
 
 pub(crate) struct FeishuBots {
+    pub(crate) revision: u64,
     managers: Vec<Arc<FeishuManager>>,
     runtime: Option<Weak<AppRuntime>>,
     reactor: Option<tokio::runtime::Handle>,
@@ -243,6 +244,7 @@ pub(crate) struct FeishuBots {
 impl FeishuBots {
     pub fn new(cfg: &GlobalConfig) -> Self {
         Self {
+            revision: cfg.feishu_bindings_revision,
             managers: cfg
                 .feishu_bots()
                 .cloned()
@@ -316,6 +318,7 @@ impl FeishuBots {
     }
 
     pub fn reconcile(&mut self, rt: &AppRuntime, cfg: &GlobalConfig) {
+        self.revision = cfg.feishu_bindings_revision;
         let mut previous = std::mem::take(&mut self.managers);
         let mut added = Vec::new();
         for bot in cfg.feishu_bots() {
@@ -339,10 +342,6 @@ impl FeishuBots {
 
     pub fn statuses(&self) -> Vec<FeishuStatus> {
         self.managers.iter().map(|mgr| mgr.get_status()).collect()
-    }
-
-    pub fn primary(&self) -> Arc<FeishuManager> {
-        Arc::clone(&self.managers[0])
     }
 
     pub fn webhook(&self, payload: &Value) -> Result<Arc<FeishuManager>> {
@@ -466,6 +465,14 @@ impl FeishuManager {
 
     pub(crate) fn is_current(&self, cfg: &FeishuConfig) -> bool {
         cfg.enabled && !self.cancel.is_cancelled() && self.same_connection(cfg)
+    }
+
+    fn refresh_routes(&self, rt: &AppRuntime) -> bool {
+        if let Err(err) = rt.refresh_feishu_bots() {
+            self.status.write().unwrap().last_error = Some(err.to_string());
+            return false;
+        }
+        !self.cancel.is_cancelled()
     }
 
     fn same_connection(&self, cfg: &FeishuConfig) -> bool {
@@ -781,7 +788,9 @@ impl FeishuManager {
                                         let Some(rt) = rt.upgrade() else { return Ok(()) };
                                         let mgr = Arc::clone(self);
                                         tokio::spawn(async move {
-                                            let _ = mgr.process_inbound_payload(&rt, json_val).await;
+                                            if mgr.refresh_routes(&rt) {
+                                                let _ = mgr.process_inbound_payload(&rt, json_val).await;
+                                            }
                                         });
                                     }
                                 }
@@ -891,10 +900,9 @@ impl FeishuManager {
                     trace_id,
                     status,
                 } => {
-                    let enabled = self.config.read().unwrap().forward_progress;
                     let phase = match status.as_str() {
-                        "idle" if running.remove(&trace_id) && enabled => "本轮执行结束",
-                        "thinking" if enabled && running.insert(trace_id.clone()) => "开始执行",
+                        "idle" if running.remove(&trace_id) => "本轮执行结束",
+                        "thinking" if running.insert(trace_id.clone()) => "开始执行",
                         _ => continue,
                     };
                     let Some(rt) = runtime.upgrade() else { break };
@@ -913,10 +921,7 @@ impl FeishuManager {
                 RuntimeEvent::MessageUpdated {
                     workspace_id,
                     message,
-                } if message.sender_kind == SenderKind::Agent
-                    && !message.tool_calls.is_empty()
-                    && self.config.read().unwrap().forward_progress =>
-                {
+                } if message.sender_kind == SenderKind::Agent && !message.tool_calls.is_empty() => {
                     tool_updates.retain(|_, at| at.elapsed() < Duration::from_secs(30));
                     if tool_updates.contains_key(&message.id) {
                         continue;
@@ -945,6 +950,10 @@ impl FeishuManager {
                 ),
                 _ => continue,
             };
+            let Some(rt) = runtime.upgrade() else { break };
+            if !self.refresh_routes(&rt) {
+                continue;
+            }
             let chats = self.chat_ids_for_room(&ws_id, &room_id, Some(&notice));
             if chats.is_empty() {
                 continue;
@@ -981,6 +990,9 @@ impl FeishuManager {
             })
             .unwrap_or_else(|| format!("{ws_id} / {room_id}"));
         for chat_id in chats {
+            if !self.refresh_routes(rt) {
+                return;
+            }
             if !self
                 .chat_ids_for_room(&ws_id, &room_id, Some(&notice))
                 .contains(&chat_id)
@@ -2223,7 +2235,10 @@ mod tests {
             })
             .unwrap();
         drop(events);
-        manager.collect_notices(&Weak::new(), rx, tx).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::config::ConfigStore::with_global_dir(tmp.path().into()).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+        manager.collect_notices(&Arc::downgrade(&rt), rx, tx).await;
         let first = deliveries.recv().await.unwrap();
         assert!(
             matches!(&first.notice, Notice::Progress(text) if text == "agent · 本轮已调用工具 1 次")

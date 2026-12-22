@@ -84,6 +84,24 @@ impl ConfigStore {
         self.read_global_config()
     }
 
+    pub(crate) fn load_if_feishu_changed(&self, revision: u64) -> Result<Option<GlobalConfig>> {
+        #[derive(serde::Deserialize)]
+        struct Revision {
+            #[serde(default)]
+            feishu_bindings_revision: u64,
+        }
+
+        // Skip full config deserialization and migrations on unchanged routes.
+        let raw = {
+            let _lock = self.lock_global_config()?;
+            fs::read(self.global_config_path())?
+        };
+        if serde_json::from_slice::<Revision>(&raw)?.feishu_bindings_revision == revision {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_slice(&raw)?))
+    }
+
     fn read_global_config(&self) -> Result<GlobalConfig> {
         let path = self.global_config_path();
         if !path.exists() {
