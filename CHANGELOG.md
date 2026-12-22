@@ -2,10 +2,18 @@
 
 [English guide](docs/guide.md) · [中文使用指南](docs/guide_zh.md) · [Releases](https://github.com/is-qian/airoom/releases)
 
-## [Unreleased]
+## [v1.0.6] - 2026-12-22
 
+**升级提醒** 使用同一份飞书配置的桌面端、独立服务端和 SSH 服务端都需要升级并重启，避免旧进程继续向之前绑定的对话转发消息。
+
+### 更新亮点 / Highlights
+- 飞书和 Lark 支持接收图片、富文本配图和文件。附件保存在目标项目中，聊天里可预览图片、复制文件相对路径。请为机器人开启读取消息资源的权限。
+- 串口直连后可随时切换日志和 HEX 显示，收发数据保留原始字节。直连和监听模式都能清空当前窗口的记录，保持连接并保留 AI 可读取的日志。
 - 在本地桌面端右键项目目录、文件或空白处，选择「在文件浏览器中打开」。支持当前群聊的 Git 工作树，SSH 和网页窗口隐藏该选项。
-- On the local desktop, right-click a file, folder or empty space in the project tree and choose **Open in File Manager**. It follows the active Git worktree and is hidden in SSH and browser windows.
+
+### 问题修复 / Fixes
+- 修复多个进程共用飞书配置时，执行 `/bind` 后消息仍可能发到旧对话的问题。通知转发与审批卡片也会检查最新绑定。
+- 修复 BMAD 测试阶段重复要求确认的问题，并明确串口操作的审批提示。
 
 ## [v1.0.5] - 2026-12-19
 

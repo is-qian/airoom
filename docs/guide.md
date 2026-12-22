@@ -59,7 +59,7 @@ If a CLI is missing, check its version in a terminal on the execution host. The 
 2. Open a changed file in **Diff**, click a line and select **Add Note**. Choose an agent, then **Insert to Input** to edit your request or **Send to AI** to send it directly.
 3. Review the updated diff, rerun the relevant tests and commit or merge when ready. Check the directory in an existing terminal before running commands. Use **Switch Terminal to Worktree** when needed.
 
-In **Project Files**, preview files, upload by dragging, or right-click to insert a relative path into chat. **Unreleased on main** — **Open in File Manager** opens a folder or reveals a file in its parent directory on the local desktop. It follows the current worktree and is hidden in SSH and browser windows.
+In **Project Files**, preview files, upload by dragging, or right-click to insert a relative path into chat. Starting with v1.0.6, right-click and choose **Open in File Manager** to open a folder or reveal a file in its parent directory on the local desktop. It follows the current worktree and is hidden in SSH and browser windows.
 
 ## Remote SSH
 

@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "airoom"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "airoom-core",
  "anyhow",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "airoom-core"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "airoom-server"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "airoom-core",
  "clap",
