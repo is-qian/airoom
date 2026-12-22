@@ -849,10 +849,13 @@ impl RoomOrchestrator {
                     m.content.push_str(trimmed);
                 }
                 m.tool_calls = accumulated_tool_records.clone();
+                if let Some(task) = task.filter(|_| completion.tool_calls.is_empty()) {
+                    task.annotate_serial_result(&mut m.content, &m.tool_calls);
+                }
                 self.db.update_message(&m)?;
                 m
             } else {
-                let m = Message {
+                let mut m = Message {
                     id: msg_id_for_stream.clone(),
                     room_id: room.id.clone(),
                     sender_kind: SenderKind::Agent,
@@ -864,6 +867,9 @@ impl RoomOrchestrator {
                     reply_to_id: None,
                     created_at: Utc::now().to_rfc3339(),
                 };
+                if let Some(task) = task.filter(|_| completion.tool_calls.is_empty()) {
+                    task.annotate_serial_result(&mut m.content, &m.tool_calls);
+                }
                 if stream_created {
                     self.db.update_message(&m)?;
                 } else {
@@ -1540,6 +1546,9 @@ impl RoomOrchestrator {
         }
 
         msg.content = completion.content;
+        if let Some(task) = task {
+            task.annotate_serial_result(&mut msg.content, &msg.tool_calls);
+        }
         if stream_created {
             self.db.update_message(&msg)?;
         } else {

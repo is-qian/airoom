@@ -559,6 +559,7 @@ export interface BmadSpec {
   members: string[];
   auto_fix_limit: number;
 }
+export type BmadTestWait = 'serial_access' | 'serial_not_opened' | 'serial_error' | 'device_evidence' | 'repeated';
 export interface BmadTask {
   id: string;
   room_id: string;
@@ -571,7 +572,7 @@ export interface BmadTask {
   demo: boolean;
   evidence: string[];
   error: string;
-  reports: { revision: number; stage: BmadStage; author: string; content: string }[];
+  reports: { revision: number; stage: BmadStage; author: string; content: string; decision?: boolean; test_wait?: BmadTestWait }[];
 }
 export type BmadAction =
   | { action: 'create' | 'edit'; spec: BmadSpec }

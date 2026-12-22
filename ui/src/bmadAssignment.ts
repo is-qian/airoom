@@ -1,5 +1,17 @@
 import { exceedsBmadLimits, roleStages, type Recommendation } from './taskBrief.ts';
-import type { Agent, BmadFlow, BmadSpec, BmadStage, ExtraStage } from './types';
+import type { Agent, BmadFlow, BmadSpec, BmadStage, BmadTask, ExtraStage } from './types';
+
+export function testFollowUp(task: BmadTask | undefined, note: string) {
+  if (task?.status !== 'awaiting_user') return;
+  const report = task.reports[task.reports.length - 1];
+  const wait = report?.test_wait;
+  if (!wait || report.stage !== 'test' || report.revision !== task.revision) return;
+  if (wait === 'serial_access' && task.spec.test_serial) return;
+  const previous = task.reports[task.reports.length - 2];
+  const repeated = previous?.decision !== undefined && previous.stage === 'test'
+    && previous.revision === task.revision && previous.content.replace(/^[^。]*。/, '').trim() === note.trim();
+  return { wait, valid: !!note.trim() && !repeated };
+}
 
 export const stages: Record<BmadFlow, BmadStage[]> = {
   feature: ['analyze', 'design', 'build', 'test', 'review'],

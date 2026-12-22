@@ -257,7 +257,14 @@ pub async fn execute_tool(
                 return Err(AiRoomError::Permission("Agent lacks serial permission".into()));
             }
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(40) as usize;
-            let logs = serial_manager.read_recent_logs(workspace_id, limit)?;
+            let logs = serial_manager.read_recent_logs(workspace_id, limit).map_err(|err| {
+                match err {
+                    AiRoomError::Serial(detail) => AiRoomError::Serial(format!(
+                        "{detail}. Reading logs does not request approval. Opening a connection requires serial_open. Verify the target, baud rate and permissions first."
+                    )),
+                    other => other,
+                }
+            })?;
             Ok(serde_json::to_string_pretty(&logs)?)
         }
         "serial_write" => {

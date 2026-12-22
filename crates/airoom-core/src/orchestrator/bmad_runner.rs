@@ -48,6 +48,7 @@ impl RoomOrchestrator {
         let mut tasks = self.db.bmad_tasks(room_id)?;
         if let Some(task) = tasks.first_mut() {
             task.restore_legacy_block();
+            task.restore_test_wait();
         }
         if let Some(task) = tasks.first_mut().filter(|t| t.status == Status::Running) {
             if let Some(_lock) = self.task_lock(task)? {
@@ -239,7 +240,9 @@ impl RoomOrchestrator {
                         task.status = Status::Blocked;
                         task.error = "工具操作被拒绝，请检查后再继续。".into();
                     }
-                    Ok(Some(msg)) => task.finish(msg.sender_name, &msg.content),
+                    Ok(Some(msg)) => {
+                        task.finish_with_tools(msg.sender_name, &msg.content, &msg.tool_calls)
+                    }
                     Ok(None) => {
                         task.status = Status::Blocked;
                         task.error = "成员未交付报告或本轮被取消，请检查后重试。".into();

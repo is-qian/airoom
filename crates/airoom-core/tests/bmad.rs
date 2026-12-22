@@ -580,6 +580,50 @@ fn serial_confirmation_resumes_the_requesting_stage_without_rework() {
 }
 
 #[test]
+fn repeated_test_question_needs_new_input_and_keeps_the_current_build() {
+    let mut plan = spec("developer");
+    plan.flow = Flow::Fix;
+    plan.members = ["developer", "tester", "reviewer"]
+        .map(String::from)
+        .to_vec();
+    let mut task = Task::new("group", plan);
+    task.apply(Action::Start).unwrap();
+    task.finish("Amelia".into(), "Build A17\n[BMAD_OK]");
+    let respond = |note: &str| Action::Respond {
+        approved: true,
+        note: note.into(),
+    };
+    for round in 1..=3 {
+        task.finish("Bob".into(), &format!(
+            "Round {round}\n{}\nRegression passed A17\n### 待用户确认\nWhich target?\n[BMAD_CONFIRM]",
+            "x".repeat(5000)
+        ));
+        assert_eq!(task.status, Status::AwaitingUser);
+        task = serde_json::from_value(serde_json::to_value(&task).unwrap()).unwrap();
+        if round > 1 {
+            let before = serde_json::to_value(&task).unwrap();
+            assert!(task.apply(respond("  ")).is_err());
+            assert_eq!(before, serde_json::to_value(&task).unwrap());
+        }
+        if round == 3 {
+            assert!(task.apply(respond("device A")).is_err());
+        }
+        task.apply(respond(
+            ["", "device A", "device B, A17 deployed"][round - 1],
+        ))
+        .unwrap();
+    }
+    let prompt = task.prompt();
+    assert!(prompt.contains("Build A17") && prompt.contains("device B, A17 deployed"));
+    assert!(prompt.contains("Regression passed A17"));
+    assert_eq!((task.step, task.revision), (1, 1));
+    task.finish("Bob".into(), "Verified\n[BMAD_OK]");
+    assert_eq!(task.stage(), airoom_core::bmad::Stage::Review);
+    task.finish("Carol".into(), "Reviewed\n[BMAD_OK]");
+    assert_eq!(task.status, Status::Acceptance);
+}
+
+#[test]
 fn serial_grants_are_independent_and_old_tasks_never_gain_build_access() {
     let mut plan = spec("developer");
     plan.flow = Flow::Fix;
@@ -627,10 +671,8 @@ async fn codex_serial_requires_stage_permission_and_each_write_needs_approval() 
 }
 
 #[cfg(target_os = "linux")]
-async fn check_codex_serial(build: bool, sandboxed: bool) {
+fn codex_runtime(temp: &tempfile::TempDir, sandboxed: bool) -> AppRuntime {
     use std::os::unix::fs::PermissionsExt;
-    use tokio::io::AsyncReadExt;
-    let temp = tempfile::tempdir().unwrap();
     let store = ConfigStore::with_global_dir(temp.path().join("config")).unwrap();
     let mut cfg = store.load_global_config().unwrap();
     let script = temp.path().join("codex_stub");
@@ -665,7 +707,20 @@ for line in sys.stdin:
                     "threadId":"thread","turnId":"turn","itemId":str(i),
                     "command":"echo " + str(i),"availableDecisions":["accept","decline"]})
                 assert json.loads(next(sys.stdin))["result"]["decision"] == "accept"
-        if tools:
+        if tools and "Serial recovery scenario" in json.dumps(msg):
+            resume = "target test-port at 115200" in json.dumps(msg)
+            tool = "serial_open" if resume else "serial_read_logs"
+            args = {"port_name":"test-port","baud_rate":115200} if resume else {}
+            send(id=4, method="item/tool/call", params={"tool":tool,"arguments":args,
+                "threadId":"thread","turnId":"turn","callId":"call"})
+            result = json.loads(next(sys.stdin))["result"]
+            assert result["success"] == resume
+            if not resume:
+                assert "serial_open" in result["contentItems"][0]["text"]
+                send(method="item/agentMessage/delta", params={"delta":"Open approval pending\n[BMAD_CONFIRM]"})
+                send(method="turn/completed", params={"turn":{"status":"completed"}})
+                break
+        elif tools:
             assert not review
             assert tools == {"serial_list_ports","serial_open","serial_read_logs","serial_write","serial_set_control_lines"}
             send(id=4, method="item/tool/call", params={"tool":"serial_write","arguments":{"data":"PING"},
@@ -700,7 +755,92 @@ for line in sys.stdin:
         .into();
     }
     store.save_global_config(&cfg).unwrap();
-    let rt = AppRuntime::with_config_store(store).unwrap();
+    AppRuntime::with_config_store(store).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn serial_log_failure_cannot_create_a_phantom_approval_or_restart_without_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let rt = codex_runtime(&temp, false);
+    let snap = rt.open_workspace(temp.path()).unwrap();
+    let ws = &snap.workspace.id;
+    let room = snap
+        .rooms
+        .iter()
+        .find(|r| r.kind == RoomKind::Group)
+        .unwrap();
+    let id = &room.id;
+    let mut plan = spec("developer");
+    plan.goal = "Serial recovery scenario".into();
+    plan.flow = Flow::Fix;
+    plan.members = room.member_ids[1..].to_vec();
+    plan.test_serial = true;
+    let mut task = Task::new(id, plan);
+    task.apply(Action::Start).unwrap();
+    task.finish("Amelia".into(), "Build ready\n[BMAD_OK]");
+    task.apply(Action::Pause).unwrap();
+    let db = WorkspaceDb::open(
+        &ConfigStore::workspace_db_path(&snap.workspace.path),
+        &[],
+        4,
+        "en",
+    )
+    .unwrap();
+    db.save_bmad_task(&mut task).unwrap();
+    let mut events = rt.subscribe();
+    rt.bmad_command(ws, id, command(&task, Action::Start))
+        .unwrap();
+    let waiting = wait_for(&rt, ws, id, Status::AwaitingUser).await;
+    let data = serde_json::to_value(&waiting).unwrap();
+    assert_eq!(data["reports"][1]["test_wait"], "serial_not_opened");
+    assert!(data["reports"][1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("未调用 serial_open"));
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, RuntimeEvent::ApprovalRequested { .. }));
+    }
+    let respond = |note: &str| {
+        command(
+            &waiting,
+            Action::Respond {
+                approved: true,
+                note: note.into(),
+            },
+        )
+    };
+    assert!(rt.bmad_command(ws, id, respond(" ")).is_err());
+    assert_eq!(rt.bmad_tasks(ws, id).unwrap()[0].version, waiting.version);
+
+    let (host, _device) = tokio_serial::SerialStream::pair().unwrap();
+    rt.serial_manager()
+        .install_stream(ws, "test-port", 115200, None, host)
+        .unwrap();
+    rt.bmad_command(ws, id, respond("target test-port at 115200"))
+        .unwrap();
+    let request = next_approval(&mut events).await;
+    assert_eq!(request.tool_name, "serial_open");
+    assert_eq!(request.agent_name, "Bob");
+    assert_eq!(request.arguments["port_name"], "test-port");
+    rt.resolve_approval(ws, &request.id, true).unwrap();
+    let final_task = wait_for(&rt, ws, id, Status::Acceptance).await;
+    assert_eq!(final_task.revision, 1);
+    assert_eq!(
+        serde_json::to_value(&final_task).unwrap()["reports"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    rt.close_serial_port(ws).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn check_codex_serial(build: bool, sandboxed: bool) {
+    use tokio::io::AsyncReadExt;
+    let temp = tempfile::tempdir().unwrap();
+    let rt = codex_runtime(&temp, sandboxed);
     let snap = rt.open_workspace(temp.path()).unwrap();
     let ws = &snap.workspace.id;
     let room = snap

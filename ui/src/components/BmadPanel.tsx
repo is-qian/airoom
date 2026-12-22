@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Circle, ClipboardList, LoaderCircle, Pause, X } from 'lucide-react';
-import { assignment, initialSpec, recommendedSpec, serialSettings, taskStages } from '../bmadAssignment';
+import { assignment, initialSpec, recommendedSpec, serialSettings, taskStages, testFollowUp } from '../bmadAssignment';
 import { BmadFields, SerialFields, bmadLabels, button, field } from './BmadFields';
 import { api } from '../api';
 import { bmadStatuses, needsBmadAction } from '../bmadNotifications';
@@ -157,6 +157,14 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
     ? stage === 'test' ? tr('按照测试报告修复全部问题', 'Address all test failures')
       : tr('按照审查意见全部修复', 'Address all review comments')
     : '');
+  const followUp = testFollowUp(task, reason);
+  const waitHint = followUp && {
+    serial_access: tr('请开启测试串口权限，或补充人工验证结果。', 'Enable test serial access or provide manual verification results.'),
+    serial_not_opened: tr('本轮未申请打开串口。请填写目标端口和波特率，或在串口面板连接后补充结果。', 'No open request was made. Enter the target port and baud rate, or connect in the serial panel and report the result.'),
+    serial_error: tr('串口操作失败。请核对工具错误并补充处理结果。', 'Serial operation failed. Check the tool error and describe what changed.'),
+    device_evidence: tr('请补充已部署的固件版本、设备日志或现场观察结果。', 'Provide the deployed firmware version, device logs or observations.'),
+    repeated: tr('验收问题已答复过。请补充变化的条件或新证据，避免重复测试。', 'This check already received a reply. Describe changed conditions or new evidence to avoid repeating it.'),
+  }[followUp.wait];
   const isDemo = form || task?.status === 'ready' ? demo : task?.demo;
   const showPanel = () => { setHistoryId(''); setOpen(true); };
   const newTask = tr('新建任务', 'New task');
@@ -229,14 +237,17 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
               </div>}
               {awaiting && <section className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-3 leading-5">
                 <h4 className="font-semibold text-amber-200">{statuses.awaiting_user} · {stage && labels[stage]}</h4>
+                {waitHint && <p className="text-amber-200">{waitHint}</p>}
                 {heading > 0 && <details>
                   <summary className="text-sky-200 cursor-pointer">{tr('查看前文与预览说明', 'Show preview details')}</summary>
                   <div className="whitespace-pre-wrap max-h-60 overflow-y-auto">{question.slice(0, heading)}</div>
                 </details>}
                 <div className="whitespace-pre-wrap max-h-72 overflow-y-auto">{heading >= 0 ? question.slice(heading).replace(/^.*\n/, '') : question}</div>
                 <textarea className={field} rows={2} maxLength={4000} value={reason} onChange={e => setReasonDraft(e.target.value)}
-                  placeholder={tr('补充意见（选填），要求修改时请说明具体内容', 'Optional comment, required for changes')} />
-                <p className="text-slate-400">{tr('确认后由当前阶段负责人继续。要求修改会将意见发回本阶段，再次等待确认。', 'Continue the current stage or request changes for another confirmation.')}</p>
+                  placeholder={followUp ? tr('补充新信息、验证证据或具体修改意见', 'Add new information, evidence or specific changes') : tr('补充意见（选填），要求修改时请说明具体内容', 'Optional comment, required for changes')} />
+                <p className="text-slate-400">{followUp
+                  ? tr('继续验收不会代替操作审批或自动刷写固件。请勿重复提交上次答复。', 'Resuming does not grant tool approval or flash firmware. Provide a new reply.')
+                  : tr('确认后由当前阶段负责人继续。要求修改会将意见发回本阶段，再次等待确认。', 'Continue the current stage or request changes for another confirmation.')}</p>
               </section>}
               {task.spec.flow !== 'review' && <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
                 <span>{tr('自动返工', 'Automatic rework')}</span>
@@ -302,10 +313,10 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
               </button> : <>
                 <button className={secondary} onClick={() => edit(task)}>{tr('修改需求与分工', 'Edit task')}</button>
                 {awaiting ? <>
-                  <button className={secondary} disabled={room.is_paused || mixed || !reason.trim()}
+                  <button className={secondary} disabled={room.is_paused || mixed || !reason.trim() || followUp?.valid === false}
                     onClick={() => act({ action: 'respond', approved: false, note: reason })}>{tr('要求修改', 'Request changes')}</button>
-                  <button className={primary} disabled={room.is_paused || mixed}
-                    onClick={() => act({ action: 'respond', approved: true, note: reason })}>{tr('确认并继续执行', 'Confirm and continue')}</button>
+                  <button className={primary} disabled={room.is_paused || mixed || followUp?.valid === false}
+                    onClick={() => act({ action: 'respond', approved: true, note: reason })}>{followUp ? tr('补充并继续验收', 'Submit and resume testing') : tr('确认并继续执行', 'Confirm and continue')}</button>
                 </> : pending ? <button className={primary} disabled={!!records || !task.evidence.every(e => e.trim())} onClick={() => act({ action: 'accept' })}>
                   {task.demo ? tr('完成演示', 'Finish demo') : tr('确认验收', 'Accept')}
                 </button> : task.status !== 'changes' && <button className={primary} disabled={room.is_paused || mixed}

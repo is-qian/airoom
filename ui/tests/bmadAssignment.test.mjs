@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { initialSpec, assignment, taskStages } from '../src/bmadAssignment.ts';
+import { initialSpec, assignment, taskStages, testFollowUp } from '../src/bmadAssignment.ts';
 
 const agent = (id, role, skill_ids = [], provider_id = 'real') => ({ id, role, skill_ids, provider_id });
 const team = [
@@ -99,4 +99,29 @@ test('build and test serial grants have separate defaults and never cross stages
   }
   assert.deepEqual(access({ ...initialSpec(people, 'review', ''), ...both }), neither);
   assert.deepEqual(access({ flow: 'fix', members: ['Amelia', 'Carol'], ...both }), neither);
+});
+
+test('test follow-up requires new input without blocking a newly granted serial permission', () => {
+  const task = {
+    status: 'awaiting_user', revision: 2, spec: { test_serial: true },
+    reports: [
+      { stage: 'test', revision: 2, decision: true, content: '用户确认并继续。target A' },
+      { stage: 'test', revision: 2, test_wait: 'serial_not_opened' },
+    ],
+  };
+  for (const wait of ['serial_not_opened', 'serial_error', 'device_evidence', 'repeated']) {
+    task.reports[1].test_wait = wait;
+    assert.deepEqual(testFollowUp(task, ' '), { wait, valid: false });
+    assert.equal(testFollowUp(task, ' target A ').valid, false);
+    assert.equal(testFollowUp(task, 'target B').valid, true);
+  }
+  task.reports[1].test_wait = 'serial_access';
+  assert.equal(testFollowUp(task, ''), undefined);
+  task.spec.test_serial = false;
+  assert.equal(testFollowUp(task, '').valid, false);
+  task.status = 'acceptance';
+  assert.equal(testFollowUp(task, ''), undefined);
+  task.status = 'awaiting_user';
+  task.revision++;
+  assert.equal(testFollowUp(task, ''), undefined);
 });
