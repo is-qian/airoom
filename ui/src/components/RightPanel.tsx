@@ -302,202 +302,24 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
   const roomMembers = room ? agents.filter((a) => room.member_ids.includes(a.id)) : [];
 
-  if (collapsed) {
-    return (
-      <aside className="w-11 shrink-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col items-center py-2.5 gap-2 overflow-y-auto">
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          title={t.expandRightPanel}
-          className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer transition-colors"
-        >
-          <PanelRightOpen className="w-4 h-4" />
-        </button>
-        <div className="w-6 h-px bg-slate-800" />
-        <button
-          type="button"
-          onClick={() => {
-            setPanelMode('project');
-            onToggleCollapse();
-          }}
-          title={t.projectDirectory}
-          className={`w-8 flex flex-col items-center gap-1.5 py-2 px-1 rounded-lg cursor-pointer transition-colors ${
-            panelMode === 'project'
-              ? 'bg-slate-800/80 text-blue-300 border border-blue-500/30'
-              : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
-          }`}
-        >
-          <FolderTree className="w-4 h-4 text-blue-400 shrink-0" />
-          <span
-            className="text-[11px] tracking-wider select-none"
-            style={{ writingMode: 'vertical-rl' }}
-          >
-            {t.projectDirectory}
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setPanelMode('changes');
-            onToggleCollapse();
-          }}
-          title={t.worktreeSectionTitle}
-          className={`w-8 flex flex-col items-center gap-1.5 py-2 px-1 rounded-lg cursor-pointer transition-colors ${
-            panelMode === 'changes'
-              ? 'bg-slate-800/80 text-violet-300 border border-violet-500/30'
-              : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
-          }`}
-        >
-          <GitBranch className="w-4 h-4 text-violet-400 shrink-0" />
-          <span
-            className="text-[11px] tracking-wider select-none"
-            style={{ writingMode: 'vertical-rl' }}
-          >
-            {t.gitChangesTab}
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setPanelMode('terminal');
-            onToggleCollapse();
-          }}
-          title={t.terminalTitle}
-          className={`w-8 flex flex-col items-center gap-1.5 py-2 px-1 rounded-lg cursor-pointer transition-colors ${
-            panelMode === 'terminal'
-              ? 'bg-slate-800/80 text-sky-300 border border-sky-500/30'
-              : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
-          }`}
-        >
-          <TerminalSquare
-            className={`w-4 h-4 shrink-0 ${
-              terminalStatus?.running ? 'text-sky-400' : 'text-slate-400'
-            }`}
-          />
-          {terminalStatus?.running && (
-            <span className="w-2 h-2 rounded-full bg-sky-400" />
-          )}
-          <span
-            className="text-[11px] tracking-wider select-none"
-            style={{ writingMode: 'vertical-rl' }}
-          >
-            {t.terminalTab}
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setPanelMode('serial');
-            onToggleCollapse();
-          }}
-          title={t.serialWorkbench}
-          className={`w-8 flex flex-col items-center gap-1.5 py-2 px-1 rounded-lg cursor-pointer transition-colors ${
-            panelMode === 'serial'
-              ? 'bg-slate-800/80 text-emerald-300 border border-emerald-500/30'
-              : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
-          }`}
-        >
-          <Cable
-            className={`w-4 h-4 shrink-0 ${
-              serialStatus?.connected ? 'text-emerald-400' : 'text-slate-400'
-            }`}
-          />
-          {serialStatus?.connected && (
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          )}
-          <span
-            className="text-[11px] tracking-wider select-none"
-            style={{ writingMode: 'vertical-rl' }}
-          >
-            {t.serialTool}
-          </span>
-        </button>
-      </aside>
-    );
-  }
+  const tabs = [
+    ['project', t.projectDirectory, FolderTree, 'text-blue-400'],
+    ['changes', t.gitChangesTab, GitBranch, 'text-violet-400'],
+    ['terminal', t.terminalTab, TerminalSquare, 'text-sky-400'],
+    ['serial', t.serialTool, Cable, 'text-emerald-400'],
+  ] as const;
+  const ToggleIcon = collapsed ? PanelRightOpen : PanelRightClose;
+  const toggleLabel = collapsed ? t.expandRightPanel : t.collapseRightPanel;
 
-  return (
-    <aside
+  const content = !collapsed && (
+    <div
       style={{ width }}
-      className={`shrink-0 min-w-0 bg-slate-950/75 border-l border-slate-800/80 flex flex-col ${panelMode === 'serial' ? 'overflow-y-auto' : 'overflow-hidden'}`}
+      className={`shrink-0 min-w-0 border-l border-slate-800/80 flex flex-col ${panelMode === 'serial' ? 'overflow-y-auto' : 'overflow-hidden'}`}
     >
-      <div className="p-2 border-b border-slate-800/80 flex items-center gap-1.5">
-        <div className="flex-1 min-w-0 grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-slate-900/80">
-          <button
-            type="button"
-            onClick={() => setPanelMode('project')}
-            className={`flex items-center justify-center gap-1 px-1 py-1.5 rounded-md text-[11px] cursor-pointer ${
-              panelMode === 'project'
-                ? 'bg-slate-800 text-blue-300'
-                : 'text-slate-500 hover:text-slate-300'
-            }`}
-          >
-            <FolderTree className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{t.projectDirectory}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setPanelMode('changes')}
-            className={`flex items-center justify-center gap-1 px-1 py-1.5 rounded-md text-[11px] cursor-pointer ${
-              panelMode === 'changes'
-                ? 'bg-slate-800 text-violet-300'
-                : 'text-slate-500 hover:text-slate-300'
-            }`}
-          >
-            <GitBranch className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{t.gitChangesTab}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setPanelMode('terminal')}
-            className={`flex items-center justify-center gap-1 px-1 py-1.5 rounded-md text-[11px] cursor-pointer ${
-              panelMode === 'terminal'
-                ? 'bg-slate-800 text-sky-300'
-                : 'text-slate-500 hover:text-slate-300'
-            }`}
-          >
-            <TerminalSquare className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{t.terminalTab}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setPanelMode('serial')}
-            className={`flex items-center justify-center gap-1 px-1 py-1.5 rounded-md text-[11px] cursor-pointer ${
-              panelMode === 'serial'
-                ? 'bg-slate-800 text-emerald-300'
-                : 'text-slate-500 hover:text-slate-300'
-            }`}
-          >
-            <Cable className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{t.serialTool}</span>
-          </button>
-        </div>
-        {panelMode === 'serial' && (
-          <button
-            type="button"
-            onClick={onRefreshPorts}
-            aria-label={t.rescanPorts}
-            disabled={scanning}
-            title={t.rescanPorts}
-            className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-sky-400"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          title={t.collapseRightPanel}
-          className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
-        >
-          <PanelRightClose className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
       {panelMode === 'serial' ? (
         <>
           <div className="p-3 border-b border-slate-800/80 space-y-2.5 overflow-y-auto shrink-0 max-h-[65%] [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-sky-400">
-        <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-1.5">
+        <div className="grid grid-cols-[minmax(0,1fr)_6rem_auto] gap-1.5">
           <select
             aria-label={t.serialDevice}
             value={selectedPort}
@@ -526,6 +348,16 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={onRefreshPorts}
+            aria-label={t.rescanPorts}
+            disabled={scanning}
+            title={t.rescanPorts}
+            className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer disabled:opacity-40"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -787,6 +619,45 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             </div>
           </div>
         ))}
+      </div>
+    </div>
+  );
+
+  return (
+    <aside className="flex shrink-0 bg-slate-950/75">
+      {content}
+      <div className="w-11 shrink-0 border-l border-slate-800/80 flex flex-col items-center py-2.5 gap-2">
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title={toggleLabel}
+          aria-label={toggleLabel}
+          aria-expanded={!collapsed}
+          className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer transition-colors"
+        >
+          <ToggleIcon className="w-4 h-4" />
+        </button>
+        <div className="w-6 h-px shrink-0 bg-slate-800" />
+        <div className="w-full flex flex-col items-center gap-2 overflow-y-auto">
+          {tabs.map(([tab, title, Icon, color]) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => {
+                setPanelMode(tab);
+                if (collapsed) onToggleCollapse();
+              }}
+              title={title}
+              aria-pressed={panelMode === tab}
+              className="w-8 shrink-0 flex flex-col items-center gap-1.5 py-2 px-1 rounded-lg cursor-pointer transition-colors text-slate-400 hover:bg-slate-800/60 aria-pressed:bg-slate-800/80 aria-pressed:text-slate-200"
+            >
+              <Icon className={`w-4 h-4 shrink-0 ${color}`} />
+              {tab === 'terminal' && terminalStatus?.running && <span className="w-2 h-2 rounded-full bg-sky-400" />}
+              {tab === 'serial' && connected && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />}
+              <span className="text-[11px] tracking-wider whitespace-nowrap select-none" style={{ writingMode: 'vertical-rl' }}>{title}</span>
+            </button>
+          ))}
+        </div>
       </div>
     </aside>
   );
