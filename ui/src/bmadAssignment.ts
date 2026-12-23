@@ -1,5 +1,5 @@
 import { exceedsBmadLimits, roleStages, type Recommendation } from './taskBrief.ts';
-import type { Agent, BmadFlow, BmadSpec, BmadStage, BmadTask, ExtraStage } from './types';
+import type { Agent, BmadFlow, BmadSpec, BmadStage, BmadStep, BmadTask, ExtraStage } from './types';
 
 export function testFollowUp(task: BmadTask | undefined, note: string) {
   if (task?.status !== 'awaiting_user') return;
@@ -26,11 +26,11 @@ export const specialists = {
   breakdown: { name: 'Sofia', template: 'bmad-po' },
 };
 
-export function isExtra(stage: BmadStage): stage is ExtraStage {
-  return stage in specialists;
+export function isExtra(stage: BmadStep | 'specialist'): stage is ExtraStage {
+  return typeof stage === 'string' && stage in specialists;
 }
 
-function featureStages(extras: ExtraStage[]): BmadStage[] {
+function legacyFeatureStages(extras: ExtraStage[]): BmadStage[] {
   const result: BmadStage[] = [extras.includes('business') ? 'business' : 'analyze'];
   if (extras.includes('product')) result.push('product');
   result.push('design');
@@ -39,11 +39,30 @@ function featureStages(extras: ExtraStage[]): BmadStage[] {
   return [...result, ...stages.fix];
 }
 
-export function taskStages(spec: BmadSpec) {
-  if (spec.flow === 'feature' && spec.extras?.length) return featureStages(spec.extras);
+export function taskStages(spec: BmadSpec): BmadStep[] {
+  if (spec.extra_positions?.length) {
+    const list: BmadStep[] = [...stages[spec.flow]];
+    const additions = spec.extra_positions.map((pos, i) => ({ pos, step: spec.extras![i] as BmadStep }));
+    spec.specialist_positions?.forEach((pos, specialist) => additions.push({ pos, step: { specialist } }));
+    for (const { pos, step } of additions.sort((a, b) => a.pos - b.pos)) list.splice(pos, 0, step);
+    return list;
+  }
+  if (spec.extras?.length || spec.specialist_roles?.length) {
+    const list: BmadStep[] = spec.flow === 'feature' ? legacyFeatureStages(spec.extras ?? []) : [...stages[spec.flow]];
+    // Existing tasks stored specialists immediately before design or the first step.
+    const legacyStart = spec.flow === 'feature' ? list.indexOf('design') : 0;
+    spec.specialist_roles?.forEach((_, specialist) => {
+      list.splice(spec.specialist_positions?.[specialist] ?? legacyStart + specialist, 0, { specialist });
+    });
+    return list;
+  }
   const list = stages[spec.flow];
   return spec.flow !== 'review' && spec.members.length === list.length - 1
     ? list.filter(s => s !== 'test') : list;
+}
+
+export function stepName(spec: BmadSpec, stage: BmadStep, labels: Record<BmadStage, string>) {
+  return typeof stage === 'string' ? labels[stage] : spec.specialist_roles?.[stage.specialist];
 }
 
 const roles: Record<BmadStage, RegExp> = {
@@ -123,19 +142,104 @@ export function initialSpec(members: Agent[], flow: BmadFlow, text: string): Bma
   return { flow, goal: text, criteria: [''], members: order.map(s => ids[s] ?? ''), auto_fix_limit: 0 };
 }
 
+export const maxSpecialists = 24;
+
+type TeamRow = { stage: BmadStage; member: string } | { stage: 'specialist'; role: string; member: string };
+
+function teamRows(form: BmadSpec): TeamRow[] {
+  return taskStages(form).map((stage, i) => typeof stage === 'string'
+    ? { stage, member: form.members[i] }
+    : { stage: 'specialist', role: form.specialist_roles![stage.specialist], member: form.members[i] });
+}
+
+export function specialistRows(form: BmadSpec) {
+  return teamRows(form).flatMap(row => row.stage === 'specialist' ? [{ role: row.role, member: row.member }] : []);
+}
+
+function saveRows(form: BmadSpec, rows: TeamRow[]): BmadSpec {
+  const extras: ExtraStage[] = [];
+  const extra_positions: number[] = [];
+  const specialist_roles: string[] = [];
+  const specialist_positions: number[] = [];
+  rows.forEach((row, index) => {
+    if (row.stage === 'specialist') {
+      specialist_roles.push(row.role);
+      specialist_positions.push(index);
+    } else if (isExtra(row.stage)) {
+      extras.push(row.stage);
+      extra_positions.push(index);
+    }
+  });
+  return { ...form, extras, extra_positions, specialist_roles, specialist_positions, members: rows.map(row => row.member) };
+}
+
+export function editableTeam(form: BmadSpec): BmadSpec {
+  // Old business analysis replaced the required analysis step.
+  if (!form.extras?.includes('business') || form.extra_positions?.length) return form;
+  const rows = teamRows(form);
+  const design = rows.find(row => row.stage === 'design')!;
+  rows.splice(rows.findIndex(row => row.stage === 'business'), 0, { stage: 'analyze', member: design.member });
+  return saveRows(form, rows);
+}
+
+export function moveAssignment(form: BmadSpec, from: number, to: number): BmadSpec {
+  const rows = teamRows(form);
+  const row = rows[from];
+  if (!row || !rows[to] || from === to || (row.stage !== 'specialist' && !isExtra(row.stage))) return form;
+  rows.splice(from, 1);
+  rows.splice(to, 0, row);
+  return saveRows(form, rows);
+}
+
+function extraMember(stage: ExtraStage, members: Agent[], agents: Agent[]) {
+  const matches = (a: Agent) => a.skill_ids.includes(skills[stage]) || roles[stage].test(a.role);
+  const match = members.find(matches) ?? agents.find(matches) ?? agents.find(a => a.name === specialists[stage].name);
+  return !match ? 'new:' + specialists[stage].template
+    : members.some(m => m.id === match.id) ? match.id : 'invite:' + match.id;
+}
+
 export function configureTeam(form: BmadSpec, extras: ExtraStage[], members: Agent[], agents: Agent[]): BmadSpec {
   if (form.flow !== 'feature') return form;
-  const old = taskStages(form);
-  const architect = form.members[old.indexOf('design')];
-  const ids = featureStages(extras).map(stage => {
-    if (old.includes(stage)) return form.members[old.indexOf(stage)];
-    if (!isExtra(stage)) return architect;
-    const matches = (a: Agent) => a.skill_ids.includes(skills[stage]) || roles[stage].test(a.role);
-    const match = members.find(matches) ?? agents.find(matches) ?? agents.find(a => a.name === specialists[stage].name);
-    if (!match) return 'new:' + specialists[stage].template;
-    return members.some(m => m.id === match.id) ? match.id : 'invite:' + match.id;
+  const rows = teamRows(form).filter(row => !isExtra(row.stage) || extras.includes(row.stage));
+  for (const stage of extras) {
+    if (!rows.some(row => row.stage === stage)) rows.push({ stage, member: extraMember(stage, members, agents) });
+  }
+  return saveRows(form, rows);
+}
+
+export function changeRole(form: BmadSpec, members: Agent[], agents: Agent[],
+    previous?: ExtraStage | { specialist: number }, next?: ExtraStage | { role: string }) {
+  const rows = teamRows(form);
+  const index = previous === undefined ? rows.length : taskStages(form).findIndex(s =>
+    typeof previous === 'string' ? s === previous : typeof s === 'object' && s.specialist === previous.specialist);
+  if (index < 0) return form;
+  const [removed] = rows.splice(index, 1);
+  if (typeof next === 'string') {
+    if (form.flow !== 'feature' || rows.some(row => row.stage === next)) return form;
+    rows.splice(index, 0, { stage: next, member: extraMember(next, members, agents) });
+  } else if (next) {
+    const match = (a: Agent) => !!next.role && a.role.trim() === next.role;
+    const local = members.find(match);
+    const other = agents.find(match);
+    const member = (removed?.stage === 'specialist' && removed.member) || local?.id || (other ? 'invite:' + other.id : '');
+    rows.splice(index, 0, { stage: 'specialist', role: next.role, member });
+  }
+  return saveRows(form, rows);
+}
+
+export function transferTeam(form: BmadSpec, members: Agent[], agents: Agent[]) {
+  const base = initialSpec(members, form.flow, form.goal);
+  const rows = teamRows(base);
+  teamRows(form).forEach((row, i) => {
+    if (row.stage !== 'specialist' && !isExtra(row.stage)) return;
+    const id = row.member.replace(/^invite:/, '');
+    const member = isExtra(row.stage) && (!id || id.startsWith('new:'))
+      ? extraMember(row.stage, members, agents)
+      : !id || members.some(m => m.id === id) ? id : 'invite:' + id;
+    rows.splice(i, 0, { ...row, member });
   });
-  return { ...form, extras, members: ids };
+  return saveRows({ ...base, criteria: form.criteria, auto_fix_limit: form.auto_fix_limit,
+    preview_before_build: form.preview_before_build, ...serialOptOuts(form) }, rows);
 }
 
 export function recommendedSpec(form: BmadSpec, recommendations: Recommendation[] | undefined, members: Agent[], agents: Agent[]) {
@@ -147,9 +251,9 @@ export function assignment(spec: BmadSpec | undefined, members: Agent[], agents 
   const list = spec ? taskStages(spec) : [];
   const assigned = ids.map((id, i) => {
     const stage = list[i];
-    if (stage && isExtra(stage)) {
+    if (stage && (typeof stage === 'object' || isExtra(stage))) {
       if (id.startsWith('invite:')) return agents.find(a => a.id === id.slice(7));
-      if (id === 'new:' + specialists[stage].template) return members.find(a => a.id === ids[list.indexOf('design')]);
+      if (isExtra(stage) && id === 'new:' + specialists[stage].template) return members.find(a => a.id === ids[list.indexOf('design')]);
     }
     return members.find(m => m.id === id);
   });
@@ -159,11 +263,18 @@ export function assignment(spec: BmadSpec | undefined, members: Agent[], agents 
   const tester = ids[list.indexOf('test')];
   const reviewer = ids[list.indexOf('review')];
   const conflict = !!developer && developer === tester;
+  const latePreview = !!spec?.preview_before_build && list.indexOf('ui_design') > list.indexOf('build');
+  const roles = spec?.specialist_roles ?? [];
+  const incomplete = roles.length > maxSpecialists || roles.some(role =>
+    !role.trim() || Array.from(role).length > 80 || /\p{Cc}/u.test(role));
+  const pairs = list.flatMap((s, i) => typeof s === 'string' || !assigned[i] || !roles[s.specialist].trim() ? [] :
+    [JSON.stringify([roles[s.specialist].trim().toLowerCase(), assigned[i]?.id])]);
+  const duplicate = new Set(pairs).size !== pairs.length;
   const criteria = spec?.criteria.map(s => s.trim()).filter(Boolean) ?? [];
   const tooLong = !!spec && exceedsBmadLimits({ goal: spec.goal, criteria });
   return {
-    demo: mocks > 0, mixed, criteria, tooLong, sameReviewer: !!developer && developer === reviewer,
-    valid: !tooLong && !!spec?.goal.trim() && !!criteria.length && !mixed && !conflict
+    demo: mocks > 0, mixed, criteria, tooLong, duplicate, sameReviewer: !!developer && developer === reviewer,
+    latePreview, valid: !latePreview && !duplicate && !incomplete && !tooLong && !!spec?.goal.trim() && !!criteria.length && !mixed && !conflict
       && assigned.length === list.length && assigned.every(Boolean),
   };
 }

@@ -549,8 +549,13 @@ export type RuntimeEvent =
 export type BmadFlow = 'feature' | 'fix' | 'review';
 export type ExtraStage = 'business' | 'product' | 'ui_design' | 'breakdown';
 export type BmadStage = ExtraStage | 'analyze' | 'design' | 'build' | 'test' | 'review';
+export type BmadStep = BmadStage | { specialist: number };
 export interface BmadSpec {
+  specialist_roles?: string[];
+  specialist_positions?: number[];
   extras?: ExtraStage[];
+  extra_positions?: number[];
+  preview_before_build?: boolean;
   build_serial?: boolean;
   test_serial?: boolean;
   goal: string;
@@ -572,7 +577,7 @@ export interface BmadTask {
   demo: boolean;
   evidence: string[];
   error: string;
-  reports: { revision: number; stage: BmadStage; author: string; content: string; decision?: boolean; test_wait?: BmadTestWait }[];
+  reports: { revision: number; stage: BmadStep; role?: string; author: string; content: string; decision?: boolean; test_wait?: BmadTestWait }[];
 }
 export type BmadAction =
   | { action: 'create' | 'edit'; spec: BmadSpec }

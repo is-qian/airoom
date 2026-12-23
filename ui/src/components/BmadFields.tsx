@@ -1,4 +1,6 @@
-import { configureTeam, serialAccess, serialOptOuts, serialStages, type SerialStage, isExtra, specialists, initialSpec, stages, taskStages } from '../bmadAssignment';
+import { useTeamDrag } from './useTeamDrag';
+import { GripVertical, Plus, Trash2 } from 'lucide-react';
+import { assignment, changeRole, maxSpecialists, moveAssignment, serialAccess, serialOptOuts, serialStages, type SerialStage, isExtra, specialists, initialSpec, stages, taskStages } from '../bmadAssignment';
 import type { Agent, BmadFlow, BmadSpec, ExtraStage } from '../types';
 
 export const field = 'block w-full mt-1.5 rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm text-slate-100 focus:outline-none focus:border-sky-500';
@@ -32,6 +34,25 @@ export function BmadFields({ serialProviders, lang, members, agents, form, setEd
   const extras = form.extras ?? [];
   const source = members.find(a => a.id === form.members[list.indexOf('design')]);
 
+  const builtins = form.flow === 'feature' ? Object.keys(specialists) as ExtraStage[] : [];
+  const roleNames = [...new Set(agents.map(a => a.role.trim())
+    .filter(role => role && Array.from(role).length <= 80 && !/\p{Cc}/u.test(role)))];
+  const select = field + ' min-w-0 !mt-0 !py-2';
+  const { duplicate, latePreview } = assignment(form, members, agents);
+  const full = (form.specialist_roles?.length ?? 0) >= maxSpecialists;
+  const { team, handle, rowStyle } = useTeamDrag(list.length, (from, to) => {
+    setEditing(moveAssignment(form, from, to));
+    showRow(to, true);
+  });
+
+  function showRow(index: number, moved = false) {
+    requestAnimationFrame(() => {
+      const row = team.current?.querySelector<HTMLElement>(`[data-row="${index}"]`);
+      row?.scrollIntoView({ block: 'nearest' });
+      row?.querySelector<HTMLElement>(moved ? '[data-grip]' : 'select')?.focus({ preventScroll: true });
+    });
+  }
+
   return <>
     <div className="grid grid-cols-3 gap-1 bg-slate-950 p-1 rounded-xl">
       {(Object.keys(stages) as BmadFlow[]).map(flow => <button key={flow} type="button"
@@ -57,36 +78,87 @@ export function BmadFields({ serialProviders, lang, members, agents, form, setEd
       <textarea className={field} rows={3} placeholder={tr('设备重插后可收发数据\n主动关闭后不重连', 'One verifiable outcome per line')}
         value={form.criteria.join('\n')} onChange={e => setEditing({ ...form, criteria: e.target.value.split('\n') })} />
     </label>
-    {form.flow === 'feature' && <div className="space-y-2">
-      <h4 className="font-medium">{tr('添加专业人员（可选）', 'Optional specialists')}</h4>
-      <div className="grid grid-cols-2 gap-2">
-        {(Object.keys(specialists) as ExtraStage[]).map(s => <label key={s} className="flex gap-2 items-center">
-          <input type="checkbox" checked={extras.includes(s)} onChange={e => setEditing(configureTeam(form,
-            e.target.checked ? [...extras, s] : extras.filter(x => x !== s), members, agents))} />
-          {labels[s]} · {specialists[s].name}
-        </label>)}
+    <section ref={team} className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="font-medium">{tr('人员配置', 'Team assignments')}</h4>
+        <button type="button" className={button + ' inline-flex items-center gap-1 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20'}
+          disabled={full} onClick={() => {
+            setEditing(changeRole(form, members, agents, undefined, { role: '' }));
+            showRow(list.length);
+          }}>
+          <Plus size={14} />{tr('添加人员', 'Add member')}
+        </button>
       </div>
-      {extras.includes('ui_design') && <p className="text-sky-300">{tr('界面预览需你确认后才能开发。', 'Implementation waits for your approval of the preview.')}</p>}
+      {list.map((s, i) => {
+        const optional = typeof s === 'object' || isExtra(s);
+        const role = typeof s === 'object' ? form.specialist_roles![s.specialist] : '';
+        const preset = roleNames.includes(role);
+        const id = form.members[i];
+        const name = typeof s === 'string' ? labels[s] : role || tr('专业人员', 'Specialist');
+        const create = isExtra(s) && !agents.some(a => a.name === specialists[s].name);
+        const available = members.some(a => a.id === id) || (optional && outside.some(a => 'invite:' + a.id === id))
+          || (create && isExtra(s) && id === 'new:' + specialists[s].template);
+        return <div key={typeof s === 'string' ? s : 'custom-' + s.specialist} data-row={i}
+          className={'grid grid-cols-[2.5rem_minmax(0,2fr)_minmax(0,3fr)_28px] items-center gap-1.5' + rowStyle(i)}>
+          <div className="flex items-center justify-end text-slate-400 tabular-nums">
+            {optional && <button type="button" data-grip {...handle(i)}
+              aria-label={tr('拖动排序', 'Reorder') + ' · ' + name + ' · ' + (i + 1)}
+              title={tr('拖动排序，或用上下方向键移动', 'Drag or use the up and down arrow keys')}
+              className="flex h-9 w-6 shrink-0 touch-none select-none items-center justify-center rounded cursor-grab active:cursor-grabbing text-sky-300 hover:bg-sky-500/15">
+              <GripVertical size={17} />
+            </button>}
+            <span className="w-4 text-right">{i + 1}</span>
+          </div>
+          {optional ? <select className={select} aria-label={tr('选择角色', 'Select role')}
+            value={typeof s === 'string' ? s : preset ? 'role:' + role : 'custom'}
+            onChange={e => {
+              const value = e.target.value;
+              setEditing(changeRole(form, members, agents, s,
+                value === 'custom' ? { role: '' } : value.startsWith('role:') ? { role: value.slice(5) } : value as ExtraStage));
+            }}>
+            <option value="custom" disabled={full && typeof s === 'string'}>{tr('自定义角色', 'Custom role')}</option>
+            {!!builtins.length && <optgroup label={tr('标准分工', 'Workflow roles')}>
+              {builtins.map(stage => <option key={stage} value={stage} disabled={stage !== s && extras.includes(stage)}>{labels[stage]}</option>)}
+            </optgroup>}
+            {!!roleNames.length && <optgroup label={tr('项目员工角色', 'Project roles')} disabled={full && typeof s === 'string'}>
+              {roleNames.map(r => <option key={r} value={'role:' + r}>{r}</option>)}
+            </optgroup>}
+          </select> : <span>{labels[s]}</span>}
+          <select className={select + (optional ? '' : ' col-span-2')} aria-label={name + ' · ' + tr('选择员工', 'Select member')}
+            value={available ? id : ''} onChange={e => setEditing({
+              ...form, ...(s === 'build' || s === 'test' ? { [`${s}_serial`]: false } : {}),
+              members: form.members.map((member, j) => j === i ? e.target.value : member),
+            })}>
+            {!available && <option value="">{tr('选择员工', 'Select member')}</option>}
+            {create && isExtra(s) && <option value={'new:' + specialists[s].template}>{tr('新增', 'Create')} · {specialists[s].name}</option>}
+            {members.map(a => <option key={a.id} value={a.id}>{a.name} · {a.provider_id}</option>)}
+            {optional && outside.map(a => <option key={a.id} value={'invite:' + a.id}>{tr('加入本群', 'Invite')} · {a.name} · {a.provider_id}</option>)}
+          </select>
+          {optional && <button type="button" aria-label={tr('移除分工', 'Remove assignment') + ' · ' + name}
+            title={tr('仅移除此项分工', 'Remove from this task only')}
+            className="cursor-pointer rounded-md p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-300"
+            onClick={() => setEditing(changeRole(form, members, agents, s))}><Trash2 size={15} /></button>}
+          {typeof s === 'object' && !preset && <input className={select + ' col-start-2 col-span-3'} maxLength={80}
+            aria-label={tr('自定义角色名称', 'Custom role name')} placeholder={tr('填写角色名称', 'Type a role name')}
+            value={role} onChange={e => setEditing({ ...form, specialist_roles: form.specialist_roles!.map((r, j) => j === s.specialist ? e.target.value : r) })} />}
+        </div>;
+      })}
+      {(extras.length > 0 || !!form.specialist_roles?.length) && <p className="text-slate-400 leading-5">{tr(
+        '按列表顺序执行。拖动新增人员左侧的手柄调整顺序，也可选中手柄用上下键移动。默认岗位顺序固定。',
+        'Steps run in list order. Drag a handle or focus it and use the arrow keys. Default roles stay in order.')}</p>}
+      {full && <p className="text-amber-300">{tr('专业人员已达上限。', 'Specialist limit reached.')}</p>}
+      {duplicate && <p role="alert" className="text-amber-300">{tr(
+        '同一员工不能重复担任同一专业角色。', 'This member already has that specialist role.')}</p>}
+      {latePreview ? <p role="alert" className="text-amber-300">{tr(
+        '任务卡要求先确认预览。请将界面设计拖到开发实现之前再保存。',
+        'The task requires preview approval first. Move UI design before Build to save.')}</p>
+        : extras.includes('ui_design') && <p className="text-sky-300">{list.indexOf('ui_design') < list.indexOf('build')
+        ? tr('界面预览需你确认后才能开发。', 'Implementation waits for your approval of the preview.')
+        : tr('界面设计排在开发之后。如需先确认预览，请将界面设计拖到开发实现之前。', 'UI design follows development. Drag it before Build to approve the preview first.')}</p>}
       {form.members.some(id => id.startsWith('new:')) && <p className="text-amber-300 break-words">{tr(
         '保存时按模板新增所选员工并加入本群，沿用方案负责人的模型', 'Saving creates the selected employees in this group using the architect’s model')} · {source?.provider_id} / {source?.model}</p>}
       {form.members.some(id => id.startsWith('invite:')) && <p className="text-amber-300">{tr('保存时将所选群外员工加入本群。', 'Saving adds selected workspace members to this group.')}</p>}
-    </div>}
-    <div className="space-y-2">
-      {list.map((s, i) => <label key={s} className="grid grid-cols-[100px_1fr] items-center gap-2">
-        <span>{i + 1}　{labels[s]}</span>
-        <select className={field + ' min-w-0 !mt-0 !py-2'} value={form.members[i]} onChange={e => setEditing({
-          ...form, ...(s === 'build' || s === 'test' ? { [`${s}_serial`]: false } : {}),
-          members: form.members.map((id, j) => j === i ? e.target.value : id),
-        })}>
-          {!members.some(a => a.id === form.members[i]) && !form.members[i]?.startsWith('new:') && !form.members[i]?.startsWith('invite:') && <option value="">{tr('选择成员', 'Select member')}</option>}
-          {isExtra(s) && <>
-            {!agents.some(a => a.name === specialists[s].name) && <option value={'new:' + specialists[s].template}>{tr('新增', 'Create')} · {specialists[s].name}</option>}
-            {outside.map(a => <option key={a.id} value={'invite:' + a.id}>{tr('加入本群', 'Invite')} · {a.name} · {a.provider_id}</option>)}
-          </>}
-          {members.map(a => <option key={a.id} value={a.id}>{a.name} · {a.provider_id}</option>)}
-        </select>
-      </label>)}
-    </div>
+    </section>
     <SerialFields lang={lang} spec={form} members={members} serialProviders={serialProviders}
       onChange={(stage, enabled) => setEditing({ ...form, [`${stage}_serial`]: enabled })} />
     {tester >= 0 && developer && developer === form.members[tester] && <p role="alert" className="text-amber-300">

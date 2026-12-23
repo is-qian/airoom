@@ -21,6 +21,7 @@ pub enum Stage {
     Analyze,
     Business,
     Product,
+    Specialist(usize),
     Design,
     UiDesign,
     Breakdown,
@@ -52,6 +53,14 @@ pub struct Spec {
     pub members: Vec<String>,
     #[serde(default)]
     pub extras: Vec<Stage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_positions: Vec<usize>,
+    #[serde(default)]
+    pub preview_before_build: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub specialist_roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub specialist_positions: Vec<usize>,
     #[serde(default)]
     pub build_serial: bool,
     #[serde(default)]
@@ -79,6 +88,8 @@ fn read_auto_fix_limit<'de, D: serde::Deserializer<'de>>(
 pub struct Report {
     revision: u64,
     stage: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
     author: String,
     content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,6 +250,7 @@ impl Stage {
 impl Spec {
     pub(crate) fn legacy(&self) -> bool {
         self.extras.is_empty()
+            && self.specialist_roles.is_empty()
             && matches!(
                 (self.flow, self.members.len()),
                 (Flow::Feature, 4) | (Flow::Fix, 2)
@@ -247,9 +259,12 @@ impl Spec {
 
     pub fn stages(&self) -> Vec<Stage> {
         use Stage::*;
-        match self.flow {
+        let mut stages = match self.flow {
             Flow::Feature if self.legacy() => vec![Analyze, Design, Build, Review],
             Flow::Fix if self.legacy() => vec![Build, Review],
+            Flow::Feature if !self.extra_positions.is_empty() => {
+                vec![Analyze, Design, Build, Test, Review]
+            }
             Flow::Feature => {
                 let mut list = vec![if self.extras.contains(&Business) {
                     Business
@@ -270,6 +285,41 @@ impl Spec {
             }
             Flow::Fix => vec![Build, Test, Review],
             Flow::Review => vec![Review],
+        };
+        if self.specialist_positions.is_empty() && self.extra_positions.is_empty() {
+            // 旧任务在方案设计或首个阶段前插入专业人员。
+            let at = stages.iter().position(|s| *s == Design).unwrap_or(0);
+            stages.splice(at..at, (0..self.specialist_roles.len()).map(Specialist));
+        } else {
+            // 两类可选分工共用最终列表的行号。
+            let mut additions: Vec<_> = self
+                .extra_positions
+                .iter()
+                .copied()
+                .zip(self.extras.iter().copied())
+                .take(4)
+                .chain(
+                    self.specialist_positions
+                        .iter()
+                        .take(24)
+                        .enumerate()
+                        .map(|(i, &pos)| (pos, Specialist(i))),
+                )
+                .collect();
+            additions.sort_by_key(|&(pos, _)| pos);
+            for (pos, stage) in additions {
+                if pos <= stages.len() {
+                    stages.insert(pos, stage);
+                }
+            }
+        }
+        stages
+    }
+
+    fn specialist_role(&self, stage: Stage) -> Option<&str> {
+        match stage {
+            Stage::Specialist(i) => self.specialist_roles.get(i).map(String::as_str),
+            _ => None,
         }
     }
 
@@ -283,15 +333,60 @@ impl Spec {
 
     pub fn validate(&self, members: &[String]) -> Result<()> {
         use Stage::*;
+        if self.specialist_roles.len() > 24
+            || self.specialist_roles.iter().any(|role| {
+                role.trim().is_empty()
+                    || role.chars().count() > 80
+                    || role.chars().any(char::is_control)
+            })
+        {
+            return Err(invalid(
+                "最多添加 24 名专业人员，角色名称须为 1–80 个可见字符",
+            ));
+        }
+        let stages = self.stages();
+        if !self.extra_positions.is_empty()
+            && (self.extra_positions.len() != self.extras.len()
+                || self
+                    .extra_positions
+                    .windows(2)
+                    .any(|pair| pair[0] >= pair[1])
+                || self
+                    .extra_positions
+                    .iter()
+                    .zip(&self.extras)
+                    .any(|(&pos, stage)| stages.get(pos) != Some(stage)))
+        {
+            return Err(invalid("标准分工位置须按顺序排列，不能重复或越界"));
+        }
+        if (!self.specialist_positions.is_empty() || !self.extra_positions.is_empty())
+            && (self.specialist_positions.len() != self.specialist_roles.len()
+                || self
+                    .specialist_positions
+                    .windows(2)
+                    .any(|pair| pair[0] >= pair[1])
+                || self
+                    .specialist_positions
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &pos)| stages.get(pos) != Some(&Specialist(i))))
+        {
+            return Err(invalid("专业人员位置须按顺序排列，不能重复或越界"));
+        }
         if (!self.extras.is_empty() && self.flow != Flow::Feature)
             || self.extras.len() > 4
             || self.extras.iter().enumerate().any(|(i, s)| {
                 !matches!(s, Business | Product | UiDesign | Breakdown)
                     || self.extras[..i].contains(s)
             })
-            || ((self.build_serial || self.test_serial) && !self.stages().contains(&Test))
+            || ((self.build_serial || self.test_serial) && !stages.contains(&Test))
         {
             return Err(invalid("工作流与可选阶段或串口授权不匹配"));
+        }
+        if self.preview_before_build
+            && stages.iter().position(|s| *s == UiDesign) > stages.iter().position(|s| *s == Build)
+        {
+            return Err(invalid("任务要求先确认预览，请将界面设计移到开发实现之前"));
         }
         if self.auto_fix_limit > 3 {
             return Err(invalid("自动返工次数须在 0 到 3 次之间"));
@@ -309,13 +404,23 @@ impl Spec {
                 "请填写任务目标及 1–24 条验收标准，每条不超过 500 字",
             ));
         }
-        if self.members.len() != self.stages().len()
-            || self.members.iter().any(|id| !members.contains(id))
+        if self.members.len() != stages.len() || self.members.iter().any(|id| !members.contains(id))
         {
             return Err(invalid("请为每个阶段选择当前会话中的成员"));
         }
-        if let Some(test) = self.stages().iter().position(|s| *s == Stage::Test) {
-            if self.members[test - 1] == self.members[test] {
+        let mut assigned = std::collections::HashSet::new();
+        for (&stage, member) in stages.iter().zip(&self.members) {
+            if let Some(role) = self.specialist_role(stage) {
+                if !assigned.insert((role.trim().to_lowercase(), member)) {
+                    return Err(invalid("同一成员不能重复担任同一专业角色"));
+                }
+            }
+        }
+        if let (Some(build), Some(test)) = (
+            stages.iter().position(|s| *s == Build),
+            stages.iter().position(|s| *s == Test),
+        ) {
+            if self.members[build] == self.members[test] {
                 return Err(invalid("开发和测试验收必须由不同成员负责"));
             }
         }
@@ -353,6 +458,7 @@ impl Task {
         self.reports.push(Report {
             revision: self.revision,
             stage: self.stage(),
+            role: self.spec.specialist_role(self.stage()).map(str::to_owned),
             author,
             content,
             decision: None,
@@ -458,6 +564,34 @@ impl Task {
         self.evidence.fill(String::new());
     }
 
+    fn advance(&mut self) {
+        let stages = self.spec.stages();
+        if self.step + 1 == stages.len() {
+            self.status = Status::Acceptance;
+            if self.spec.flow == Flow::Review
+                && self
+                    .reports
+                    .iter()
+                    .rev()
+                    .find(|r| {
+                        r.revision == self.revision
+                            && r.stage == Stage::Review
+                            && r.decision.is_none()
+                    })
+                    .is_some_and(|r| r.content.trim_end().ends_with("[BMAD_FIX]"))
+            {
+                self.error = "发现需修改的问题，本次仅验收审查报告。".into();
+            }
+        } else {
+            self.status = if stages[self.step] == Stage::Design {
+                Status::Confirm
+            } else {
+                Status::Running
+            };
+            self.step += 1;
+        }
+    }
+
     pub fn apply(&mut self, action: Action) -> Result<()> {
         use Status::*;
         if self.closed() {
@@ -501,17 +635,21 @@ impl Task {
                     "用户要求修改，修改后再次请求确认"
                 };
                 let accept_report = approved
-                    && matches!(self.stage(), Stage::UiDesign | Stage::Test)
+                    && matches!(
+                        self.stage(),
+                        Stage::UiDesign | Stage::Test | Stage::Specialist(_)
+                    )
                     && self
                         .reports
                         .last()
                         .is_some_and(|r| r.content.trim_end().ends_with("[BMAD_OK]"));
                 self.report("Human".into(), format!("{label}。{}", note.trim()));
-                if accept_report {
-                    self.step += 1;
-                }
                 self.reports.last_mut().unwrap().decision = Some(approved);
-                self.status = Running;
+                if accept_report {
+                    self.advance();
+                } else {
+                    self.status = Running;
+                }
             }
             (
                 _,
@@ -527,7 +665,12 @@ impl Task {
             }
             (Changes | Acceptance | Blocked, Action::Rework { reason })
                 if self.spec.flow != Flow::Review
-                    && matches!(self.stage(), Stage::Build | Stage::Test | Stage::Review)
+                    && self
+                        .spec
+                        .stages()
+                        .iter()
+                        .take(self.step + 1)
+                        .any(|s| *s == Stage::Build)
                     && !reason.trim().is_empty()
                     && reason.chars().count() <= 4000 =>
             {
@@ -554,10 +697,11 @@ impl Task {
 
     pub fn prompt(&self) -> String {
         let instruction = match self.stage() {
+            Stage::Specialist(_) => "以任务数据中的 specialist_role 为本次专业分工，只读分析相关需求与资料，结合已有交接记录，给出具体建议、约束、风险和验证方法，供后续阶段或人工验收参考。不修改文件或执行命令，不代替开发、测试或最终审查。",
             Stage::Business => "分析业务规则、用户流程、例外、范围和验收标准，区分事实与假设，不修改文件。",
             Stage::Product => "交付精简 PRD，明确目标、非目标、版本范围、优先级和可验证指标，不修改文件。",
             Stage::UiDesign => "制作并交付界面预览、设计规范和素材位置，仅允许产出设计文件，不修改业务代码。列出预览待确认项，完成预览请写 [BMAD_OK]，系统会等待人工确认。仅在绘制前缺少必要信息时写 [BMAD_CONFIRM]。不能制作时说明原因并阻塞。",
-            Stage::Breakdown => "根据已确认方案拆分交付项、依赖、优先级和每项验收条件，检查开发准备情况，不创建任务或修改文件。",
+            Stage::Breakdown => "根据任务目标和已有交接记录拆分交付项、依赖、优先级和每项验收条件，检查开发准备情况，不创建任务或修改文件。",
             Stage::Analyze => "仅分析需求、范围、风险与验收标准。列出需人类确认的问题，不修改文件。",
             Stage::Design => "仅设计技术方案、任务拆分与测试计划，标明需确认的假设，不修改文件。",
             Stage::Build if self.spec.legacy() => "按已确认的目标实现并测试，处理返工意见。列出变更文件、实际测试及未验证项。",
@@ -590,17 +734,19 @@ impl Task {
             })
             .collect();
         let mut handoffs: Vec<_> = current.clone().take(6).collect();
-        if self.spec.flow == Flow::Feature
-            && matches!(self.stage(), Stage::Build | Stage::Test | Stage::Review)
+        if !self.spec.specialist_roles.is_empty()
+            || !self.spec.extra_positions.is_empty()
+            || (self.spec.flow == Flow::Feature
+                && matches!(
+                    self.stage(),
+                    Stage::Build | Stage::Test | Stage::Review | Stage::Design
+                ))
         {
             // 多轮返工仍需保留已确认的方案和需求。
-            handoffs.truncate(4);
-            for stage in self
-                .spec
-                .stages()
-                .into_iter()
-                .take_while(|s| *s != Stage::Build)
-            {
+            if self.stage() != Stage::Design {
+                handoffs.truncate(4);
+            }
+            for stage in self.spec.stages().into_iter().take(self.step) {
                 if let Some(r) = current
                     .clone()
                     .find(|r| r.stage == stage && r.decision.is_none())
@@ -632,15 +778,24 @@ impl Task {
             .into_iter()
             .map(|r| {
                 serde_json::json!({
-                    "stage": r.stage, "author": r.author, "text": handoff_text(&r.content)
+                    "stage": r.stage, "role": r.role, "author": r.author, "text": handoff_text(&r.content)
                 })
             })
             .collect();
         let data = serde_json::json!({
+            "specialist_role": self.spec.specialist_role(self.stage()),
             "goal": self.spec.goal, "criteria": self.spec.criteria, "handoffs_latest_first": reports, "decisions_latest_first": decisions
         });
-        let preview = if self.spec.extras.contains(&Stage::UiDesign) {
+        let preview = if self
+            .spec
+            .stages()
+            .iter()
+            .take_while(|&&s| s != Stage::Build)
+            .any(|&s| s == Stage::UiDesign)
+        {
             "预览由独立 UI 设计阶段完成并由用户确认，开发时遵循已确认设计。"
+        } else if self.spec.preview_before_build {
+            "本任务要求先预览，由开发阶段先交付预览并请求确认，确认后才能实现。"
         } else {
             "用户要求先预览时，由开发阶段先交付预览并请求确认，确认后才能实现。"
         };
@@ -783,16 +938,8 @@ impl Task {
             } else {
                 self.status = Status::Changes;
             }
-        } else if stage == Stage::Review {
-            self.status = Status::Acceptance;
-            if fix {
-                self.error = "发现需修改的问题，本次仅验收审查报告。".into();
-            }
         } else {
-            self.step += 1;
-            if stage == Stage::Design {
-                self.status = Status::Confirm;
-            }
+            self.advance();
         }
     }
 }
@@ -815,6 +962,10 @@ mod tests {
             ],
             flow,
             extras: vec![],
+            extra_positions: vec![],
+            preview_before_build: false,
+            specialist_roles: vec![],
+            specialist_positions: vec![],
             build_serial: false,
             test_serial: false,
             auto_fix_limit: 0,

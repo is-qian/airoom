@@ -973,32 +973,40 @@ impl WorkspaceDb {
             return Err(invalid("群成员已变化，请刷新"));
         }
         let stages = task.spec.stages();
-        if stages.len() != task.spec.members.len() || task.spec.flow != crate::bmad::Flow::Feature {
+        if stages.len() != task.spec.members.len() {
             return Err(invalid("请检查任务阶段"));
         }
-        let design = stages.iter().position(|s| *s == Design).unwrap();
-        let source = &task.spec.members[design];
-        if !original.contains(source) {
-            return Err(invalid("请选择群内方案负责人"));
-        }
-        let (provider_id, model): (String, String) = tx.query_row(
-            "SELECT provider_id, model FROM agents WHERE id = ?",
-            [source],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        let source: Option<(String, String)> = if let Some(i) = stages.iter().position(|s| *s == Design) {
+            let id = &task.spec.members[i];
+            if !original.contains(id) {
+                return Err(invalid("请选择群内方案负责人"));
+            }
+            Some(tx.query_row(
+                "SELECT provider_id, model FROM agents WHERE id = ?",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        } else {
+            None
+        };
         let templates = built_in_agent_templates(language);
         for (stage, id) in stages.into_iter().zip(&mut task.spec.members) {
             if original.contains(id) {
                 continue;
             }
-            let template_id = match stage {
-                Business => "bmad-analyst",
-                Product => "bmad-pm",
-                UiDesign => "bmad-ux",
-                Breakdown => "bmad-po",
+            let template = match stage {
+                Business => Some("bmad-analyst"),
+                Product => Some("bmad-pm"),
+                UiDesign => Some("bmad-ux"),
+                Breakdown => Some("bmad-po"),
+                Specialist(_) => None,
                 _ => return Err(invalid("基础阶段请选择群内成员")),
             };
-            if *id == format!("new:{template_id}") {
+            if let Some(template_id) = id.strip_prefix("new:") {
+                if template != Some(template_id) {
+                    return Err(invalid("员工模板与角色不匹配"));
+                }
+                let (provider_id, model) = source.as_ref().ok_or_else(|| invalid("缺少方案负责人"))?;
                 let t = templates
                     .iter()
                     .find(|t| t.id == template_id)

@@ -41,19 +41,19 @@ test('new tasks reject self-testing and mixed models, old tasks preserve review 
   assert.deepEqual(taskStages({ flow: 'fix', members: ['d', 'r'] }), ['build', 'review']);
 });
 
-test('optional roles have a fixed order and can be removed without changing other assignments', async () => {
+test('optional roles append in recommendation order and can be removed without changing other assignments', async () => {
   const {configureTeam, recommendedSpec} = await import('../src/bmadAssignment.ts');
   const base = { ...initialSpec(team, 'feature', 'goal'), criteria: ['check'] };
   const ux = agent('artist', 'Designer', ['ux-design']);
   const all = [...team, ux];
   const roles = ['po', 'ui_designer', 'analyst', 'pm'].map(role => ({role, reason: 'reason'}));
   const full = recommendedSpec(base, roles, team, all);
-  assert.deepEqual(taskStages(full), ['business', 'product', 'design', 'ui_design', 'breakdown', 'build', 'test', 'review']);
-  assert.deepEqual(full.members, ['Mary', 'new:bmad-pm', 'Alice', 'invite:artist', 'new:bmad-po', 'Amelia', 'Bob', 'Carol']);
+  assert.deepEqual(taskStages(full), [...taskStages(base), 'breakdown', 'ui_design', 'business', 'product']);
+  assert.deepEqual(full.members, [...base.members, 'new:bmad-po', 'invite:artist', 'Mary', 'new:bmad-pm']);
   assert.ok(assignment(full, team, all).valid);
   assert.deepEqual(configureTeam(full, [], team, all).members, base.members);
-  assert.equal(configureTeam(base, ['ui_design'], team, team).members[2], 'new:bmad-ux');
-  assert.equal(configureTeam(base, ['ui_design'], all, all).members[2], 'artist');
+  assert.equal(configureTeam(base, ['ui_design'], team, team).members[5], 'new:bmad-ux');
+  assert.equal(configureTeam(base, ['ui_design'], all, all).members[5], 'artist');
   assert.equal(configureTeam(initialSpec(team, 'fix', ''), ['ui_design'], team, all).members.length, 3);
 });
 
@@ -124,4 +124,165 @@ test('test follow-up requires new input without blocking a newly granted serial 
   task.status = 'awaiting_user';
   task.revision++;
   assert.equal(testFollowUp(task, ''), undefined);
+});
+
+test('adding, replacing and removing specialists keeps all unrelated owners and serial choices', async () => {
+  const { changeRole, specialistRows, stepName, transferTeam } = await import('../src/bmadAssignment.ts');
+  const id = agent('designer', 'ID 设计工程师');
+  const pcba = agent('board', 'PCBA 工程师');
+  const group = [...team, id];
+  const all = [...group, pcba];
+  for (const flow of ['feature', 'fix', 'review']) {
+    const base = { ...initialSpec(group, flow, 'goal'), criteria: ['check'], test_serial: false };
+    const empty = changeRole(base, group, all, undefined, { role: '' });
+    assert.ok(!assignment(empty, group, all).valid);
+    const first = changeRole(empty, group, all, { specialist: 0 }, { role: id.role });
+    const both = changeRole(first, group, all, undefined, { role: pcba.role });
+    assert.deepEqual(specialistRows(both), [
+      { role: id.role, member: id.id }, { role: pcba.role, member: 'invite:board' },
+    ]);
+    const steps = taskStages(both);
+    assert.deepEqual(steps.slice(0, -2), taskStages(base));
+    assert.equal(stepName(both, steps.at(-2), {}), id.role);
+    assert.equal(stepName(both, steps.at(-1), {}), pcba.role);
+    assert.ok(assignment(both, group, all).valid);
+    assert.ok(!assignment(both, group).valid);
+    const moved = transferTeam(both, [...team, pcba], all);
+    assert.deepEqual(specialistRows(moved).map(r => r.member), ['invite:designer', 'board']);
+    const one = changeRole(both, group, all, { specialist: 0 });
+    assert.equal(specialistRows(one)[0].member, 'invite:board');
+    const original = changeRole(one, group, all, { specialist: 0 });
+    assert.deepEqual(original.members, base.members);
+    assert.equal(original.test_serial, false);
+    assert.deepEqual(taskStages(original), taskStages(base));
+  }
+});
+
+test('custom roles coexist with specialist templates without duplicate assignments', async () => {
+  const { changeRole, specialistRows } = await import('../src/bmadAssignment.ts');
+  const base = { ...initialSpec(team, 'feature', 'goal'), criteria: ['check'] };
+  const first = changeRole(base, team, team, undefined, { role: 'Future role' });
+  first.members[5] = 'Alice';
+  const second = changeRole(first, team, team, undefined, { role: 'future role' });
+  second.members[6] = 'Alice';
+  assert.equal(assignment(second, team).valid, false);
+  second.members[6] = 'Bob';
+  assert.ok(assignment(second, team).valid);
+  const preview = changeRole(second, team, team, { specialist: 0 }, 'ui_design');
+  assert.deepEqual(preview.members, [...base.members, 'new:bmad-ux', 'Bob']);
+  assert.deepEqual(specialistRows(preview), [{role: 'future role', member: 'Bob'}]);
+  const product = changeRole(preview, team, team, 'ui_design', 'product');
+  assert.deepEqual(product.members, [...base.members, 'new:bmad-pm', 'Bob']);
+  assert.ok(assignment(product, team).valid);
+  assert.deepEqual(changeRole(product, team, team, 'product').extras, []);
+});
+
+test('specialists move with their employee across all stages and persist through group transfer', async () => {
+  const { changeRole, moveAssignment, transferTeam, serialSettings, specialistRows } = await import('../src/bmadAssignment.ts');
+  const group = team.map(a => ({ ...a, can_use_serial: true }));
+  const all = [...group, agent('expert', 'Expert')];
+  for (const flow of ['feature', 'fix', 'review']) {
+    const base = { ...initialSpec(group, flow, 'goal'), criteria: ['check'], test_serial: false };
+    const first = changeRole(base, group, all, undefined, { role: team[1].role });
+    let form = changeRole(first, group, all, undefined, { role: 'Expert' });
+    const last = form.members.length - 1;
+    assert.equal(moveAssignment(form, last, last + 1), form);
+    for (let i = last; i > 0; --i) {
+      form = moveAssignment(form, i, i - 1);
+      assert.equal(form.members[i - 1], 'invite:expert');
+      assert.equal(form.specialist_roles[0], 'Expert');
+      assert.deepEqual(taskStages(form).filter(s => typeof s === 'string'), taskStages(base));
+      assert.ok(assignment(form, group, all).valid);
+      assert.deepEqual(serialSettings(form, group, ['real']), serialSettings(base, group, ['real']));
+      const transferred = transferTeam(JSON.parse(JSON.stringify(form)), all, all);
+      assert.deepEqual(taskStages(transferred), taskStages(form));
+      assert.deepEqual(specialistRows(transferred)[0], { role: 'Expert', member: 'expert' });
+    }
+    assert.equal(moveAssignment(form, 0, -1), form);
+    assert.equal(moveAssignment(form, 1, 0), form);
+    const down = moveAssignment(form, 0, 1);
+    assert.deepEqual(down.specialist_positions, [1, last]);
+    assert.deepEqual(changeRole(down, group, all, { specialist: 0 }).members, first.members);
+  }
+});
+
+test('legacy positions and the required analyst survive edits with specialists before analysis', async () => {
+  const { changeRole, moveAssignment } = await import('../src/bmadAssignment.ts');
+  const base = initialSpec(team, 'feature', 'goal');
+  const legacy = { ...base, specialist_roles: ['Expert'], members: ['Alice', 'Bob', ...base.members.slice(1)] };
+  assert.deepEqual(taskStages(legacy), ['analyze', { specialist: 0 }, 'design', 'build', 'test', 'review']);
+  const form = moveAssignment(legacy, 1, -1);
+  const append = changeRole(form, team, team, undefined, { role: '' });
+  const business = changeRole(append, team, team, { specialist: 1 }, 'business');
+  assert.deepEqual(business.members, [...form.members, 'Mary']);
+  assert.deepEqual(changeRole(business, team, team, 'business').members, form.members);
+  assert.deepEqual(taskStages({ ...initialSpec(team, 'fix', ''), specialist_roles: ['Expert'] })[0], { specialist: 0 });
+});
+
+test('all optional roles stay in place on selection and move freely across fixed assignments', async () => {
+  const { changeRole, moveAssignment, transferTeam } = await import('../src/bmadAssignment.ts');
+  const base = { ...initialSpec(team, 'feature', 'goal'), criteria: ['test'] };
+  const extras = ['business', 'product', 'ui_design', 'breakdown'];
+  let form = base;
+  for (const stage of extras) {
+    const blank = changeRole(form, team, team, undefined, { role: '' });
+    form = changeRole(blank, team, team, { specialist: 0 }, stage);
+    assert.equal(taskStages(form).at(-1), stage);
+    assert.deepEqual(form.members.slice(0, 5), base.members);
+  }
+  form = changeRole(form, team, team, undefined, { role: team[1].role });
+  const expected = [...taskStages(base), ...extras, { specialist: 0 }];
+  assert.deepEqual(taskStages(form), expected);
+  for (const [i, stage] of expected.entries()) {
+    for (let to = 0; to < expected.length; to++) {
+      const result = moveAssignment(form, i, to);
+      if (i < 5 || i === to) {
+        assert.equal(result, form);
+        continue;
+      }
+      const order = [...expected];
+      order.splice(i, 1);
+      order.splice(to, 0, stage);
+      assert.deepEqual(taskStages(result), order);
+      assert.equal(result.members[to], form.members[i]);
+      assert.ok(assignment(result, team).valid);
+      const transferred = transferTeam(JSON.parse(JSON.stringify(result)), team, team);
+      assert.deepEqual(taskStages(transferred), order);
+      assert.deepEqual(transferred.members, result.members);
+    }
+  }
+  const first = moveAssignment(form, 5, 0);
+  const replace = changeRole(first, team, team, 'business', { role: team[0].role });
+  assert.deepEqual(taskStages(replace)[0], { specialist: 0 });
+  assert.deepEqual(replace.members.slice(1), first.members.slice(1));
+  const restored = changeRole(replace, team, team, { specialist: 0 }, 'business');
+  assert.deepEqual(restored, first);
+});
+
+test('old tasks keep their original analysis until the user edits the team', async () => {
+  const { editableTeam, changeRole } = await import('../src/bmadAssignment.ts');
+  const old = { ...initialSpec(team, 'feature', 'goal'), extras: ['product', 'business'],
+    members: ['Mary', 'Alice', 'Bob', 'Carol', 'Amelia', 'Bob', 'Carol'],
+    specialist_roles: ['Advisor'], specialist_positions: [2] };
+  const order = ['business', 'product', { specialist: 0 }, 'design', 'build', 'test', 'review'];
+  assert.deepEqual(taskStages(old), order);
+  const draft = editableTeam(old);
+  assert.deepEqual(taskStages(draft), ['analyze', ...order]);
+  assert.deepEqual(draft.members, ['Carol', ...old.members]);
+  assert.deepEqual(taskStages(old), order);
+  const removed = changeRole(draft, team, team, 'business');
+  assert.deepEqual(taskStages(removed), ['analyze', ...order.slice(1)]);
+  assert.deepEqual(removed.members, ['Carol', ...old.members.slice(1)]);
+});
+
+test('an explicit preview request survives group transfer and checks the chosen order', async () => {
+  const { moveAssignment, transferTeam, recommendedSpec } = await import('../src/bmadAssignment.ts');
+  const form = recommendedSpec({ ...initialSpec(team, 'feature', 'goal'), criteria: ['preview'], preview_before_build: true },
+    [{ role: 'ui_designer', reason: 'preview' }], team, team);
+  const draft = transferTeam(form, team, team);
+  assert.equal(taskStages(draft).at(-1), 'ui_design');
+  assert.ok(assignment(draft, team).latePreview);
+  assert.ok(!assignment(draft, team).valid);
+  assert.ok(assignment(moveAssignment(draft, 5, 2), team).valid);
+  assert.ok(assignment({ ...draft, preview_before_build: false }, team).valid);
 });

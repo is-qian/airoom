@@ -1,0 +1,102 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>BMAD team regression</title>
+<main class="max-w-[470px] space-y-4 bg-slate-900 p-5 text-xs text-slate-200"></main>
+<output>Running…</output>
+<script type="module">
+  import { createElement } from 'react';
+  import { flushSync } from 'react-dom';
+  import { createRoot } from 'react-dom/client';
+  import { BmadFields } from '../src/components/BmadFields';
+  import { assignment, initialSpec } from '../src/bmadAssignment';
+  import '../src/index.css';
+
+  const host = document.querySelector('main');
+  const width = Number(new URLSearchParams(location.search).get('width'));
+  if (width) host.style.width = width + 'px';
+  const root = createRoot(host);
+  const agent = (name, role) => ({ id: name, role, name, provider_id: 'mock', skill_ids: [] });
+  const members = [agent('Alice', '系统架构师'), agent('Amelia', '开发工程师'),
+    agent('Bob', '测试工程师'), agent('Carol', '质量审查')];
+  const agents = [...members, agent('Expert', 'PCBA 工程师')];
+  const base = { ...initialSpec(members, 'feature', '设计验证'), criteria: ['交付测试报告'] };
+  let form;
+  function render(next) {
+    form = next;
+    root.render(createElement(BmadFields, {
+      agents, members, lang: 'zh-CN', serialProviders: [], form, setEditing: render,
+    }));
+  }
+  const add = () => flushSync(() => [...host.querySelectorAll('button')].find(b => b.textContent === '添加人员').click());
+  const remove = () => flushSync(() => host.querySelector('[aria-label^="移除分工"]').click());
+  const move = (key, index = 0) => flushSync(() =>
+    host.querySelectorAll('[data-grip]')[index].dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+  function choose(label, text, index = 0) {
+    const select = host.querySelectorAll('select[aria-label^="' + label + '"]')[index];
+    select.value = [...select.options].find(o => o.textContent.includes(text)).value;
+    flushSync(() => select.dispatchEvent(new Event('change', { bubbles: true })));
+  }
+  function check(value, message) {
+    if (!value) throw Error(message);
+  }
+  flushSync(() => render(base));
+  check(!host.querySelector('[aria-label^="移除分工"]'), 'Required steps must stay');
+  check(!host.querySelector('[data-grip]'), 'Default steps cannot be dragged');
+  add();
+  check(!assignment(form, members, agents).valid, 'An empty role cannot be saved');
+  check(host.querySelector('[data-row="5"] [aria-label="选择角色"]'), 'Append after review');
+  check(!host.textContent.includes('ID 设计工程师'), 'No hard-coded specialist names');
+  check([...host.querySelectorAll('option')].filter(o => o.textContent === 'PCBA 工程师').length === 1, 'Read role from project');
+  choose('选择角色', '测试工程师');
+  add();
+  choose('选择角色', 'PCBA 工程师', 1);
+  check(form.members[5] === 'Bob' && form.members[6] === 'invite:Expert', 'Selected employees');
+  move('ArrowDown', 1);
+  check(form.members[6] === 'invite:Expert', 'Last row cannot move down');
+  move('ArrowUp', 1);
+  check(form.members[5] === 'invite:Expert' && form.specialist_roles[0] === 'PCBA 工程师', 'Swap employees and roles');
+  move('ArrowDown');
+  move('ArrowUp');
+  move('ArrowUp');
+  check(form.members[3] === 'Bob' && form.members[4] === 'Bob' && form.members[5] === 'Carol', 'Move between development and test');
+  check(assignment(form, members, agents).valid, 'Complete assignments');
+  remove();
+  check(form.members[5] === 'invite:Expert', 'Remove only the first assignment');
+  choose('选择角色', '界面设计');
+  check(form.members[5] === 'new:bmad-ux' && host.textContent.includes('界面设计排在开发之后'), 'No jump on role change');
+  flushSync(() => render({ ...form, preview_before_build: true }));
+  check(!assignment(form, members, agents).valid && host.textContent.includes('任务卡要求先确认预览'), 'Honor explicit preview requests');
+  move('Home');
+  move('ArrowDown');
+  move('ArrowDown');
+  check(assignment(form, members, agents).valid, 'Preview now precedes development');
+  check(form.members[2] === 'new:bmad-ux' && host.textContent.includes('界面预览需你确认'), 'Preview gate');
+  remove();
+  check(JSON.stringify(form.members) === JSON.stringify(base.members), 'Restore default team');
+  choose('需求分析', 'Bob');
+  add();
+  choose('选择角色', '业务分析');
+  check(form.members[0] === 'Bob' && form.members[5] === 'new:bmad-analyst', 'Business is additive');
+  move('Home');
+  check(form.members[1] === 'Bob' && form.members[0] === 'new:bmad-analyst', 'Business can be moved');
+  move('End');
+  remove();
+  check(form.members[0] === 'Bob', 'Restore the analyst selected by the user');
+  choose('需求分析', 'Alice');
+  add();
+  choose('选择角色', 'PCBA 工程师');
+  move('Home');
+  move('ArrowUp');
+  check(form.members[0] === 'invite:Expert', 'First row cannot move up');
+  choose('需求分析', 'Bob');
+  add();
+  choose('选择角色', '业务分析', 1);
+  flushSync(() => host.querySelector('[aria-label="移除分工 · 业务分析"]').click());
+  check(form.members[0] === 'invite:Expert' && form.members[1] === 'Bob', 'Restore analyst at actual position');
+  move('ArrowDown');
+  add();
+  check(host.querySelectorAll('[data-grip]').length === 2, 'Only added members have handles');
+  if (width) check(host.clientWidth === width, 'Expected panel width');
+  check(host.scrollWidth <= host.clientWidth, 'No horizontal overflow');
+  document.querySelector('output').textContent = 'PASS';
+</script>

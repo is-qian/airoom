@@ -28,7 +28,7 @@ export function BmadTaskCard({ lang, spec, dm, highlight, onOpen }: Props) {
       {spec.recommendedRoles.map(({role, reason}) => <p key={role}>
         {specialists[roleStages[role]].name} · {labels[roleStages[role]]} · {reason}
       </p>)}
-      {spec.recommendedRoles.some(r => r.role === 'ui_designer') && tr('预览确认后再开发', 'Approve the preview before implementation')}
+      {spec.confirmAfter?.includes('ui_design') && tr('预览确认后再开发', 'Approve the preview before implementation')}
     </div>}
     <button type="button" className={button + ' bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 text-xs'} onClick={onOpen}>
       {dm ? tr('转交群聊创建 BMAD 任务', 'Create BMAD task in group') : tr('新建 BMAD 任务', 'New BMAD task')}

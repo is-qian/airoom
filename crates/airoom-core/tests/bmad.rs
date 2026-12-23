@@ -12,6 +12,10 @@ fn spec(member: &str) -> Spec {
         criteria: vec!["Verified".into()],
         members: vec![member.into(); 4],
         extras: vec![],
+        extra_positions: vec![],
+        preview_before_build: false,
+        specialist_roles: vec![],
+        specialist_positions: vec![],
         build_serial: false,
         test_serial: false,
         auto_fix_limit: 0,
@@ -967,4 +971,397 @@ async fn next_approval(
     })
     .await
     .expect("expected a pending approval")
+}
+
+#[test]
+fn specialist_roles_validate_and_survive_handoffs_and_edits() {
+    use airoom_core::bmad::Stage::*;
+    let mut plan = spec("a");
+    plan.specialist_roles = (0..8).map(|i| format!("Expert {i}")).collect();
+    plan.members = vec!["a".into(); 13];
+    plan.members[11] = "b".into();
+    let members = ["a".into(), "b".into()];
+    plan.validate(&members).unwrap();
+    for bad in ["  ", "expert 0", "bad\nrole", &"x".repeat(81)] {
+        let mut invalid = plan.clone();
+        invalid.specialist_roles[1] = bad.into();
+        assert!(invalid.validate(&members).is_err());
+    }
+    let mut t = Task::new("group", plan);
+    t.apply(Action::Start).unwrap();
+    t.finish("a".into(), "Requirements\n[BMAD_OK]");
+    for i in 0..8 {
+        assert_eq!(t.stage(), Specialist(i));
+        assert!(t
+            .prompt()
+            .contains(&format!(r#""specialist_role":"Expert {i}""#)));
+        assert!(t.prompt().contains("禁止操作硬件"));
+        t.finish("a".into(), &format!("Constraint {i}\n[BMAD_OK]"));
+    }
+    assert_eq!(t.stage(), Design);
+    assert!(t.prompt().contains("Constraint 0"));
+    t.finish("a".into(), "Design\n[BMAD_OK]");
+    assert_eq!(t.status, Status::Confirm);
+    let mut t: Task = serde_json::from_value(serde_json::to_value(t).unwrap()).unwrap();
+    assert_eq!(t.stage(), Build);
+    assert!(t.prompt().contains("Constraint 0"));
+    assert!(t.prompt().contains("Constraint 7"));
+    let mut next = t.spec.clone();
+    next.specialist_roles[0] = "Other".into();
+    t.apply(Action::Edit { spec: next }).unwrap();
+    assert_eq!(
+        serde_json::to_value(t).unwrap()["reports"][1]["role"],
+        "Expert 0"
+    );
+}
+
+#[tokio::test]
+async fn specialist_invites_are_atomic_and_review_keeps_its_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ConfigStore::with_global_dir(temp.path().join("config")).unwrap();
+    let runtime = AppRuntime::with_config_store(store).unwrap();
+    let snapshot = runtime.open_workspace(temp.path()).unwrap();
+    let ws = &snapshot.workspace.id;
+    let db = WorkspaceDb::open(
+        &ConfigStore::workspace_db_path(&snapshot.workspace.path),
+        &[],
+        4,
+        "en",
+    )
+    .unwrap();
+    let mut room = snapshot
+        .rooms
+        .into_iter()
+        .find(|r| r.kind == RoomKind::Group)
+        .unwrap();
+    let id = &room.id;
+    let outside = room.member_ids.remove(0);
+    db.update_room(&room).unwrap();
+    let reviewer = room.member_ids[0].clone();
+    let mut plan = spec(&reviewer);
+    plan.flow = Flow::Review;
+    plan.specialist_roles = vec!["ID".into(), "PCBA".into()];
+    plan.members = vec![
+        format!("invite:{outside}"),
+        "new:bmad-ux".into(),
+        reviewer.clone(),
+    ];
+    let create = |spec| {
+        runtime.bmad_command(
+            ws,
+            id,
+            Command {
+                id: String::new(),
+                version: 0,
+                action: Action::Create { spec },
+            },
+        )
+    };
+    assert!(create(plan.clone()).is_err());
+    assert_eq!(
+        db.get_room(id).unwrap().unwrap().member_ids,
+        room.member_ids
+    );
+    plan.members[1] = room.member_ids[1].clone();
+    create(plan).unwrap();
+    let t = wait_for(&runtime, ws, id, Status::Ready).await;
+    assert_eq!(t.spec.members[0], outside);
+    assert!(db
+        .get_room(id)
+        .unwrap()
+        .unwrap()
+        .member_ids
+        .contains(&outside));
+    runtime
+        .bmad_command(ws, id, command(&t, Action::Start))
+        .unwrap();
+    let t = wait_for(&runtime, ws, id, Status::Acceptance).await;
+    assert_eq!(t.spec.members[t.step], reviewer);
+    let reports = &serde_json::to_value(&t).unwrap()["reports"];
+    assert_eq!(reports[0]["role"], "ID");
+    assert_eq!(reports[0]["stage"]["specialist"], 0);
+    assert_eq!(reports[1]["role"], "PCBA");
+    assert_eq!(reports[2]["stage"], "review");
+}
+
+#[test]
+fn positioned_specialists_keep_testing_independent_and_rework_in_order() {
+    use airoom_core::bmad::Stage::*;
+    let mut plan = spec("a");
+    plan.flow = Flow::Fix;
+    plan.specialist_roles = vec!["Before".into(), "Between".into(), "After".into()];
+    plan.specialist_positions = vec![0, 2, 5];
+    plan.members = ["c", "a", "b", "b", "c", "a"].map(String::from).to_vec();
+    plan.auto_fix_limit = 1;
+    let members = ["a".into(), "b".into(), "c".into()];
+    plan.validate(&members).unwrap();
+    assert_eq!(
+        plan.stages(),
+        [
+            Specialist(0),
+            Build,
+            Specialist(1),
+            Test,
+            Review,
+            Specialist(2)
+        ]
+    );
+    for bad in [
+        vec![0, 2],
+        vec![0, 0, 5],
+        vec![2, 0, 5],
+        vec![0, 2, 6],
+        vec![0, 2, usize::MAX],
+    ] {
+        let mut invalid = plan.clone();
+        invalid.specialist_positions = bad;
+        assert!(invalid.validate(&members).is_err());
+    }
+    let mut invalid = plan.clone();
+    invalid.members[3] = "a".into();
+    assert!(invalid.validate(&members).is_err());
+
+    let mut t = Task::new("group", plan);
+    t.apply(Action::Start).unwrap();
+    let pass = |t: &mut Task| t.finish("Agent".into(), "Report\n[BMAD_OK]");
+    pass(&mut t);
+    for attempt in 0..2 {
+        assert_eq!(t.stage(), Build);
+        pass(&mut t);
+        assert_eq!(t.stage(), Specialist(1));
+        pass(&mut t);
+        assert_eq!(t.stage(), Test);
+        pass(&mut t);
+        assert_eq!(t.stage(), Review);
+        if attempt == 0 {
+            t.finish("Agent".into(), "Bug\n[BMAD_FIX]");
+        } else {
+            pass(&mut t);
+        }
+    }
+    assert_eq!((t.stage(), t.status), (Specialist(2), Status::Running));
+    pass(&mut t);
+    assert_eq!(t.status, Status::Acceptance);
+    t.apply(Action::Rework {
+        reason: "Revise".into(),
+    })
+    .unwrap();
+    assert_eq!((t.stage(), t.status), (Build, Status::Ready));
+}
+
+#[test]
+fn approving_last_specialist_ends_review_without_losing_findings() {
+    let mut plan = spec("a");
+    plan.flow = Flow::Review;
+    plan.members.truncate(2);
+    plan.specialist_roles = vec!["Expert".into()];
+    plan.specialist_positions = vec![1];
+    let mut t = Task::new("group", plan);
+    t.apply(Action::Start).unwrap();
+    t.finish("Reviewer".into(), "Issue\n[BMAD_FIX]");
+    assert_eq!((t.step, t.status), (1, Status::Running));
+    t.finish("Expert".into(), "Question\n[BMAD_CONFIRM]");
+    t.apply(Action::Respond {
+        approved: false,
+        note: "Revise".into(),
+    })
+    .unwrap();
+    t.finish("Expert".into(), "Revised\n[BMAD_OK]");
+    assert_eq!(t.status, Status::AwaitingUser);
+    let mut t: Task = serde_json::from_value(serde_json::to_value(t).unwrap()).unwrap();
+    t.apply(Action::Respond {
+        approved: true,
+        note: String::new(),
+    })
+    .unwrap();
+    assert_eq!((t.step, t.status), (1, Status::Acceptance));
+    assert!(t.error.contains("发现需修改的问题"));
+    assert_eq!(t.stage(), airoom_core::bmad::Stage::Specialist(0));
+}
+
+#[tokio::test]
+async fn mock_run_calls_specialists_at_saved_positions_including_after_review() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ConfigStore::with_global_dir(temp.path().join("config")).unwrap();
+    let runtime = AppRuntime::with_config_store(store.clone()).unwrap();
+    let snapshot = runtime.open_workspace(temp.path()).unwrap();
+    let ws = &snapshot.workspace.id;
+    let room = snapshot
+        .rooms
+        .iter()
+        .find(|r| r.kind == RoomKind::Group)
+        .unwrap();
+    let mut plan = spec(&room.member_ids[0]);
+    plan.members = [0, 0, 1, 3, 2, 3, 2]
+        .map(|i| room.member_ids[i].clone())
+        .to_vec();
+    plan.specialist_roles = vec!["During".into(), "Last".into()];
+    plan.specialist_positions = vec![3, 6];
+    let draft = Task::new(&room.id, plan.clone());
+    runtime
+        .bmad_command(ws, &room.id, command(&draft, Action::Create { spec: plan }))
+        .unwrap();
+    let t = wait_for(&runtime, ws, &room.id, Status::Ready).await;
+    runtime
+        .bmad_command(ws, &room.id, command(&t, Action::Start))
+        .unwrap();
+    let t = wait_for(&runtime, ws, &room.id, Status::Confirm).await;
+    drop(runtime);
+    let runtime = AppRuntime::with_config_store(store).unwrap();
+    runtime
+        .bmad_command(ws, &room.id, command(&t, Action::Confirm))
+        .unwrap();
+    let t = wait_for(&runtime, ws, &room.id, Status::Acceptance).await;
+    assert_eq!(t.step, 6);
+    let reports = serde_json::to_value(&t).unwrap()["reports"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(reports.len(), 7);
+    assert_eq!(reports[3]["role"], "During");
+    assert_eq!(reports[4]["stage"], "test");
+    assert_eq!(reports[5]["stage"], "review");
+    assert_eq!(reports[6]["role"], "Last");
+    assert_eq!(reports[6]["author"], reports[4]["author"]);
+    assert_eq!(reports[3]["author"], reports[5]["author"]);
+}
+
+#[test]
+fn movable_workflow_roles_share_positions_with_specialists_and_keep_required_steps() {
+    use airoom_core::bmad::Stage::*;
+    let mut plan = spec("a");
+    plan.extras = vec![Breakdown, Business, Product, UiDesign];
+    plan.extra_positions = vec![0, 3, 5, 10];
+    plan.specialist_roles = vec!["First".into(), "Second".into()];
+    plan.specialist_positions = vec![2, 7];
+    plan.members = vec!["a".into(); 11];
+    plan.members[8] = "b".into();
+    let people = ["a".into(), "b".into()];
+    plan.validate(&people).unwrap();
+    assert_eq!(
+        plan.stages(),
+        [
+            Breakdown,
+            Analyze,
+            Specialist(0),
+            Business,
+            Design,
+            Product,
+            Build,
+            Specialist(1),
+            Test,
+            Review,
+            UiDesign
+        ]
+    );
+    for bad in [
+        vec![0, 3],
+        vec![0, 2, 5, 10],
+        vec![0, 3, 3, 10],
+        vec![0, 3, 5, 11],
+        vec![3, 0, 5, 10],
+    ] {
+        let mut invalid = plan.clone();
+        invalid.extra_positions = bad;
+        assert!(invalid.validate(&people).is_err());
+    }
+    let mut invalid = plan.clone();
+    invalid.preview_before_build = true;
+    assert!(invalid.validate(&people).is_err());
+    invalid.extra_positions[3] = 6;
+    invalid.validate(&people).unwrap();
+    invalid = plan.clone();
+    invalid.specialist_positions.clear();
+    assert!(invalid.validate(&people).is_err());
+    invalid = plan.clone();
+    invalid.members[8] = "a".into();
+    assert!(invalid.validate(&people).is_err());
+
+    let mut task = Task::new("group", plan);
+    task.apply(Action::Start).unwrap();
+    for step in 0..11 {
+        assert_eq!((task.step, task.status), (step, Status::Running));
+        if task.stage() == Build {
+            assert!(!task.prompt().contains("开发时遵循已确认设计"));
+        }
+        task.finish("Agent".into(), "Report\n[BMAD_OK]");
+        if step == 4 {
+            assert_eq!(task.status, Status::Confirm);
+            task.apply(Action::Confirm).unwrap();
+        }
+    }
+    assert_eq!(task.status, Status::AwaitingUser);
+    task.apply(Action::Respond {
+        approved: true,
+        note: String::new(),
+    })
+    .unwrap();
+    assert_eq!(task.status, Status::Acceptance);
+}
+
+#[tokio::test]
+async fn saved_business_and_product_positions_survive_restart_and_template_creation() {
+    use airoom_core::bmad::Stage::*;
+    let temp = tempfile::tempdir().unwrap();
+    let store = ConfigStore::with_global_dir(temp.path().join("config")).unwrap();
+    let runtime = AppRuntime::with_config_store(store.clone()).unwrap();
+    let snapshot = runtime.open_workspace(temp.path()).unwrap();
+    let ws = &snapshot.workspace.id;
+    let room = snapshot
+        .rooms
+        .iter()
+        .find(|r| r.kind == RoomKind::Group)
+        .unwrap();
+    let a = &room.member_ids;
+    let mut plan = spec(&a[0]);
+    plan.extras = vec![Product, Business];
+    plan.extra_positions = vec![0, 7];
+    plan.specialist_roles = vec!["Check".into()];
+    plan.specialist_positions = vec![4];
+    plan.members = vec![
+        "new:bmad-pm".into(),
+        a[0].clone(),
+        a[0].clone(),
+        a[1].clone(),
+        a[0].clone(),
+        a[2].clone(),
+        a[3].clone(),
+        "new:bmad-analyst".into(),
+    ];
+    let draft = Task::new(&room.id, plan.clone());
+    runtime
+        .bmad_command(ws, &room.id, command(&draft, Action::Create { spec: plan }))
+        .unwrap();
+    let t = wait_for(&runtime, ws, &room.id, Status::Ready).await;
+    runtime
+        .bmad_command(ws, &room.id, command(&t, Action::Start))
+        .unwrap();
+    let t = wait_for(&runtime, ws, &room.id, Status::Confirm).await;
+    drop(runtime);
+    let runtime = AppRuntime::with_config_store(store).unwrap();
+    runtime
+        .bmad_command(ws, &room.id, command(&t, Action::Confirm))
+        .unwrap();
+    let t = wait_for(&runtime, ws, &room.id, Status::Acceptance).await;
+    assert_eq!(
+        t.spec.stages(),
+        [
+            Product,
+            Analyze,
+            Design,
+            Build,
+            Specialist(0),
+            Test,
+            Review,
+            Business
+        ]
+    );
+    let json = serde_json::to_value(&t).unwrap();
+    let reports = json["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 8);
+    for (report, stage) in reports.iter().zip(t.spec.stages()) {
+        assert_eq!(report["stage"], serde_json::to_value(stage).unwrap());
+    }
+    assert_eq!(reports[0]["author"], "John");
+    assert_eq!(reports[7]["author"], "Mary");
 }

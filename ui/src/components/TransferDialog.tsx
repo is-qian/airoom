@@ -3,7 +3,7 @@ import { Forward, X } from 'lucide-react';
 import { api } from '../api';
 import { transferDraft } from '../transferDraft';
 import type { Agent, BmadSpec, Room } from '../types';
-import { assignment, initialSpec, recommendedSpec, configureTeam, serialSettings, serialOptOuts } from '../bmadAssignment';
+import { assignment, initialSpec, recommendedSpec, transferTeam, serialSettings } from '../bmadAssignment';
 import { BmadFields, bmadLabels, button, field } from './BmadFields';
 
 interface Props {
@@ -28,6 +28,7 @@ export function TransferDialog({ serialProviders, lang, workspaceId, rooms, agen
   const [draft] = useState(() => transferDraft(text, lang, 'feature'));
   const [form, setForm] = useState(() => recommendedSpec({
     ...initialSpec([], draft.flow, draft.goal), criteria: draft.criteria,
+    preview_before_build: 'confirmAfter' in draft && draft.confirmAfter?.includes('ui_design'),
   }, 'recommendedRoles' in draft ? draft.recommendedRoles : undefined, [], agents));
   const [edited, setEdited] = useState(false);
   const [available, setAvailable] = useState(false);
@@ -56,8 +57,7 @@ export function TransferDialog({ serialProviders, lang, workspaceId, rooms, agen
     setTargetId(id);
     setAvailable(false);
     setError('');
-    const base = initialSpec(people, form.flow, form.goal);
-    setForm(configureTeam({ ...base, criteria: form.criteria, auto_fix_limit: form.auto_fix_limit, ...serialOptOuts(form) }, form.extras ?? [], people, agents));
+    setForm(transferTeam(form, people, agents));
   }
 
   useEffect(() => {

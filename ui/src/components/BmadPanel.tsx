@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Circle, ClipboardList, LoaderCircle, Pause, X } from 'lucide-react';
-import { assignment, initialSpec, recommendedSpec, serialSettings, taskStages, testFollowUp } from '../bmadAssignment';
+import { assignment, editableTeam, initialSpec, recommendedSpec, serialSettings, stepName, taskStages, testFollowUp } from '../bmadAssignment';
 import { BmadFields, SerialFields, bmadLabels, button, field } from './BmadFields';
 import { api } from '../api';
 import { bmadStatuses, needsBmadAction } from '../bmadNotifications';
@@ -100,14 +100,15 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
     setHistoryId('');
     setBase(current);
     const brief = current ? undefined : parseTaskBrief(text);
-    const currentSpec = current && {
+    const currentSpec = current && editableTeam({
       ...current.spec,
       members: group && legacy ? initialSpec(members, current.spec.flow, '').members : current.spec.members,
       build_serial: !!current.spec.build_serial,
       test_serial: !!current.spec.test_serial,
-    };
+    });
     setEditing(currentSpec ?? (brief
-      ? recommendedSpec({ ...initialSpec(members, brief.spec.flow, brief.spec.goal), criteria: brief.spec.criteria }, brief.spec.recommendedRoles, members, agents)
+      ? recommendedSpec({ ...initialSpec(members, brief.spec.flow, brief.spec.goal), criteria: brief.spec.criteria,
+          preview_before_build: brief.spec.confirmAfter?.includes('ui_design') }, brief.spec.recommendedRoles, members, agents)
       : initialSpec(members, 'feature', brief === null ? '' : text)));
     setError(brief === null
       ? tr('任务卡格式或长度不符合要求，请手动填写或让架构师重新生成。', 'Invalid or oversized task card. Fill in the form manually or request a new card.')
@@ -151,7 +152,7 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
   const { demo, mixed, criteria, sameReviewer, valid, tooLong } = assignment(selected, members, agents);
   const done = task?.status === 'done';
   const pending = task?.status === 'acceptance';
-  const canRework = task && task.spec.flow !== 'review' && (stage === 'review' || stage === 'test' || stage === 'build')
+  const canRework = task && task.spec.flow !== 'review' && list.slice(0, task.step + 1).includes('build')
     && ['acceptance', 'changes', 'blocked'].includes(task.status);
   const reason = reasonDraft ?? (task?.status === 'changes'
     ? stage === 'test' ? tr('按照测试报告修复全部问题', 'Address all test failures')
@@ -185,7 +186,7 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
       </span>
         <span className="truncate">{active.spec.goal}</span>
         <span className="ml-auto max-w-[55%] truncate shrink-0 text-amber-200">{active.status === 'running'
-          ? labels[taskStages(active.spec)[active.step]] + ' · ' + name(active.spec.members[active.step])
+          ? stepName(active.spec, taskStages(active.spec)[active.step], labels) + ' · ' + name(active.spec.members[active.step])
           : statuses[active.status]}</span>
       <ChevronRight size={14} className="shrink-0" />
     </button>}
@@ -218,11 +219,11 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
               </div>
               <h3 className="text-sm whitespace-pre-wrap leading-6 text-white">{task.spec.goal}</h3>
               <ol className="bg-slate-950/60 rounded-xl p-3 space-y-3">
-                {list.map((s, i) => <li key={s} className="flex items-center gap-2">
+                {list.map((s, i) => <li key={i} className="flex items-center gap-2">
                   {i < task.step || done || pending ? <Check size={15} className="text-emerald-400" />
                     : i === task.step && running ? <LoaderCircle size={15} className="animate-spin text-sky-300" />
                     : <Circle size={14} className="text-slate-500" />}
-                  <span>{legacy && s === 'build' ? tr('开发与测试', 'Build & test') : labels[s]}</span><span className="ml-auto text-slate-400">{name(task.spec.members[i])}</span>
+                  <span>{legacy && s === 'build' ? tr('开发与测试', 'Build & test') : stepName(task.spec, s, labels)}</span><span className="ml-auto text-slate-400">{name(task.spec.members[i])}</span>
                 </li>)}
               </ol>
               {group && !running && !closed(task) && !pending && list.includes('test') &&
@@ -236,7 +237,7 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
                 </button>
               </div>}
               {awaiting && <section className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-3 leading-5">
-                <h4 className="font-semibold text-amber-200">{statuses.awaiting_user} · {stage && labels[stage]}</h4>
+                <h4 className="font-semibold text-amber-200">{statuses.awaiting_user} · {stage && stepName(task.spec, stage, labels)}</h4>
                 {waitHint && <p className="text-amber-200">{waitHint}</p>}
                 {heading > 0 && <details>
                   <summary className="text-sky-200 cursor-pointer">{tr('查看前文与预览说明', 'Show preview details')}</summary>
@@ -263,7 +264,7 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
                 <h4 className="font-semibold">{tr('阶段交接', 'Handoffs')}</h4>
                 {[...task.reports].reverse().map((r, i) =>
                   <details key={task.reports.length - i} open={i === 0 && !running && !awaiting && task.status !== 'blocked'} className="border border-slate-700 rounded-lg p-3">
-                    <summary className="cursor-pointer text-sky-200">V{r.revision} · {labels[r.stage]} · {r.author}</summary>
+                    <summary className="cursor-pointer text-sky-200">V{r.revision} · {r.role ?? stepName(task.spec, r.stage, labels)} · {r.author}</summary>
                     <div className="whitespace-pre-wrap mt-2 leading-5 max-h-60 overflow-auto">{formatBmadReport(r.content, lang)}</div>
                   </details>)}
               </div>}
