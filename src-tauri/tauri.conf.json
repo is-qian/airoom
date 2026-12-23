@@ -13,7 +13,7 @@
     "enableGTKAppId": true,
     "windows": [
       {
-        "title": "airoom - 本地多 AI 协作与监控聊天室",
+        "title": "airoom",
         "width": 1360,
         "height": 860,
         "minWidth": 960,
