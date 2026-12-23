@@ -335,7 +335,7 @@ async fn default_team_skills_persist_and_enter_only_the_bound_agents_prompt() {
             architect
         );
     }
-    assert_eq!(snap.available_skills.len(), 25);
+    assert_eq!(snap.available_skills.len(), 38);
     assert!(snap
         .available_skills
         .iter()
@@ -2187,7 +2187,13 @@ async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
         .json::<Vec<airoom_core::models::AgentTemplate>>()
         .await
         .unwrap();
-    assert_eq!(templates.len(), 8);
+    assert_eq!(templates.len(), 15);
+    let mechanical = templates.iter().find(|t| t.id == "hw-mechanical").unwrap();
+    assert_eq!(mechanical.role, "机械结构工程师");
+    assert!(mechanical.skill_ids.iter().any(|s| s == "hardware-design"));
+    assert_eq!(templates[8].role, "硬件架构师");
+    assert!(templates[8..].iter().all(|t| t.id.starts_with("hw-")));
+    assert_eq!(snap.agents.len(), 4);
     for (template, agent) in templates.iter().zip(&snap.agents) {
         assert_eq!(template.name, agent.name);
         assert_eq!(template.skill_ids, agent.skill_ids);

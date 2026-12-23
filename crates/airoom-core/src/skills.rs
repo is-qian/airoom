@@ -8,6 +8,58 @@ const MAX_SKILL_BYTES: u64 = 256 * 1024;
 
 const BUILTIN_SKILLS: &[(&str, &str)] = &[
     (
+        "hardware-design",
+        include_str!("../skills/hardware-design/SKILL.md"),
+    ),
+    (
+        "mechanical-design",
+        include_str!("../skills/mechanical-design/SKILL.md"),
+    ),
+    (
+        "hardware-architecture",
+        include_str!("../skills/hardware-architecture/SKILL.md"),
+    ),
+    (
+        "component-selection",
+        include_str!("../skills/component-selection/SKILL.md"),
+    ),
+    (
+        "datasheet-review",
+        include_str!("../skills/datasheet-review/SKILL.md"),
+    ),
+    (
+        "kicad-schematic",
+        include_str!("../skills/kicad-schematic/SKILL.md"),
+    ),
+    (
+        "kicad-pcb-layout",
+        include_str!("../skills/kicad-pcb-layout/SKILL.md"),
+    ),
+    (
+        "kicad-routing",
+        include_str!("../skills/kicad-routing/SKILL.md"),
+    ),
+    (
+        "power-integrity",
+        include_str!("../skills/power-integrity/SKILL.md"),
+    ),
+    (
+        "signal-integrity",
+        include_str!("../skills/signal-integrity/SKILL.md"),
+    ),
+    (
+        "hardware-review",
+        include_str!("../skills/hardware-review/SKILL.md"),
+    ),
+    (
+        "dfm-review",
+        include_str!("../skills/dfm-review/SKILL.md"),
+    ),
+    (
+        "hardware-firmware-integration",
+        include_str!("../skills/hardware-firmware-integration/SKILL.md"),
+    ),
+    (
         "independent-testing",
         include_str!("../skills/independent-testing/SKILL.md"),
     ),
@@ -354,6 +406,31 @@ mod tests {
             .collect::<Vec<_>>();
         let unique = ids.iter().collect::<HashSet<_>>();
         assert_eq!(unique.len(), ids.len());
+    }
+
+    #[test]
+    fn hardware_roles_are_opt_in_localized_and_render_bound_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = SkillCatalog::load(dir.path());
+        let en = crate::db::built_in_agent_templates("en");
+        let zh = crate::db::built_in_agent_templates("zh-CN");
+        let roles = en.iter().filter(|t| t.id.starts_with("hw-")).collect::<Vec<_>>();
+        assert_eq!(roles.len(), 7);
+        assert!(crate::models::team_templates().iter().all(|t| !t.id.starts_with("hw-")));
+        let mut ids = HashSet::new();
+        for role in roles {
+            assert!(ids.insert(&role.id));
+            let localized = zh.iter().find(|t| t.id == role.id).unwrap();
+            assert_ne!(role.role, localized.role);
+            assert_ne!(role.system_prompt, localized.system_prompt);
+            assert_eq!(role.skill_ids, localized.skill_ids);
+            assert!(role.require_approval_for_write && !role.can_use_shell && !role.can_use_serial);
+            assert!(!role.skill_ids.is_empty());
+            let prompt = catalog.render_for(&role.skill_ids);
+            for skill in &role.skill_ids {
+                assert!(prompt.contains(&format!("## {skill}\n")), "{skill}");
+            }
+        }
     }
 
     #[test]
