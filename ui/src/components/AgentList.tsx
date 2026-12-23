@@ -141,6 +141,22 @@ export const AgentList: React.FC<AgentListProps> = ({
     },
   });
 
+  const agentUnread = (agent: Agent) =>
+    agent.dm_room_id === activeRoomId ? 0 : (unreadByRoom[agent.dm_room_id] ?? 0);
+
+  const renderUnreadBadge = (count: number) =>
+    count > 0 ? (
+      <span
+        title={t.unreadMessagesTitle(count)}
+        className="shrink-0 min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shadow"
+      >
+        {count > 99 ? '99+' : count}
+      </span>
+    ) : null;
+
+  const renderGroupUnread = (members: Agent[]) =>
+    renderUnreadBadge(members.reduce((sum, agent) => sum + agentUnread(agent), 0));
+
   const renderAgent = (agent: Agent, index: number, members: Agent[]) => {
     const showBefore = dropTarget?.beforeId === agent.id;
     const showAfter =
@@ -150,7 +166,7 @@ export const AgentList: React.FC<AgentListProps> = ({
     const active = agent.dm_room_id === activeRoomId;
     const status = agentStatuses[agent.id] ?? 'idle';
     const role = agent.role.trim();
-    const unread = unreadByRoom[agent.dm_room_id] ?? 0;
+    const unread = agentUnread(agent);
     const pendingCnt = pendingApprovalRoomIds[agent.dm_room_id] ?? 0;
     const dmStats = aggregateAgentStats(roomAgentStats, agent.id, agent.dm_room_id);
     return (
@@ -234,11 +250,7 @@ export const AgentList: React.FC<AgentListProps> = ({
                   className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"
                 />
               )}
-              {unread > 0 && (
-                <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shadow">
-                  {unread > 99 ? '99+' : unread}
-                </span>
-              )}
+              {renderUnreadBadge(unread)}
             </span>
           )}
         </button>
@@ -366,6 +378,7 @@ export const AgentList: React.FC<AgentListProps> = ({
                     <>
                       <button
                         type="button"
+                        aria-expanded={!isCollapsed}
                         onClick={() =>
                           setCollapsed((current) => ({
                             ...current,
@@ -381,6 +394,7 @@ export const AgentList: React.FC<AgentListProps> = ({
                         )}
                         <Folder className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span className="truncate">{group.name}</span>
+                        {isCollapsed && renderGroupUnread(members)}
                         <span className="text-slate-500 shrink-0">{members.length}</span>
                       </button>
                       <button
@@ -429,6 +443,7 @@ export const AgentList: React.FC<AgentListProps> = ({
           >
             <button
               type="button"
+              aria-expanded={!collapsed.ungrouped}
               onClick={() =>
                 setCollapsed((current) => ({ ...current, ungrouped: !current.ungrouped }))
               }
@@ -440,6 +455,7 @@ export const AgentList: React.FC<AgentListProps> = ({
                 <ChevronDown className="w-3 h-3" />
               )}
               <span>{t.ungroupedAgents}</span>
+              {collapsed.ungrouped && renderGroupUnread(ungrouped)}
               <span className="text-slate-500">{ungrouped.length}</span>
             </button>
             {!collapsed.ungrouped && (

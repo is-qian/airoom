@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Agent group unread badges</title>
+<main class="w-56 bg-slate-900 p-2"></main>
+<output>Running…</output>
+<script type="module">
+  import { createElement } from 'react';
+  import { flushSync } from 'react-dom';
+  import { createRoot } from 'react-dom/client';
+  import { AgentList } from '../src/components/AgentList';
+  import '../src/index.css';
+
+  const host = document.querySelector('main');
+  const root = createRoot(host);
+  const groups = [{ id: 'team', name: '开发组' }];
+  const agents = ['A', 'B', 'C'].map((id, i) => ({
+    id, name: id, role: '', dm_room_id: 'dm' + id, group_id: i < 2 ? 'team' : null,
+  }));
+  function render(unreadByRoom, activeRoomId = null, lang = 'zh-CN') {
+    flushSync(() => root.render(createElement(AgentList, {
+      lang, agents, groups, activeRoomId, unreadByRoom, workspaceId: 'demo',
+      agentStatuses: {}, roomAgentStats: [], pendingApprovalRoomIds: {},
+    })));
+  }
+  function check(value, message) {
+    if (!value) throw Error(message);
+  }
+  const badge = button => button.querySelector('span[title]');
+  render({});
+  const [team, ungrouped] = host.querySelectorAll('button[aria-expanded]');
+  flushSync(() => team.click());
+  flushSync(() => ungrouped.click());
+  check(!badge(team), 'Empty count must stay hidden');
+  const unread = { dmA: 2, dmB: 3, dmC: 1, lobby: 7 };
+  render(unread);
+  check(badge(team)?.textContent === '5' && badge(ungrouped)?.textContent === '1', 'Separate totals');
+  flushSync(() => team.click());
+  check(!badge(team) && host.querySelector('[title="2 条未读消息"]'), 'Expanded group shows individual badges');
+  flushSync(() => team.click());
+  render(unread, 'dmA');
+  check(badge(team)?.textContent === '3', 'Exclude the open chat');
+  render({ dmB: 101 }, null, 'en');
+  check(badge(team)?.textContent === '99+' && badge(team).title === '101 unread messages', 'Overflow');
+  render({});
+  check(!badge(team) && !badge(ungrouped), 'Read messages clear both badges');
+  render(unread);
+  document.querySelector('output').textContent = 'PASS';
+</script>

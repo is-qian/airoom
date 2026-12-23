@@ -33,6 +33,7 @@ export const enMessages: TranslationMessages = {
   groupChannels: (n: number) => `Group Channels (${n})`,
   createGroup: 'Create new group',
   pendingApprovalsTitle: (n: number) => `${n} pending approval(s)`,
+  unreadMessagesTitle: (n: number) => `${n} unread message${n === 1 ? '' : 's'}`,
   aiAgentsDm: (n: number) => `AI Agents / DM (${n})`,
   addAgent: 'Add AI member',
   statusThinking: 'Thinking / executing...',

@@ -33,6 +33,7 @@ export interface TranslationMessages {
   groupChannels: (n: number) => string;
   createGroup: string;
   pendingApprovalsTitle: (n: number) => string;
+  unreadMessagesTitle: (n: number) => string;
   aiAgentsDm: (n: number) => string;
   addAgent: string;
   statusThinking: string;

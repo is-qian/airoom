@@ -33,6 +33,7 @@ export const zhCnMessages: TranslationMessages = {
   groupChannels: (n: number) => `群聊频道 (${n})`,
   createGroup: '创建新群组',
   pendingApprovalsTitle: (n: number) => `${n} 项待审批`,
+  unreadMessagesTitle: (n: number) => `${n} 条未读消息`,
   aiAgentsDm: (n: number) => `AI 员工 / 私聊 (${n})`,
   addAgent: '添加 AI 成员',
   statusThinking: '思考/执行中...',
