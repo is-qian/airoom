@@ -580,6 +580,9 @@ impl RoomOrchestrator {
             tools::tool_definitions_for_agent(agent, &self.plugins)
         };
 
+        if task.is_some() {
+            tool_defs.retain(|tool| tool["function"]["name"] != "hardware_query");
+        }
         let read_only_files = task.is_some_and(|t| !t.stage().allows_file_write());
         if read_only_files {
             tool_defs.retain(|tool| tool["function"]["name"] != "write_file");
@@ -954,7 +957,7 @@ impl RoomOrchestrator {
                     status: "running".to_string(),
                 };
 
-                let denied = (task.is_some() || tc.function.name.starts_with("serial_"))
+                let denied = (task.is_some() || tc.function.name.starts_with("serial_") || tc.function.name=="hardware_query")
                     && !tool_defs.iter().any(|t| t["function"]["name"] == tc.function.name);
                 let approved = if denied {
                     accumulated_tool_records.push(record.clone());
@@ -1050,6 +1053,19 @@ impl RoomOrchestrator {
                     } else {
                         "Error: User rejected this tool call.".to_string()
                     }
+                } else if tc.function.name == "hardware_query"
+                    && !self.db.get_room(&room.id)?.is_some_and(|current| {
+                        current.worktree_path == room.worktree_path
+                            && current.worktree_path.as_deref().map_or(true, |path| {
+                                std::path::Path::new(path) == effective_root && effective_root.is_dir()
+                            })
+                    })
+                {
+                    if let Some(last) = accumulated_tool_records.last_mut() {
+                        last.status = "error".into();
+                        last.result = Some("Room or worktree changed".into());
+                    }
+                    "Error: Room or worktree changed".to_string()
                 } else {
                     match tools::execute_tool(
                         &self.workspace_id,
@@ -1411,6 +1427,16 @@ impl RoomOrchestrator {
 
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
         let cli_res = run_bidirectional_cli_turn(CliTurnContext {
+            plugins: &self.plugins,
+            hardware_enabled: self.plugins.enabled("hardware") && task.is_none() && agent.can_use_fs
+                && room.worktree_path.as_deref().map_or(true, |path| {
+                    std::path::Path::new(path) == effective_root && effective_root.is_dir()
+                })
+                && agent.skill_ids.iter().any(|id| {
+                id.starts_with("hardware-") || id.starts_with("kicad-") || matches!(id.as_str(),
+                    "mechanical-design" | "component-selection" | "datasheet-review" | "dfm-review" |
+                    "power-integrity" | "signal-integrity")
+            }),
             provider,
             model: &agent.model,
             extra_cli_args: &agent.extra_cli_args,

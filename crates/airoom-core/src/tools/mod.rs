@@ -11,6 +11,7 @@ pub fn tool_definitions_for_agent(agent: &Agent, plugins: &PluginHost) -> Vec<Va
     let mut tools = Vec::new();
 
     if agent.can_use_fs {
+        tools.extend(plugins.hardware_tool());
         tools.push(json!({
             "type": "function",
             "function": {
@@ -186,6 +187,12 @@ pub async fn execute_tool(
     args: &Value,
 ) -> Result<String> {
     match tool_name {
+        "hardware_query" => {
+            if !agent.can_use_fs {
+                return Err(AiRoomError::Permission("Agent lacks filesystem permission".into()));
+            }
+            plugins.agent_query(workspace_root,args).await
+        }
         "list_dir" => {
             if !agent.can_use_fs {
                 return Err(AiRoomError::Permission("Agent lacks filesystem permission".into()));

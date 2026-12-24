@@ -177,6 +177,11 @@ impl SkillCatalog {
             catalog.insert_document(id, raw, SkillSource::BuiltIn);
         }
 
+        if let Some(skills)=crate::plugins::hardware_skills(global_dir) {
+            for (id,raw) in skills {
+                catalog.insert_document(&id,&raw,SkillSource::BuiltIn);
+            }
+        }
         let root = global_dir.join("skills");
         match fs::symlink_metadata(&root) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {

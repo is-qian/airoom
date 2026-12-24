@@ -95,9 +95,15 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         "sandbox": sandbox_mode,
         "ephemeral": true
     });
-    let serial_tools = serial_tool_specs(ctx.bmad.as_ref());
-    if !serial_tools.is_empty() {
-        thread_params["dynamicTools"] = Value::Array(serial_tools.clone());
+    let mut turn_tools = serial_tool_specs(ctx.bmad.as_ref());
+    if ctx.hardware_enabled && ctx.bmad.is_none() {
+        if let Some(tool) = ctx.plugins.hardware_tool() {
+            let f=&tool["function"];
+            turn_tools.push(json!({"type":"function","name":f["name"],"description":f["description"],"inputSchema":f["parameters"]}));
+        }
+    }
+    if !turn_tools.is_empty() {
+        thread_params["dynamicTools"] = Value::Array(turn_tools.clone());
     }
     if !model.is_empty() {
         thread_params["model"] = Value::String(model.clone());
@@ -238,13 +244,34 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         && !turn_id.is_empty()
                         && params["namespace"].is_null()
                         && args.is_object()
-                        && serial_tools.iter().any(|spec| spec["name"] == name);
-                    let (status, text) = match ctx.bmad.as_ref().filter(|_| allowed) {
-                        Some(turn) => run_serial_tool(&ctx, turn, name, args).await,
-                        None => ("rejected", "Tool not available for this turn".to_string()),
+                        && turn_tools.iter().any(|spec| spec["name"] == name);
+                    let (status, text) = if allowed
+                        && name == "hardware_query"
+                        && ctx.hardware_enabled
+                        && ctx.bmad.is_none()
+                    {
+                        tokio::select! {
+                            _ = ctx.cancel.cancelled()=>("rejected","Turn canceled".into()),
+                            result=ctx.plugins.agent_query(ctx.workspace_root,args)=>match result{
+                                Ok(text)=>("completed",text),
+                                Err(error)=>("error",error.to_string()),
+                            }
+                        }
+                    } else {
+                        match ctx.bmad.as_ref().filter(|_| allowed) {
+                            Some(turn) => run_serial_tool(&ctx, turn, name, args).await,
+                            None => ("rejected", "Tool not available for this turn".to_string()),
+                        }
                     };
                     let rec = ToolCallRecord {
-                        id: format!("codex:serial:{req_id}"),
+                        id: format!(
+                            "codex:{}:{req_id}",
+                            if name == "hardware_query" {
+                                "hardware"
+                            } else {
+                                "serial"
+                            }
+                        ),
                         name: name.into(),
                         arguments: args.clone(),
                         result: Some(text.clone()),

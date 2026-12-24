@@ -80,13 +80,24 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     };
 
     let effective_m = effective_model(ctx.provider, ctx.model);
-    let args = build_claude_stream_args_with_effort(
+    let mut args = build_claude_stream_args_with_effort(
         ctx.provider,
         ctx.model,
         ctx.extra_cli_args,
         ctx.reasoning_effort,
     );
     let cli_command = format!("{raw_bin} {}", args.join(" "));
+    if ctx.hardware_enabled
+        && ctx.bmad.is_none()
+        && !args
+            .iter()
+            .any(|a| a.starts_with("--mcp-config") || a == "--strict-mcp-config")
+    {
+        if let Some(bin) = ctx.plugins.hardware_mcp().filter(|_| ctx.workspace_root.is_absolute()) {
+            let config = json!({"mcpServers":{"airoom":{"type":"stdio","command":bin,"args":[ctx.workspace_root]}}});
+            args.splice(1..1, ["--mcp-config".into(), config.to_string()]);
+        }
+    }
     let mut proc = spawn_ndjson_cli(raw_bin, &args, ctx.workspace_root, false).await?;
 
     let prompt = build_cli_prompt(ctx.messages);

@@ -244,7 +244,11 @@ export const App: React.FC = () => {
   const [requestedRightTab, setRequestedRightTab] = useState<{
     seq: number;
     tab: RightPanelTab;
+    target?: import('./hardware').HardwareTarget;
+    roomId?: string;
+    workspaceId?: string;
   } | null>(null);
+  const [hardwareCompleted, setHardwareCompleted] = useState<Record<string, string>>({});
   const rightTabSeqRef = useRef(0);
   const [bmadSync] = useState(() => new BmadSync());
   const [bmadUpdates, setBmadUpdates] = useState(bmadSync.rooms);
@@ -855,6 +859,9 @@ export const App: React.FC = () => {
             break;
           }
           case 'message_completed': {
+            if (activePlugins.current.hardware && ev.message.sender_kind === 'agent') {
+              setHardwareCompleted(prev => ({ ...prev, [ev.message.room_id]: ev.message.id }));
+            }
             setGitRefreshSignal((n) => n + 1);
             const rid = ev.message.room_id;
             setMessagesByRoom((prev) => {
@@ -1512,6 +1519,14 @@ export const App: React.FC = () => {
         onInspectAgent={(agent, focusMsgId) =>
           setInspecting({ agent, focusMessageId: focusMsgId ?? null })
         }
+        onOpenHardware={!extensions.loaded.hardware ? undefined : target => {
+          if (!activeWorkspaceId || !paneRoomId) return;
+          setFocusedPaneId(node.paneId);
+          setRightPanelCollapsed(false);
+          saveStoredValue('airoom_right_panel_open', 'true');
+          setRequestedRightTab({ seq: ++rightTabSeqRef.current, tab: 'hardware', target,
+            roomId: paneRoomId, workspaceId: activeWorkspaceId });
+        }}
         onOpenGitChanges={() => {
           setFocusedPaneId(node.paneId);
           setRightPanelCollapsed(false);
@@ -1678,6 +1693,7 @@ export const App: React.FC = () => {
             return nextCollapsed;
           })
         }
+        hardwareCompleted={activeRoom ? hardwareCompleted[activeRoom.id] : undefined}
         requestedTab={requestedRightTab}
         gitRefreshSignal={gitRefreshSignal}
         workspaceId={activeWorkspaceId}

@@ -92,6 +92,12 @@ fn enabled_dir(root: &Path, id: &str) -> Option<PathBuf> {
     .then_some(dir)
 }
 
+pub(crate) fn hardware_skills(root: &Path) -> Option<std::collections::BTreeMap<String, String>> {
+    let dir = enabled_dir(root, "hardware")?;
+    let data = checked_asset(&dir, "hardware", "skills.json").ok()?;
+    serde_json::from_str(&data).ok()
+}
+
 fn checked_asset(dir: &Path, id: &str, name: &str) -> Result<String> {
     let contents = fs::read_to_string(dir.join(name))?;
     if manifest(dir, id)?["sha256"][name] != format!("{:x}", Sha256::digest(contents.as_bytes())) {

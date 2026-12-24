@@ -258,6 +258,7 @@ export interface TranslationMessages {
   filesTab: string;
   serialTab: string;
   hardwareTab: string;
+  hwFromChat: string;
   hwSaved: string;
   hwRequest: string;
   hwParity: string;
@@ -267,6 +268,7 @@ export interface TranslationMessages {
   hwWorkspace: string;
   hwChoose: string;
   hwNoDesign: string;
+  hwOpenDelivery: string;
   hwGhost: string;
   hwEnclosure: string;
   hwExplode: string;

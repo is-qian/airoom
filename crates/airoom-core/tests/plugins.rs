@@ -3,6 +3,43 @@ use serde_json::json;
 use std::fs;
 #[tokio::test]
 #[ignore = "requires AIROOM_TEST_PLUGIN_DIR with signed extensions"]
+async fn agent_permission_and_invalid_room() {
+    use airoom_core::{config::ConfigStore, runtime::AppRuntime, tools};
+    let config = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let rt =
+        AppRuntime::with_config_store(ConfigStore::with_global_dir(config.path().into()).unwrap())
+            .unwrap();
+    let snap = rt.open_workspace(ws.path()).unwrap();
+    let id = &snap.workspace.id;
+    let mut agent = snap.agents[0].clone();
+    support::install(&rt, "hardware");
+    let manager = rt.plugins();
+    let args = json!({"action":"inspect","path":"test.kicad_sch"});
+    fs::write(ws.path().join("test.kicad_sch"), "(kicad_sch)").unwrap();
+    assert!(rt
+        .hardware_query(id, Some("removed"), args.clone())
+        .await
+        .is_err());
+    for allowed in [true, false] {
+        agent.can_use_fs = allowed;
+        assert_eq!(
+            tools::tool_definitions_for_agent(&agent, manager)
+                .iter()
+                .any(|t| t["function"]["name"] == "hardware_query"),
+            allowed
+        );
+        assert_eq!(
+            tools::execute_tool(id, ws.path(), &agent, manager, "hardware_query", &args)
+                .await
+                .is_ok(),
+            allowed
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires AIROOM_TEST_PLUGIN_DIR with signed extensions"]
 async fn independent_install_disable_restart_and_uninstall() {
     use airoom_core::{config::ConfigStore, runtime::AppRuntime};
     let temp = tempfile::tempdir().unwrap();

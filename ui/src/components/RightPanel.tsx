@@ -34,7 +34,8 @@ export interface RightPanelProps {
   width: number;
   collapsed: boolean;
   onToggleCollapse: () => void;
-  requestedTab?: { seq: number; tab: RightPanelTab } | null;
+  hardwareCompleted?: string;
+  requestedTab?: { seq: number; tab: RightPanelTab; roomId?: string; workspaceId?: string; target?: import('../hardware').HardwareTarget } | null;
   gitRefreshSignal?: number;
   workspaceId: string | null;
   workspaces: WorkspaceInfo[];
@@ -66,7 +67,7 @@ export interface RightPanelProps {
 
 export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState }> = (props) => {
   const {
-    extensions, messages, lang, width, collapsed, onToggleCollapse,
+    extensions, messages, lang, width, collapsed, onToggleCollapse, hardwareCompleted,
     requestedTab = null, gitRefreshSignal = 0, workspaceId, workspaceName, workspacePath,
     serialStatus, terminalStatus, terminalOutput, onTerminalStatusUpdate, onClearTerminalOutput,
     room, agents, onInsertProjectPath, onRoomUpdated, onSendDiffFeedback,
@@ -117,6 +118,8 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
         <CustomPanel key={customId} lang={lang} query={params=>api.managePlugin(customId,'query',JSON.stringify(params))}/>
       ) : panelMode === 'hardware' && HardwarePanel && workspaceId ? (
         <HardwarePanel
+          completed={hardwareCompleted}
+          target={requestedTab?.workspaceId === workspaceId && requestedTab?.roomId === room?.id ? requestedTab?.target : undefined}
           messages={messages}
           workspaceId={workspaceId}
           roomId={room?.id ?? null}

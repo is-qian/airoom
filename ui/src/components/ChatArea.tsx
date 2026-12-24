@@ -25,6 +25,8 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import type { HardwareTarget } from '../hardware';
+import { useExtensions } from '../extensions';
 import { TransferDialog } from './TransferDialog';
 import { BmadTaskCard } from './BmadTaskCard';
 import { parseTaskBrief } from '../taskBrief';
@@ -162,6 +164,7 @@ interface ChatAreaProps {
   ) => void;
   onSelectDmAgent: (agent: Agent) => void;
   onInspectAgent: (agent: Agent, focusMessageId?: string | null) => void;
+  onOpenHardware?: (target: HardwareTarget) => void;
   onOpenGitChanges?: () => void;
 }
 
@@ -202,8 +205,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onResolveApproval,
   onSelectDmAgent,
   onInspectAgent,
+  onOpenHardware,
   onOpenGitChanges,
 }) => {
+  const {hardware} = useExtensions();
   const t = getT(lang);
   const [imagesByRoom, setImagesByRoom] = useState<Record<string, PendingImage[]>>({});
   const [imageError, setImageError] = useState<string | null>(null);
@@ -1024,6 +1029,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       <span className="text-xs text-slate-400 italic">{t.thinkingPlaceholder}</span>
                     )}
 
+                    {workspaceId && onOpenHardware && !brief && hardware?.hardwareTargets(msg).map((item, i) =>
+                      <button type="button" key={i} onClick={() => onOpenHardware(item)}
+                        className="flex mt-2 max-w-full gap-1.5 items-center text-xs cursor-pointer text-teal-200 bg-teal-950/60 hover:bg-teal-900 rounded-md px-2 py-1.5">
+                        <span className="shrink-0">{t.hwOpenDelivery}</span>
+                        <span className="truncate text-teal-400" title={item.file}>{item.file || t.hwFromChat}</span>
+                      </button>)}
                     {/* Attachments */}
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-2">

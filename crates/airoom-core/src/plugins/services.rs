@@ -2,6 +2,10 @@ use super::*;
 use crate::models::{SerialLogEntry, SerialPortInfo, SerialSessionStatus};
 
 impl PluginHost {
+    pub async fn agent_query(&self, root: &Path, args: &Value) -> Result<String> {
+        self.request("hardware", "agent", json!({"root":root,"request":args}))
+            .await
+    }
     pub async fn hardware_query(
         &self,
         root: &Path,
@@ -14,6 +18,20 @@ impl PluginHost {
             json!({"root":root,"room":room,"request":args}),
         )
         .await
+    }
+    pub fn hardware_mcp(&self) -> Option<PathBuf> {
+        let dir = enabled_dir(&self.0.root, "hardware")?;
+        verify(&dir, "hardware").ok()?;
+        Some(dir.join(format!(
+            "airoom-hardware-mcp{}",
+            std::env::consts::EXE_SUFFIX
+        )))
+    }
+    pub fn hardware_tool(&self) -> Option<Value> {
+        let dir = enabled_dir(&self.0.root, "hardware")?;
+        let tool: Value =
+            serde_json::from_str(&checked_asset(&dir, "hardware", "tool.json").ok()?).ok()?;
+        (tool["function"]["name"] == "hardware_query").then_some(tool)
     }
     pub fn list_ports(&self) -> Result<Vec<SerialPortInfo>> {
         self.call("serial", "list", Value::Null)
