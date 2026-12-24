@@ -1,3 +1,4 @@
+import { ExtensionContext, useExtensionState } from './extensions';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
@@ -275,6 +276,9 @@ export const App: React.FC = () => {
   const [remoteAuthRequired, setRemoteAuthRequired] = useState(
     () => !desktop && !getDemoScene() && !getRemoteToken(),
   );
+  const extensions = useExtensionState(!!globalConfig && !remoteAuthRequired && !getDemoScene());
+  const activePlugins = useRef(extensions.loaded);
+  activePlugins.current = extensions.loaded;
   const [remoteTokenInput, setRemoteTokenInput] = useState('');
   const [remoteLoginError, setRemoteLoginError] = useState<string | null>(null);
   const [remoteConnecting, setRemoteConnecting] = useState(false);
@@ -1501,6 +1505,7 @@ export const App: React.FC = () => {
   };
 
   return (
+    <ExtensionContext.Provider value={extensions.loaded}>
     <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden relative">
       {sshWindow && (
         <div className={`flex items-center gap-3 px-4 py-1 text-xs shrink-0 w-full ${sshError ? 'bg-amber-950 text-amber-200' : 'bg-teal-950 text-teal-100'}`}>
@@ -1642,6 +1647,7 @@ export const App: React.FC = () => {
       )}
 
       <RightPanel
+        extensions={extensions}
         lang={lang}
         width={rightPanelWidth}
         collapsed={rightPanelCollapsed}
@@ -1823,5 +1829,6 @@ export const App: React.FC = () => {
       )}
       </div>
     </div>
+    </ExtensionContext.Provider>
   );
 };

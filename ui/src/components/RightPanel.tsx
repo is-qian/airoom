@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Cable,
+  Blocks,
   Radio,
   Cpu,
   Eraser,
@@ -25,6 +26,8 @@ import type {
   WorkspaceInfo,
 } from '../types';
 import { serialHex, serialTerminalEntries } from '../serialTerminal';
+import { api } from '../api';
+import { ExtensionCenter, type ExtensionState } from '../extensions';
 import { GitChangesPanel } from './GitChangesPanel';
 import { ProjectTerminal } from './ProjectTerminal';
 import { ProjectTree } from './ProjectTree';
@@ -46,12 +49,12 @@ function SerialDirection({ direction }: { direction: string }) {
   return <span className={`mr-1.5 font-semibold whitespace-nowrap ${color}`}>[{direction.toUpperCase()}]</span>;
 }
 
-export type RightPanelTab = 'project' | 'changes' | 'terminal' | 'serial';
+export type RightPanelTab = 'project' | 'changes' | 'terminal' | 'serial' | 'extensions' | `extension:${string}`;
 
 const serialViews = { direct: ['log', 'hex'], monitor: ['terminal', 'log', 'hex'] } as const;
 type SerialView = typeof serialViews.monitor[number];
 
-interface RightPanelProps {
+export interface RightPanelProps {
   lang: Lang;
   width: number;
   collapsed: boolean;
@@ -86,7 +89,8 @@ interface RightPanelProps {
   onSendDiffFeedback: (text: string) => Promise<void>;
 }
 
-export const RightPanel: React.FC<RightPanelProps> = ({
+export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState }> = ({
+  extensions,
   lang,
   width,
   collapsed,
@@ -133,6 +137,13 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   }, [requestedTab]);
 
   const effectivePath = room?.worktree_path || workspacePath;
+  const {loaded} = extensions;
+  const customId = panelMode.startsWith('extension:') ? panelMode.slice(10) : '';
+  const CustomPanel=loaded[customId]?.Panel;
+  useEffect(() => {
+    if (panelMode !== 'project' && panelMode !== 'changes' && panelMode !== 'extensions' && panelMode !== 'serial' && panelMode !== 'terminal' && !loaded[customId||panelMode]) setPanelMode('project');
+  }, [loaded, panelMode, customId]);
+
   const [baudRate, setBaudRate] = useState(defaultBaudRate || 115200);
   const [txInput, setTxInput] = useState('');
   const [hexMode, setHexMode] = useState(false);
@@ -307,6 +318,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     ['changes', t.gitChangesTab, GitBranch, 'text-violet-400'],
     ['terminal', t.terminalTab, TerminalSquare, 'text-sky-400'],
     ['serial', t.serialTool, Cable, 'text-emerald-400'],
+    ...extensions.items.filter(item=>loaded[item.id]?.Panel).map(item=>
+      [`extension:${item.id}`,item.title||item.id,Blocks,'text-indigo-400'] as const),
+    ['extensions', lang.startsWith('zh') ? '扩展' : 'Extensions', Blocks, 'text-indigo-400'],
   ] as const;
   const ToggleIcon = collapsed ? PanelRightOpen : PanelRightClose;
   const toggleLabel = collapsed ? t.expandRightPanel : t.collapseRightPanel;
@@ -316,7 +330,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       style={{ width }}
       className={`shrink-0 min-w-0 border-l border-slate-800/80 flex flex-col ${panelMode === 'serial' ? 'overflow-y-auto' : 'overflow-hidden'}`}
     >
-      {panelMode === 'serial' ? (
+      {CustomPanel ? (
+        <CustomPanel key={customId} lang={lang} query={params=>api.managePlugin(customId,'query',JSON.stringify(params))}/>
+      ) : panelMode === 'serial' ? (
         <>
           <div className="p-3 border-b border-slate-800/80 space-y-2.5 overflow-y-auto shrink-0 max-h-[65%] [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-sky-400">
         <div className="grid grid-cols-[minmax(0,1fr)_6rem_auto] gap-1.5">
@@ -543,6 +559,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         )}
           </div>
         </>
+      ) : panelMode === 'extensions' ? (
+        <ExtensionCenter state={extensions} lang={lang} />
       ) : panelMode === 'changes' && workspaceId ? (
         <GitChangesPanel
           lang={lang}
@@ -580,7 +598,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       ) : null}
 
       {/* Room Member Permissions Overview */}
-      <div className={`p-3 max-h-56 overflow-y-auto space-y-2 ${panelMode === 'serial' ? 'min-h-12' : ''}`}>
+      {panelMode !== 'extensions' && <div className={`p-3 max-h-56 overflow-y-auto space-y-2 ${panelMode === 'serial' ? 'min-h-12' : ''}`}>
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
           <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
           <span>{t.memberPermissionsTitle}</span>
@@ -619,12 +637,13 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             </div>
           </div>
         ))}
-      </div>
+      </div>}
     </div>
   );
 
   return (
     <aside className="flex shrink-0 bg-slate-950/75">
+      {Object.entries(loaded).map(([id,mod])=>mod?.panelStyles && <style key={id}>{mod.panelStyles}</style>)}
       {content}
       <div className="w-11 shrink-0 border-l border-slate-800/80 flex flex-col items-center py-2.5 gap-2">
         <button
@@ -639,7 +658,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         </button>
         <div className="w-6 h-px shrink-0 bg-slate-800" />
         <div className="w-full flex flex-col items-center gap-2 overflow-y-auto">
-          {tabs.map(([tab, title, Icon, color]) => (
+          {tabs.filter(([tab]) => tab === 'project' || tab === 'changes' || tab === 'extensions' || tab.startsWith('extension:') || tab === 'serial' || tab === 'terminal' || !!loaded[tab]).map(([tab, title, Icon, color]) => (
             <button
               key={tab}
               type="button"
@@ -653,7 +672,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             >
               <Icon className={`w-4 h-4 shrink-0 ${color}`} />
               {tab === 'terminal' && terminalStatus?.running && <span className="w-2 h-2 rounded-full bg-sky-400" />}
-              {tab === 'serial' && connected && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />}
+              {tab === 'serial' && serialStatus?.connected && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />}
               <span className="text-[11px] tracking-wider whitespace-nowrap select-none" style={{ writingMode: 'vertical-rl' }}>{title}</span>
             </button>
           ))}

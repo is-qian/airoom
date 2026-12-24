@@ -119,6 +119,12 @@ function qs(params: Record<string, string | number | null | undefined>): string 
 }
 
 export const api = {
+  listPlugins: () => isTauriEnv()
+    ? invoke<import('./extensions').PluginInfo[]>('list_plugins')
+    : apiFetch<import('./extensions').PluginInfo[]>('/api/plugins'),
+  managePlugin: <T,>(id: string, action: string, data?: string) => isTauriEnv()
+    ? invoke<T>('manage_plugin', {id, action, package: data ?? null})
+    : apiFetch<T>(`/api/plugins/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method: 'POST', body: data && JSON.stringify(data) }),
   getInitialWorkspaces: () =>
     isTauriEnv()
       ? invoke<WorkspaceInfo[]>('get_workspaces')
