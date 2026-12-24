@@ -5,6 +5,7 @@ pub mod db;
 pub mod error;
 pub mod feishu;
 pub mod git;
+pub mod plugins;
 pub mod llm;
 pub mod media;
 mod model_catalog;

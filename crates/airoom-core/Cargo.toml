@@ -12,6 +12,7 @@ dirs = "6.0"
 flate2 = "1.0"
 futures = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+ring = "0.17"
 rusqlite = { version = "0.34", features = ["bundled"] }
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }

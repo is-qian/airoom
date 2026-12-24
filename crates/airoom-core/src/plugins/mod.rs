@@ -1,0 +1,388 @@
+mod catalog;
+mod package;
+mod rpc;
+
+use crate::error::{AiRoomError, Result};
+use crate::models::RuntimeEvent;
+use catalog::{valid_id, version, Catalog};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tokio::sync::broadcast;
+
+type Slot = Arc<Mutex<Option<rpc::Worker>>>;
+const IDS: [&str; 3] = ["serial", "terminal", "hardware"];
+fn invalid(detail: &str) -> AiRoomError {
+    AiRoomError::InvalidInput(detail.into())
+}
+
+fn files(id: &str) -> Result<Vec<String>> {
+    if !valid_id(id) {
+        return Err(invalid("Unknown extension"));
+    }
+    let mut names = vec![
+        "panel.js".into(),
+        format!("airoom-plugin-{id}{}", std::env::consts::EXE_SUFFIX),
+    ];
+    if id == "hardware" {
+        names.extend([
+            "skills.json".into(),
+            "tool.json".into(),
+            "Backplane-LICENSE".into(),
+        ]);
+        names.extend(
+            ["airoom-kedit", "airoom-gerber", "airoom-hardware-mcp"]
+                .map(|n| format!("{n}{}", std::env::consts::EXE_SUFFIX)),
+        );
+    }
+    Ok(names)
+}
+
+fn manifest(dir: &Path, id: &str) -> Result<Value> {
+    let path = dir.join("plugin.json");
+    if !path.symlink_metadata()?.is_file() || path.metadata()?.len() > 65536 {
+        return Err(invalid("Invalid plugin metadata"));
+    }
+    let raw = fs::read(path)?;
+    let m: Value =
+        if IDS.contains(&id) && catalog::TRUST[id] == format!("{:x}", Sha256::digest(&raw)) {
+            serde_json::from_slice(&raw)?
+        } else {
+            catalog::signed(&raw)?
+        };
+    if m["id"] != id || !catalog::compatible(&m) || version(&m).is_err() {
+        return Err(invalid("Incompatible extension package"));
+    }
+    Ok(m)
+}
+
+fn verify(dir: &Path, id: &str) -> Result<()> {
+    let m = manifest(dir, id)?;
+    for name in files(id)? {
+        let path = dir.join(&name);
+        if !path.symlink_metadata()?.is_file() {
+            return Err(invalid("Invalid extension file"));
+        }
+        let mut file = fs::File::open(&path)?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash)?;
+        if m["sha256"][&name] != format!("{:x}", hash.finalize()) {
+            return Err(invalid("Extension checksum mismatch"));
+        }
+    }
+    Ok(())
+}
+
+fn enabled_dir(root: &Path, id: &str) -> Option<PathBuf> {
+    if !valid_id(id) {
+        return None;
+    }
+    let dir = root.join("plugins").join(id);
+    (dir.symlink_metadata().ok()?.is_dir()
+        && !dir.join("disabled").exists()
+        && dir.join("generation").is_file()
+        && manifest(&dir, id).is_ok())
+    .then_some(dir)
+}
+
+fn checked_asset(dir: &Path, id: &str, name: &str) -> Result<String> {
+    let contents = fs::read_to_string(dir.join(name))?;
+    if manifest(dir, id)?["sha256"][name] != format!("{:x}", Sha256::digest(contents.as_bytes())) {
+        return Err(invalid("Extension resource checksum mismatch"));
+    }
+    Ok(contents)
+}
+
+struct Inner {
+    root: PathBuf,
+    events: broadcast::Sender<RuntimeEvent>,
+    slots: dashmap::DashMap<String, Slot>,
+}
+
+#[derive(Clone)]
+pub struct PluginHost(Arc<Inner>);
+impl PluginHost {
+    pub fn new(root: &Path, events: broadcast::Sender<RuntimeEvent>) -> Self {
+        let host = Self(Arc::new(Inner {
+            root: root.into(),
+            events,
+            slots: Default::default(),
+        }));
+        let weak = Arc::downgrade(&host.0);
+        // A desktop and a headless server can share the same extension directory.
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let Some(inner) = weak.upgrade() else { break };
+            for entry in inner.slots.iter() {
+                let (id, slot) = entry.pair();
+                if let Ok(mut guard) = slot.try_lock() {
+                    if let Some(worker) = guard.as_ref() {
+                        if !enabled_dir(&inner.root, id).is_some_and(|dir| worker.matches(&dir)) {
+                            guard.take();
+                        }
+                    }
+                }
+            }
+        });
+        host
+    }
+    fn slot(&self, id: &str) -> Result<Slot> {
+        if !valid_id(id) {
+            return Err(invalid("Invalid extension id"));
+        }
+        Ok(self.0.slots.entry(id.to_owned()).or_default().clone())
+    }
+    pub fn enabled(&self, id: &str) -> bool {
+        enabled_dir(&self.0.root, id).is_some()
+    }
+
+    fn local(&self, id: &str) -> Option<Value> {
+        manifest(&self.0.root.join("plugin-catalog").join(id), id).ok()
+    }
+
+    fn remote_candidate(&self, id: &str) -> Option<(String, Value)> {
+        if !valid_id(id) {
+            return None;
+        }
+        let mut catalog = Catalog::cached(&self.0.root);
+        let candidate = catalog.items.remove(id)?;
+        if self
+            .local(id)
+            .is_some_and(|local| version(&local).unwrap() >= version(&candidate).unwrap())
+        {
+            return None;
+        }
+        Some((catalog.tag, candidate))
+    }
+
+    pub fn list(&self) -> Value {
+        let catalog = Catalog::cached(&self.0.root);
+        let mut ids = IDS.map(String::from).into_iter().collect::<BTreeSet<_>>();
+        ids.extend(catalog.items.keys().cloned());
+        for base in ["plugins", "plugin-catalog"] {
+            for entry in fs::read_dir(self.0.root.join(base))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let id = entry.file_name().to_string_lossy().into_owned();
+                if valid_id(&id)
+                    && entry.path().join("plugin.json").is_file()
+                    && (base == "plugins" || self.local(&id).is_some())
+                {
+                    ids.insert(id);
+                }
+            }
+        }
+        let rows = ids.into_iter().map(|id| {
+            let dir = self.0.root.join("plugins").join(&id);
+            let installed = dir.join("plugin.json").exists();
+            let current = manifest(&dir, &id).ok();
+            let local = self.local(&id);
+            let remote = catalog.items.get(&id);
+            let latest = local.iter().chain(remote).max_by_key(|v| version(v).ok());
+            let meta = latest.or(current.as_ref());
+            let upgrade = latest.zip(current.as_ref())
+                .is_some_and(|(a,b)| version(a).unwrap() > version(b).unwrap());
+            json!({
+                "id": id, "installed": installed, "enabled": self.enabled(&id),
+                "available": latest.is_some(), "version": current.as_ref().or(latest).map(|v| &v["version"]),
+                "latest": latest.map(|v| &v["version"]), "upgrade": upgrade,
+                "generation": fs::read_to_string(dir.join("generation")).ok(),
+                "title": meta.map(|v| &v["title"]), "description": meta.map(|v| &v["description"]),
+                "remote": remote.is_some(), "incompatible": installed && current.is_none()
+            })
+        });
+        Value::Array(rows.collect())
+    }
+
+    pub fn manage(&self, id: &str, action: &str) -> Result<Value> {
+        self.apply(id, action, None, None)
+    }
+
+    fn apply(
+        &self,
+        id: &str,
+        action: &str,
+        archive: Option<Vec<u8>>,
+        expected: Option<Value>,
+    ) -> Result<Value> {
+        if !valid_id(id) {
+            return Err(invalid("Invalid plugin id"));
+        }
+        let root = self.0.root.join("plugins");
+        let target = root.join(id);
+        if action == "panel" {
+            if !self.enabled(id) {
+                return Err(invalid("Extension disabled"));
+            }
+            return Ok(json!({"code":checked_asset(&target,id,"panel.js")?,
+                "manifest":fs::read_to_string(target.join("plugin.json"))?}));
+        }
+        if !target.exists() && action != "install" {
+            return Err(invalid("Extension not installed"));
+        }
+        fs::create_dir_all(&root)?;
+        if !root.symlink_metadata()?.is_dir() {
+            return Err(invalid("Invalid extension root"));
+        }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join("install.lock"))?;
+        lock.lock()?;
+        if action == "install" && archive.is_none() && self.local(id).is_none() {
+            return Err(invalid("No compatible installation source"));
+        }
+        let slot = self.slot(id)?;
+        let mut worker = slot
+            .try_lock()
+            .map_err(|_| invalid("Extension busy, retry after the current operation"))?;
+        match action {
+            "install" | "upgrade" => {
+                let upgrading = action == "upgrade";
+                if target.exists() != upgrading {
+                    return Err(invalid("Installed state changed. Refresh extensions"));
+                }
+                let source = self.0.root.join("plugin-catalog").join(id);
+                let stage = tempfile::tempdir_in(&root)?;
+                if let Some(bytes) = archive {
+                    package::extract(id, &bytes, stage.path())?;
+                } else {
+                    manifest(&source, id)?;
+                    for name in files(id)?.into_iter().chain(["plugin.json".into()]) {
+                        let from = source.join(&name);
+                        if !from.symlink_metadata()?.is_file() {
+                            return Err(invalid("Invalid extension package"));
+                        }
+                        fs::copy(from, stage.path().join(name))?;
+                    }
+                }
+                let next = manifest(stage.path(), id)?;
+                if expected.is_some_and(|item| item["version"] != next["version"]) {
+                    return Err(invalid("Catalog version mismatch"));
+                }
+                if upgrading {
+                    if !target.symlink_metadata()?.is_dir()
+                        || !target.join("generation").is_file()
+                        || version(&next)? <= version(&manifest(&target, id)?)?
+                    {
+                        return Err(invalid("Upgrade requires a newer compatible version"));
+                    }
+                    if target.join("disabled").exists() {
+                        fs::File::create_new(stage.path().join("disabled"))?;
+                    }
+                }
+                verify(stage.path(), id)?;
+                fs::write(
+                    stage.path().join("generation"),
+                    uuid::Uuid::new_v4().to_string(),
+                )?;
+                drop(rpc::Worker::launch(
+                    stage.path(),
+                    id,
+                    self.0.events.clone(),
+                )?);
+                if upgrading {
+                    package::exchange(stage.path(), &target)?;
+                    worker.take();
+                } else {
+                    fs::rename(stage.path(), &target)?;
+                }
+            }
+            "enable" => {
+                if !target.symlink_metadata()?.is_dir()
+                    || !target.join("generation").symlink_metadata()?.is_file()
+                    || !target.join("plugin.json").symlink_metadata()?.is_file()
+                {
+                    return Err(invalid("Invalid extension directory"));
+                }
+                verify(&target, id)?;
+                if target.join("disabled").exists() {
+                    fs::write(target.join("generation"), uuid::Uuid::new_v4().to_string())?;
+                    drop(rpc::Worker::launch(&target, id, self.0.events.clone())?);
+                    fs::remove_file(target.join("disabled"))?;
+                }
+            }
+            "disable" | "uninstall" => {
+                if !target.symlink_metadata()?.is_dir()
+                    || !target.join("generation").symlink_metadata()?.is_file()
+                    || !target.join("plugin.json").symlink_metadata()?.is_file()
+                {
+                    return Err(invalid("Invalid extension directory"));
+                }
+                if !target.join("disabled").exists() {
+                    fs::File::create_new(target.join("disabled"))?;
+                }
+                worker.take();
+                if action == "uninstall" {
+                    let retired = tempfile::tempdir_in(&root)?;
+                    fs::rename(&target, retired.path().join(id))?;
+                    retired.close()?;
+                }
+            }
+            _ => return Err(invalid("Unsupported extension action")),
+        }
+        Ok(self.list())
+    }
+
+    pub(crate) fn call<T: DeserializeOwned>(
+        &self,
+        id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<T> {
+        let handle = self.slot(id)?;
+        let mut slot = handle
+            .lock()
+            .map_err(|_| invalid("Extension unavailable"))?;
+        let Some(dir) = enabled_dir(&self.0.root, id) else {
+            slot.take();
+            return Err(invalid(&format!("Enable the {id} extension first")));
+        };
+        if slot
+            .as_mut()
+            .is_some_and(|w| !w.alive() || !w.matches(&dir))
+        {
+            slot.take();
+        }
+        if slot.is_none() {
+            verify(&dir, id)?;
+            *slot = Some(rpc::Worker::launch(&dir, id, self.0.events.clone())?);
+        }
+        let reply = match slot.as_mut().unwrap().call(method, params) {
+            Ok(reply) => reply,
+            Err(err) => {
+                slot.take();
+                return Err(err);
+            }
+        };
+        if let Some(err) = reply["error"]["message"].as_str() {
+            return Err(if id == "serial" {
+                AiRoomError::Serial(err.trim_start_matches("Serial port error: ").into())
+            } else {
+                AiRoomError::Other(err.into())
+            });
+        }
+        Ok(serde_json::from_value(reply["result"].clone())?)
+    }
+
+    async fn request<T: DeserializeOwned + Send + 'static>(
+        &self,
+        id: &'static str,
+        method: &'static str,
+        params: Value,
+    ) -> Result<T> {
+        let host = self.clone();
+        tokio::task::spawn_blocking(move || host.call(id, method, params))
+            .await
+            .map_err(|_| invalid("Extension task failed"))?
+    }
+}

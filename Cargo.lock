@@ -53,6 +53,7 @@ dependencies = [
  "inotify",
  "libc",
  "reqwest",
+ "ring",
  "rusqlite",
  "semver",
  "serde",

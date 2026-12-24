@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["plugins"]
 members = [
     "crates/airoom-core",
     "crates/airoom-server",

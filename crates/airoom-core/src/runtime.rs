@@ -19,6 +19,7 @@ use crate::orchestrator::RoomOrchestrator;
 use crate::skills::SkillCatalog;
 use crate::terminal::TerminalManager;
 use crate::tools::serial::SerialManager;
+use crate::plugins::PluginHost;
 use crate::updater;
 use dashmap::DashMap;
 use std::io::Read;
@@ -36,6 +37,7 @@ pub struct AppRuntime {
     config_store: ConfigStore,
     serial_manager: SerialManager,
     terminal_manager: TerminalManager,
+    plugins: PluginHost,
     feishu_bots: RwLock<FeishuBots>,
     workspaces: DashMap<String, Arc<WorkspaceRuntime>>,
     unread_counts: DashMap<String, usize>,
@@ -54,6 +56,7 @@ impl AppRuntime {
         let (event_tx, _) = broadcast::channel(512);
         let serial_manager = SerialManager::new(event_tx.clone());
         let terminal_manager = TerminalManager::new(event_tx.clone());
+        let plugins = PluginHost::new(config_store.global_dir(),event_tx.clone());
         let feishu_bots = RwLock::new(FeishuBots::new(&config_store.load_global_config()?));
         let detected_kind =
             updater::detect_binary_kind(std::env::current_exe().ok().as_deref()).to_string();
@@ -61,6 +64,7 @@ impl AppRuntime {
             config_store,
             serial_manager,
             terminal_manager,
+            plugins,
             feishu_bots,
             workspaces: DashMap::new(),
             unread_counts: DashMap::new(),
@@ -1407,6 +1411,10 @@ impl AppRuntime {
 
     pub fn serial_manager(&self) -> &SerialManager {
         &self.serial_manager
+    }
+
+    pub fn plugins(&self) -> &PluginHost {
+        &self.plugins
     }
 
     pub fn get_terminal_status(&self, workspace_id: &str) -> Result<TerminalStatus> {

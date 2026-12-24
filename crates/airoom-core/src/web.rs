@@ -565,6 +565,13 @@ async fn dispatch_api(
         .collect();
 
     match (method, segs.as_slice()) {
+        ("GET",[a,b]) if a=="api" && b=="plugins" => Ok((200,runtime.plugins().list())),
+        ("POST",[a,b,id,action]) if a=="api" && b=="plugins" => {
+            let (host,id,action)=(runtime.plugins().clone(),id.clone(),action.clone());
+            let package=if body.is_empty(){None} else {Some(parse_json_body::<String>(body)?)};
+            let value=host.dispatch(id, action, package).await?;
+            Ok((200,value))
+        }
         ("GET", [a, b, c]) if a == "api" && b == "auth" && c == "verify" => {
             Ok((200, json!({ "ok": true })))
         }

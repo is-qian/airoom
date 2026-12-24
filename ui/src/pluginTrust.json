@@ -1,0 +1,16 @@
+{
+  "archives": {
+    "serial": "28335fc4508773148afe351f2bab2ae3b0289da72328a37720ee54c8d6c4d564",
+    "terminal": "aa9ba2dd14cb567129d786d7bbb026e76f42cfe2535954a5dd65f585dc07f137",
+    "hardware": "0499f5ebbd5744bec945d20964d0cc44c25bf7a2de915b7450f559a0f296dd56"
+  },
+  "serial": "609533fcdec7a799aa0ba0d557061c2971b5ec7fbc19874033a8e3934ef2e8a3",
+  "terminal": "19e1b0584170af4c1008f91f816b3fc3525aab976b10cda00a350ca7bcdee2bc",
+  "hardware": "9d450f180b05ab1636055e358e4c7e21d17057f0c46a4654032b92221fe712fb",
+  "panels": {
+    "serial": "b0cc450ed57b17ba674096c8f0bbda21313c9f38597a6bad94b7b5dec7a8d208",
+    "terminal": "debce0039c5026835fe001af7a016c5cdb6cfd19f5f167194b19cc915c44746e",
+    "hardware": "c8609913a08b0503ca9e260bade9a824fe76906729ef61f08aa6623d16b7933b"
+  },
+  "publicKey": "c6430ddb5e1f0cb2cbcd21bbd4d7669d1c04fb591c6ac45620cc7d5741c6a3e0"
+}

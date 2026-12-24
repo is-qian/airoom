@@ -221,6 +221,17 @@ async fn open_in_file_manager(
 }
 
 #[tauri::command]
+fn list_plugins(state:State<'_, DesktopState>)->serde_json::Value {
+    state.runtime.plugins().list()
+}
+
+#[tauri::command]
+async fn manage_plugin(state:State<'_, DesktopState>, id:String,action:String,package:Option<String>)->Result<serde_json::Value,String>{
+    let host=state.runtime.plugins().clone();
+    host.dispatch(id, action, package).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn read_project_file(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -1258,6 +1269,8 @@ fn main() {
             list_rooms,
             list_project_directory,
             open_in_file_manager,
+            list_plugins,
+            manage_plugin,
             read_project_file,
             import_project_paths,
             upload_project_files,

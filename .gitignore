@@ -5,6 +5,7 @@
 # Frontend dependencies & build output
 ui/node_modules/
 ui/dist/
+ui/.plugins/
 
 # Local runtime state & databases
 .airoom/
@@ -16,3 +17,6 @@ ui/dist/
 .DS_Store
 *.swp
 *.swo
+
+# Standalone extensions repository
+/plugins/
