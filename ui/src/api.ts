@@ -163,6 +163,11 @@ export const api = {
           { signal: AbortSignal.timeout(10000) },
         ),
 
+  pickHardwareFile: isTauriEnv()
+    ? (workspaceId: string, roomId: string | null) =>
+        invoke<{ name: string; source: string } | null>('pick_hardware_file', { workspaceId, roomId })
+    : undefined,
+
   hardwareQuery: <T,>(workspaceId: string, roomId: string | null, request: Record<string, unknown>) =>
     isTauriEnv()
       ? invoke<T>('hardware_query', { workspaceId, roomId, request })

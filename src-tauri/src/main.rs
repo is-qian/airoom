@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod desktop_notify;
 mod file_manager;
+mod hardware_file;
 #[cfg(unix)]
 mod ssh;
 mod window_state;
@@ -1280,6 +1281,7 @@ fn main() {
             list_rooms,
             list_project_directory,
             open_in_file_manager,
+            hardware_file::pick_hardware_file,
             list_plugins,
             manage_plugin,
             hardware_query,
