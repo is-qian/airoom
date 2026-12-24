@@ -29,7 +29,6 @@ import { serialHex, serialTerminalEntries } from '../serialTerminal';
 import { api } from '../api';
 import { ExtensionCenter, type ExtensionState } from '../extensions';
 import { GitChangesPanel } from './GitChangesPanel';
-import { ProjectTerminal } from './ProjectTerminal';
 import { ProjectTree } from './ProjectTree';
 
 const serialClock = new Intl.DateTimeFormat(undefined, {
@@ -140,8 +139,9 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
   const {loaded} = extensions;
   const customId = panelMode.startsWith('extension:') ? panelMode.slice(10) : '';
   const CustomPanel=loaded[customId]?.Panel;
+  const {ProjectTerminal} = loaded.terminal ?? {};
   useEffect(() => {
-    if (panelMode !== 'project' && panelMode !== 'changes' && panelMode !== 'extensions' && panelMode !== 'serial' && panelMode !== 'terminal' && !loaded[customId||panelMode]) setPanelMode('project');
+    if (panelMode !== 'project' && panelMode !== 'changes' && panelMode !== 'extensions' && panelMode !== 'serial' && !loaded[customId||panelMode]) setPanelMode('project');
   }, [loaded, panelMode, customId]);
 
   const [baudRate, setBaudRate] = useState(defaultBaudRate || 115200);
@@ -573,7 +573,7 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
           onSendFeedback={onSendDiffFeedback}
           onInsertFeedback={onInsertProjectPath}
         />
-      ) : panelMode === 'terminal' && workspaceId ? (
+      ) : panelMode === 'terminal' && ProjectTerminal && workspaceId ? (
         <ProjectTerminal
           lang={lang}
           workspaceId={workspaceId}
@@ -658,7 +658,7 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
         </button>
         <div className="w-6 h-px shrink-0 bg-slate-800" />
         <div className="w-full flex flex-col items-center gap-2 overflow-y-auto">
-          {tabs.filter(([tab]) => tab === 'project' || tab === 'changes' || tab === 'extensions' || tab.startsWith('extension:') || tab === 'serial' || tab === 'terminal' || !!loaded[tab]).map(([tab, title, Icon, color]) => (
+          {tabs.filter(([tab]) => tab === 'project' || tab === 'changes' || tab === 'extensions' || tab.startsWith('extension:') || tab === 'serial' || !!loaded[tab]).map(([tab, title, Icon, color]) => (
             <button
               key={tab}
               type="button"

@@ -1,6 +1,7 @@
 mod catalog;
 mod package;
 mod rpc;
+mod services;
 
 use crate::error::{AiRoomError, Result};
 use crate::models::RuntimeEvent;

@@ -19,6 +19,7 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{timeout, Duration};
+mod support;
 use tokio_serial::SerialStream;
 
 fn make_runtime() -> (TempDir, TempDir, TempDir, AppRuntime) {
@@ -2362,11 +2363,13 @@ fn project_file_preview_reads_text_binary_image_and_rejects_traversal() {
 }
 
 #[tokio::test]
+#[ignore = "requires AIROOM_TEST_PLUGIN_DIR with signed extensions"]
 async fn workspace_terminal_runs_in_project_dir_and_streams_output() {
     let (_g, ws1, _ws2, rt) = make_runtime();
     let snap = rt.open_workspace(ws1.path()).unwrap();
     let mut rx = rt.subscribe();
 
+    support::install(&rt,"terminal");
     let st = rt.start_terminal(&snap.workspace.id, 80, 24).unwrap();
     assert!(st.running);
     assert_eq!(st.cwd, snap.workspace.path);

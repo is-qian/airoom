@@ -371,6 +371,13 @@ export const App: React.FC = () => {
     setScanning(false);
   }, []);
 
+  useEffect(() => {
+    if (!extensions.loaded.terminal) {
+      setTerminalStatusByWs({});
+      setTerminalOutputByWs({});
+    }
+  }, [extensions.loaded.terminal]);
+
   const refreshSerial = useCallback(async (wsId: string, request = api.getWorkspaceSnapshot(wsId)) => {
     const read = serialSync.begin(wsId);
     try {
@@ -672,6 +679,7 @@ export const App: React.FC = () => {
           return;
         }
 
+        if ((ev.type === 'terminal_status_changed' || ev.type === 'terminal_output') && !activePlugins.current.terminal) return;
         if (ev.type === 'serial_status_changed') {
           void refreshPorts();
           if (serialSync.statusChanged(ev.status, activeWsRef.current)) {

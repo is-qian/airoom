@@ -17,7 +17,6 @@ use crate::models::{
 };
 use crate::orchestrator::RoomOrchestrator;
 use crate::skills::SkillCatalog;
-use crate::terminal::TerminalManager;
 use crate::tools::serial::SerialManager;
 use crate::plugins::PluginHost;
 use crate::updater;
@@ -36,7 +35,6 @@ pub struct WorkspaceRuntime {
 pub struct AppRuntime {
     config_store: ConfigStore,
     serial_manager: SerialManager,
-    terminal_manager: TerminalManager,
     plugins: PluginHost,
     feishu_bots: RwLock<FeishuBots>,
     workspaces: DashMap<String, Arc<WorkspaceRuntime>>,
@@ -55,7 +53,6 @@ impl AppRuntime {
     pub fn with_config_store(config_store: ConfigStore) -> Result<Self> {
         let (event_tx, _) = broadcast::channel(512);
         let serial_manager = SerialManager::new(event_tx.clone());
-        let terminal_manager = TerminalManager::new(event_tx.clone());
         let plugins = PluginHost::new(config_store.global_dir(),event_tx.clone());
         let feishu_bots = RwLock::new(FeishuBots::new(&config_store.load_global_config()?));
         let detected_kind =
@@ -63,7 +60,6 @@ impl AppRuntime {
         let runtime = Self {
             config_store,
             serial_manager,
-            terminal_manager,
             plugins,
             feishu_bots,
             workspaces: DashMap::new(),
@@ -733,6 +729,7 @@ impl AppRuntime {
     }
 
     pub fn remove_workspace(&self, workspace_id: &str) -> Result<()> {
+        self.plugins.cancel_workspace(workspace_id);
         self.serial_manager.cancel_workspace(workspace_id);
         self.workspaces.remove(workspace_id);
         self.config_store.remove_workspace_from_registry(workspace_id)
@@ -1427,9 +1424,7 @@ impl AppRuntime {
         room_id: Option<&str>,
     ) -> Result<TerminalStatus> {
         let (_ws_rt, effective) = self.resolve_effective_root(workspace_id, room_id)?;
-        Ok(self
-            .terminal_manager
-            .status_for_workspace(workspace_id, &effective))
+        self.plugins.call("terminal","status",serde_json::json!({"workspace":workspace_id,"cwd":effective}))
     }
 
     pub fn start_terminal(
@@ -1449,17 +1444,17 @@ impl AppRuntime {
         rows: u16,
     ) -> Result<TerminalStatus> {
         let (_ws_rt, effective) = self.resolve_effective_root(workspace_id, room_id)?;
-        self.terminal_manager
-            .start_session(workspace_id, &effective, cols, rows)
+        self.plugins.call("terminal","start",serde_json::json!({"workspace":workspace_id,"cwd":effective,"cols":cols,"rows":rows}))
     }
 
     pub fn write_terminal(&self, workspace_id: &str, data: &str) -> Result<()> {
-        let _ = self.get_or_load_workspace(workspace_id)?;
-        self.terminal_manager.write_input(workspace_id, data)
+        self.get_or_load_workspace(workspace_id)?;
+        self.plugins.call("terminal","write",serde_json::json!({"workspace":workspace_id,"data":data}))
     }
 
     pub fn resize_terminal(&self, workspace_id: &str, cols: u16, rows: u16) -> Result<()> {
-        self.terminal_manager.resize_session(workspace_id, cols, rows)
+        self.get_or_load_workspace(workspace_id)?;
+        self.plugins.call("terminal","resize",serde_json::json!({"workspace":workspace_id,"cols":cols,"rows":rows}))
     }
 
     pub fn close_terminal(&self, workspace_id: &str) -> Result<TerminalStatus> {
@@ -1472,9 +1467,7 @@ impl AppRuntime {
         room_id: Option<&str>,
     ) -> Result<TerminalStatus> {
         let (_ws_rt, effective) = self.resolve_effective_root(workspace_id, room_id)?;
-        Ok(self
-            .terminal_manager
-            .close_session(workspace_id, &effective))
+        self.plugins.call("terminal","close",serde_json::json!({"workspace":workspace_id,"cwd":effective}))
     }
 }
 
