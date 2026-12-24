@@ -6,6 +6,8 @@
 
 ## 安装
 
+在 Linux x86_64 插件版中，串口工具、项目终端和硬件设计默认未安装。通过右侧 **扩展** 按需安装、升级、禁用或卸载。详见[扩展使用与构建说明](extensions_zh.md)。
+
 在[发布页](https://github.com/is-qian/airoom/releases/latest)展开 **Assets**。下载后可将文件的 SHA256 摘要与同一版本的 `SHA256SUMS.txt` 对照。
 
 | 运行环境 | 下载文件 | 启动方式 |

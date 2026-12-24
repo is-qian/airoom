@@ -6,6 +6,8 @@
 
 ## Install
 
+On Linux x86_64 builds with extension packages, open **Extensions** on the right to install Serial, Terminal or Hardware Design. Each is optional. Choose a compatible release or import the original signed archive. Plugin versions update independently of the app. Disabling an extension stops its active sessions and discards unsaved previews.
+
 Choose a file from the [release assets](https://github.com/is-qian/airoom/releases/latest). Compare its SHA256 digest with the entry in `SHA256SUMS.txt` for the same release.
 
 | Target | Package | How to start |
