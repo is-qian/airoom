@@ -18,7 +18,7 @@ use crate::models::{
 };
 use crate::skills::SkillCatalog;
 use crate::tools;
-use crate::tools::serial::SerialManager;
+use crate::plugins::PluginHost;
 use chrono::Utc;
 use dashmap::DashMap;
 use serde_json::Value;
@@ -35,7 +35,7 @@ pub struct RoomOrchestrator {
     workspace_root: PathBuf,
     db: WorkspaceDb,
     config_store: ConfigStore,
-    serial_manager: SerialManager,
+    plugins: PluginHost,
     event_tx: broadcast::Sender<RuntimeEvent>,
     bmad_cancels: Arc<DashMap<String, Arc<CancellationToken>>>,
     active_cancels: Arc<DashMap<String, Arc<CancellationToken>>>,
@@ -49,7 +49,7 @@ impl RoomOrchestrator {
         workspace_root: PathBuf,
         db: WorkspaceDb,
         config_store: ConfigStore,
-        serial_manager: SerialManager,
+        plugins: PluginHost,
         event_tx: broadcast::Sender<RuntimeEvent>,
     ) -> Self {
         Self {
@@ -57,7 +57,7 @@ impl RoomOrchestrator {
             workspace_root,
             db,
             config_store,
-            serial_manager,
+            plugins,
             event_tx,
             bmad_cancels: Arc::new(DashMap::new()),
             active_cancels: Arc::new(DashMap::new()),
@@ -518,6 +518,9 @@ impl RoomOrchestrator {
         let all_agents = self.db.list_agents()?;
         let history = if let Some(task) = task {
             if agent.can_use_serial {
+                if !self.plugins.enabled("serial") {
+                    return Err(crate::bmad::invalid("请先安装并启用串口插件 / Enable the serial extension first"));
+                }
                 bmad_runner::check_serial_access(agent, &provider.kind)?;
             }
             if task.demo != matches!(provider.kind, ProviderKind::Mock) {
@@ -533,7 +536,7 @@ impl RoomOrchestrator {
         let skill_prompt = if let Some(task) = task {
             let mut ids = agent.skill_ids.clone();
             ids.retain(|id| {
-                task.stage().uses_skill(id) && (id != "serial-diagnostics" || agent.can_use_serial)
+                task.stage().uses_skill(id) && (id != "serial-diagnostics" || agent.can_use_serial && self.plugins.enabled("serial"))
             });
             catalog.render_for(&ids)
         } else {
@@ -574,7 +577,7 @@ impl RoomOrchestrator {
         ) {
             Vec::new()
         } else {
-            tools::tool_definitions_for_agent(agent)
+            tools::tool_definitions_for_agent(agent, &self.plugins)
         };
 
         let read_only_files = task.is_some_and(|t| !t.stage().allows_file_write());
@@ -951,7 +954,7 @@ impl RoomOrchestrator {
                     status: "running".to_string(),
                 };
 
-                let denied = task.is_some()
+                let denied = (task.is_some() || tc.function.name.starts_with("serial_"))
                     && !tool_defs.iter().any(|t| t["function"]["name"] == tc.function.name);
                 let approved = if denied {
                     accumulated_tool_records.push(record.clone());
@@ -1052,7 +1055,7 @@ impl RoomOrchestrator {
                         &self.workspace_id,
                         &effective_root,
                         agent,
-                        &self.serial_manager,
+                        &self.plugins,
                         &tc.function.name,
                         &args,
                     )
@@ -1418,7 +1421,7 @@ impl RoomOrchestrator {
                 stage: task.stage(),
                 agent,
                 workspace_id: &self.workspace_id,
-                serial_manager: &self.serial_manager,
+                plugins: &self.plugins,
             }),
             event_tx,
             cancel: cancel.clone(),

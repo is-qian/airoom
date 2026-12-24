@@ -20,7 +20,7 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{timeout, Duration};
 mod support;
-use tokio_serial::SerialStream;
+use tokio_serial::{SerialPort,SerialStream};
 
 fn make_runtime() -> (TempDir, TempDir, TempDir, AppRuntime) {
     let global_dir = TempDir::new().unwrap();
@@ -691,21 +691,23 @@ async fn agent_groups_preserve_membership_and_release_agents_on_delete() {
 }
 
 #[tokio::test]
+#[ignore = "requires AIROOM_TEST_PLUGIN_DIR with signed extensions"]
 async fn approval_gate_handles_serial_write_and_pty_pair() {
     let (_g, ws1, ws2, rt) = make_runtime();
     let snap1 = rt.open_workspace(ws1.path()).unwrap();
     let snap2 = rt.open_workspace(ws2.path()).unwrap();
 
     // Create a virtual PTY pair to test real async serial communication without hardware
-    let (master, mut slave) = SerialStream::pair().unwrap();
-    rt.serial_manager()
-        .install_stream(&snap1.workspace.id, "/dev/pts/mock0", 115200, None, master)
-        .unwrap();
+    support::install(&rt,"serial");
+    let (mut slave, endpoint) = SerialStream::pair().unwrap();
+    let port=endpoint.name().unwrap();
+    drop(endpoint);
+    rt.open_serial_port(&snap1.workspace.id,&port,115200).await.unwrap();
 
     // Another workspace cannot steal the already-locked port
     let steal_err = rt
-        .serial_manager()
-        .open_port(&snap2.workspace.id, "/dev/pts/mock0", 115200, None)
+        .plugins()
+        .open_port(&snap2.workspace.id, &port, 115200, None)
         .await;
     assert!(steal_err.is_err());
 
@@ -754,12 +756,12 @@ async fn approval_gate_handles_serial_write_and_pty_pair() {
     slave.write_all(b"OK_DEVICE_READY\r\n").await.unwrap();
     tokio::time::sleep(Duration::from_millis(120)).await;
     let logs = rt
-        .serial_manager()
+        .plugins()
         .read_recent_logs(&snap1.workspace.id, 10)
         .unwrap();
     assert!(logs.iter().any(|l| l.direction == "rx" && l.data.contains("OK_DEVICE_READY")));
 
-    rt.close_serial_port(&snap1.workspace.id).await;
+    rt.close_serial_port(&snap1.workspace.id).await.unwrap();
 }
 
 #[test]

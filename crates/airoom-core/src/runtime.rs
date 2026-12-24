@@ -17,7 +17,6 @@ use crate::models::{
 };
 use crate::orchestrator::RoomOrchestrator;
 use crate::skills::SkillCatalog;
-use crate::tools::serial::SerialManager;
 use crate::plugins::PluginHost;
 use crate::updater;
 use dashmap::DashMap;
@@ -34,7 +33,6 @@ pub struct WorkspaceRuntime {
 
 pub struct AppRuntime {
     config_store: ConfigStore,
-    serial_manager: SerialManager,
     plugins: PluginHost,
     feishu_bots: RwLock<FeishuBots>,
     workspaces: DashMap<String, Arc<WorkspaceRuntime>>,
@@ -52,14 +50,12 @@ impl AppRuntime {
 
     pub fn with_config_store(config_store: ConfigStore) -> Result<Self> {
         let (event_tx, _) = broadcast::channel(512);
-        let serial_manager = SerialManager::new(event_tx.clone());
         let plugins = PluginHost::new(config_store.global_dir(),event_tx.clone());
         let feishu_bots = RwLock::new(FeishuBots::new(&config_store.load_global_config()?));
         let detected_kind =
             updater::detect_binary_kind(std::env::current_exe().ok().as_deref()).to_string();
         let runtime = Self {
             config_store,
-            serial_manager,
             plugins,
             feishu_bots,
             workspaces: DashMap::new(),
@@ -730,7 +726,6 @@ impl AppRuntime {
 
     pub fn remove_workspace(&self, workspace_id: &str) -> Result<()> {
         self.plugins.cancel_workspace(workspace_id);
-        self.serial_manager.cancel_workspace(workspace_id);
         self.workspaces.remove(workspace_id);
         self.config_store.remove_workspace_from_registry(workspace_id)
     }
@@ -776,7 +771,7 @@ impl AppRuntime {
             PathBuf::from(&info.path),
             db.clone(),
             self.config_store.clone(),
-            self.serial_manager.clone(),
+            self.plugins.clone(),
             self.event_tx.clone(),
         ));
         let rt = Arc::new(WorkspaceRuntime {
@@ -803,7 +798,7 @@ impl AppRuntime {
             pending_approvals,
             agent_activity,
         } = ws_rt.orchestrator.workspace_activity()?;
-        let serial_status = self.serial_manager.status_for_workspace(&ws_rt.info.id);
+        let serial_status = self.plugins.status_for_workspace(&ws_rt.info.id);
         let mut room_agent_stats = ws_rt.db.list_room_agent_stats()?;
         let global_cfg = self.config_store.load_global_config()?;
 
@@ -1336,11 +1331,11 @@ impl AppRuntime {
     }
 
     pub fn list_serial_ports(&self) -> Result<Vec<SerialPortInfo>> {
-        self.serial_manager.list_ports()
+        self.plugins.list_ports()
     }
 
     pub fn serial_monitor_supported(&self) -> bool {
-        cfg!(target_os = "linux")
+        self.plugins.enabled("serial") && cfg!(target_os = "linux")
     }
 
     pub async fn start_serial_monitor(
@@ -1350,13 +1345,13 @@ impl AppRuntime {
         baud_rate: u32,
     ) -> Result<SerialSessionStatus> {
         self.get_or_load_workspace(workspace_id)?;
-        self.serial_manager
+        self.plugins
             .start_monitor(workspace_id, port_name, baud_rate)
             .await
     }
 
     pub async fn stop_serial_monitor(&self, workspace_id: &str, session_id: &str) -> Result<()> {
-        self.serial_manager
+        self.plugins
             .stop_monitor(workspace_id, session_id)
             .await
     }
@@ -1368,7 +1363,7 @@ impl AppRuntime {
         baud_rate: u32,
     ) -> Result<SerialSessionStatus> {
         let status = self
-            .serial_manager
+            .plugins
             .open_port(workspace_id, port_name, baud_rate, None)
             .await?;
         let _ = self.config_store.update_workspace_serial_defaults(
@@ -1379,8 +1374,8 @@ impl AppRuntime {
         Ok(status)
     }
 
-    pub async fn close_serial_port(&self, workspace_id: &str) {
-        self.serial_manager.close_port(workspace_id).await;
+    pub async fn close_serial_port(&self, workspace_id: &str) -> Result<()> {
+        self.plugins.close_port(workspace_id).await
     }
 
     pub async fn write_serial_port(
@@ -1390,7 +1385,7 @@ impl AppRuntime {
         hex_mode: bool,
         append_newline: bool,
     ) -> Result<usize> {
-        self.serial_manager
+        self.plugins
             .write_serial(workspace_id, data, hex_mode, append_newline)
             .await
     }
@@ -1401,13 +1396,9 @@ impl AppRuntime {
         dtr: Option<bool>,
         rts: Option<bool>,
     ) -> Result<()> {
-        self.serial_manager
+        self.plugins
             .set_dtr_rts(workspace_id, dtr, rts)
             .await
-    }
-
-    pub fn serial_manager(&self) -> &SerialManager {
-        &self.serial_manager
     }
 
     pub fn plugins(&self) -> &PluginHost {

@@ -792,7 +792,7 @@ fn serial_tool_specs(turn: Option<&super::BmadTurn<'_>>) -> Vec<Value> {
     else {
         return Vec::new();
     };
-    tools::tool_definitions_for_agent(turn.agent)
+    tools::tool_definitions_for_agent(turn.agent, turn.plugins)
         .into_iter()
         .map(|tool| tool["function"].clone())
         .filter(|f| {
@@ -837,7 +837,7 @@ async fn run_serial_tool(
         turn.workspace_id,
         ctx.workspace_root,
         turn.agent,
-        turn.serial_manager,
+        turn.plugins,
         name,
         args,
     )
@@ -953,13 +953,13 @@ mod tests {
         data["dm_room_id"] = json!("");
         data["created_at"] = json!("");
         let mut agent: crate::models::Agent = serde_json::from_value(data).unwrap();
-        let serial = tools::serial::SerialManager::new(tokio::sync::broadcast::channel(1).0);
+        let serial = crate::plugins::PluginHost::new(std::path::Path::new("."),tokio::sync::broadcast::channel(1).0);
         let policies = |agent: &crate::models::Agent, stage, args: &str| {
             let turn = super::super::BmadTurn {
                 agent,
                 stage,
                 workspace_id: "workspace",
-                serial_manager: &serial,
+                plugins: &serial,
             };
             let tokens: Vec<_> = args.split_whitespace().map(str::to_string).collect();
             turn_policies(&tokens, Some(&turn))

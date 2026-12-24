@@ -358,6 +358,7 @@ export const App: React.FC = () => {
   }, []);
 
   const refreshPorts = useCallback(async () => {
+    if (!activePlugins.current.serial) return;
     const seq = ++scanSeq.current;
     setScanning(true);
     const [ports, supported] = await Promise.allSettled([
@@ -371,6 +372,15 @@ export const App: React.FC = () => {
     setScanning(false);
   }, []);
 
+  useEffect(() => {
+    if (extensions.loaded.serial) void refreshPorts();
+    else {
+      scanSeq.current++;
+      setScanning(false);
+      setSerialPorts([]);
+      setSerialStatus(null);
+    }
+  }, [extensions.loaded.serial, refreshPorts]);
   useEffect(() => {
     if (!extensions.loaded.terminal) {
       setTerminalStatusByWs({});
@@ -679,6 +689,7 @@ export const App: React.FC = () => {
           return;
         }
 
+        if ((ev.type === 'serial_status_changed' || ev.type === 'serial_log') && !activePlugins.current.serial) return;
         if ((ev.type === 'terminal_status_changed' || ev.type === 'terminal_output') && !activePlugins.current.terminal) return;
         if (ev.type === 'serial_status_changed') {
           void refreshPorts();
@@ -1441,7 +1452,7 @@ export const App: React.FC = () => {
         paneCount={paneCount}
         room={paneRoom}
         agents={snapshot?.agents ?? []}
-        serialProviders={globalConfig?.providers.filter(p => p.kind === 'open_ai_compatible' || p.kind === 'codex_cli').map(p => p.id) ?? []}
+        serialProviders={!extensions.loaded.serial ? [] : globalConfig?.providers.filter(p => p.kind === 'open_ai_compatible' || p.kind === 'codex_cli').map(p => p.id) ?? []}
         messages={paneMessages}
         pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
         roomAgentStats={snapshot?.room_agent_stats ?? []}

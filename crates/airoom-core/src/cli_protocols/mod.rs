@@ -50,7 +50,7 @@ pub struct BmadTurn<'a> {
     pub stage: crate::bmad::Stage,
     pub agent: &'a crate::models::Agent,
     pub workspace_id: &'a str,
-    pub serial_manager: &'a crate::tools::serial::SerialManager,
+    pub plugins: &'a crate::plugins::PluginHost,
 }
 
 pub struct CliTurnContext<'a> {

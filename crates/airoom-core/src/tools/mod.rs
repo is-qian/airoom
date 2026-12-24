@@ -1,14 +1,13 @@
 pub mod fs;
-pub mod serial;
 pub mod shell;
 
 use crate::error::{AiRoomError, Result};
 use crate::models::Agent;
 use serde_json::{json, Value};
-use serial::SerialManager;
+use crate::plugins::PluginHost;
 use std::path::Path;
 
-pub fn tool_definitions_for_agent(agent: &Agent) -> Vec<Value> {
+pub fn tool_definitions_for_agent(agent: &Agent, plugins: &PluginHost) -> Vec<Value> {
     let mut tools = Vec::new();
 
     if agent.can_use_fs {
@@ -73,7 +72,7 @@ pub fn tool_definitions_for_agent(agent: &Agent) -> Vec<Value> {
         }));
     }
 
-    if agent.can_use_serial {
+    if agent.can_use_serial && plugins.enabled("serial") {
         tools.push(json!({
             "type": "function",
             "function": {
@@ -151,7 +150,7 @@ pub fn requires_approval(agent: &Agent, tool_name: &str) -> bool {
     }
     matches!(
         tool_name,
-        "write_file" | "run_command" | "serial_write" | "serial_set_control_lines"
+        "write_file" | "run_command" | "serial_open" | "serial_write" | "serial_set_control_lines"
     )
 }
 
@@ -182,7 +181,7 @@ pub async fn execute_tool(
     workspace_id: &str,
     workspace_root: &Path,
     agent: &Agent,
-    serial_manager: &SerialManager,
+    plugins: &PluginHost,
     tool_name: &str,
     args: &Value,
 ) -> Result<String> {
@@ -232,7 +231,7 @@ pub async fn execute_tool(
             if !agent.can_use_serial {
                 return Err(AiRoomError::Permission("Agent lacks serial permission".into()));
             }
-            let ports = serial_manager.list_ports()?;
+            let ports = plugins.list_ports()?;
             Ok(serde_json::to_string_pretty(&ports)?)
         }
         "serial_open" => {
@@ -247,7 +246,7 @@ pub async fn execute_tool(
                 .get("baud_rate")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(115200) as u32;
-            let status = serial_manager
+            let status = plugins
                 .open_port(workspace_id, port_name, baud_rate, Some(agent.id.clone()))
                 .await?;
             Ok(serde_json::to_string_pretty(&status)?)
@@ -257,7 +256,7 @@ pub async fn execute_tool(
                 return Err(AiRoomError::Permission("Agent lacks serial permission".into()));
             }
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(40) as usize;
-            let logs = serial_manager.read_recent_logs(workspace_id, limit).map_err(|err| {
+            let logs = plugins.read_recent_logs(workspace_id, limit).map_err(|err| {
                 match err {
                     AiRoomError::Serial(detail) => AiRoomError::Serial(format!(
                         "{detail}. Reading logs does not request approval. Opening a connection requires serial_open. Verify the target, baud rate and permissions first."
@@ -280,7 +279,7 @@ pub async fn execute_tool(
                 .get("append_newline")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let n = serial_manager
+            let n = plugins
                 .write_serial(workspace_id, data, hex_mode, append_newline)
                 .await?;
             Ok(format!("Sent {n} bytes to serial port"))
@@ -291,7 +290,7 @@ pub async fn execute_tool(
             }
             let dtr = args.get("dtr").and_then(|v| v.as_bool());
             let rts = args.get("rts").and_then(|v| v.as_bool());
-            serial_manager.set_dtr_rts(workspace_id, dtr, rts).await?;
+            plugins.set_dtr_rts(workspace_id, dtr, rts).await?;
             Ok("Updated serial control lines".to_string())
         }
         _ => Err(AiRoomError::InvalidInput(format!("Unknown tool: {tool_name}"))),

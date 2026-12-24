@@ -890,7 +890,7 @@ async fn close_serial_port(
     state: State<'_, DesktopState>,
     workspace_id: String,
 ) -> Result<(), String> {
-    state.runtime.close_serial_port(&workspace_id).await;
+    state.runtime.close_serial_port(&workspace_id).await.map_err(|e|e.to_string())?;
     Ok(())
 }
 

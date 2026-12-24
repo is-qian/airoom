@@ -1055,7 +1055,7 @@ async fn dispatch_api(
         ("POST", [a, b, ws_id, d, e])
             if a == "api" && b == "workspaces" && d == "serial" && e == "close" =>
         {
-            runtime.close_serial_port(ws_id).await;
+            runtime.close_serial_port(ws_id).await?;
             Ok((200, json!({ "ok": true })))
         }
         ("POST", [a, b, ws_id, d, e])
