@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Cable,
+  CircuitBoard,
   Blocks,
   Cpu,
   FolderTree,
@@ -13,6 +14,7 @@ import {
 import { getT, type Lang } from '../i18n';
 import type {
   Agent,
+  Message,
   Room,
   SerialPortInfo,
   SerialSessionStatus,
@@ -24,9 +26,10 @@ import { ExtensionCenter, type ExtensionState } from '../extensions';
 import { GitChangesPanel } from './GitChangesPanel';
 import { ProjectTree } from './ProjectTree';
 
-export type RightPanelTab = 'project' | 'changes' | 'terminal' | 'serial' | 'extensions' | `extension:${string}`;
+export type RightPanelTab = 'project' | 'changes' | 'terminal' | 'serial' | 'hardware' | 'extensions' | `extension:${string}`;
 
 export interface RightPanelProps {
+  messages: Message[];
   lang: Lang;
   width: number;
   collapsed: boolean;
@@ -63,7 +66,7 @@ export interface RightPanelProps {
 
 export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState }> = (props) => {
   const {
-    extensions, lang, width, collapsed, onToggleCollapse,
+    extensions, messages, lang, width, collapsed, onToggleCollapse,
     requestedTab = null, gitRefreshSignal = 0, workspaceId, workspaceName, workspacePath,
     serialStatus, terminalStatus, terminalOutput, onTerminalStatusUpdate, onClearTerminalOutput,
     room, agents, onInsertProjectPath, onRoomUpdated, onSendDiffFeedback,
@@ -83,6 +86,7 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
   const {loaded} = extensions;
   const customId = panelMode.startsWith('extension:') ? panelMode.slice(10) : '';
   const CustomPanel=loaded[customId]?.Panel;
+  const {HardwarePanel} = loaded.hardware ?? {};
   const {ProjectTerminal} = loaded.terminal ?? {};
   const {SerialPanel} = loaded.serial ?? {};
   useEffect(() => {
@@ -96,6 +100,7 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
     ['changes', t.gitChangesTab, GitBranch, 'text-violet-400'],
     ['terminal', t.terminalTab, TerminalSquare, 'text-sky-400'],
     ['serial', t.serialTool, Cable, 'text-emerald-400'],
+    ['hardware', t.hardwareTab, CircuitBoard, 'text-teal-400'],
     ...extensions.items.filter(item=>loaded[item.id]?.Panel).map(item=>
       [`extension:${item.id}`,item.title||item.id,Blocks,'text-indigo-400'] as const),
     ['extensions', lang.startsWith('zh') ? '扩展' : 'Extensions', Blocks, 'text-indigo-400'],
@@ -110,6 +115,16 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
     >
       {CustomPanel ? (
         <CustomPanel key={customId} lang={lang} query={params=>api.managePlugin(customId,'query',JSON.stringify(params))}/>
+      ) : panelMode === 'hardware' && HardwarePanel && workspaceId ? (
+        <HardwarePanel
+          messages={messages}
+          workspaceId={workspaceId}
+          roomId={room?.id ?? null}
+          key={JSON.stringify([workspaceId, room?.id, room?.worktree_path, requestedTab?.seq])}
+          lang={lang}
+          onInsert={onInsertProjectPath}
+          canInsert={!!room}
+        />
       ) : panelMode === 'serial' && SerialPanel ? (
         <SerialPanel {...props} />
       ) : panelMode === 'extensions' ? (
@@ -151,7 +166,7 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
       ) : null}
 
       {/* Room Member Permissions Overview */}
-      {panelMode !== 'extensions' && <div className={`p-3 max-h-56 overflow-y-auto space-y-2 ${panelMode === 'serial' ? 'min-h-12' : ''}`}>
+      {panelMode !== 'hardware' && panelMode !== 'extensions' && <div className={`p-3 max-h-56 overflow-y-auto space-y-2 ${panelMode === 'serial' ? 'min-h-12' : ''}`}>
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
           <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
           <span>{t.memberPermissionsTitle}</span>

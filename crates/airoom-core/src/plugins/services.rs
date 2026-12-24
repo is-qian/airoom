@@ -2,6 +2,19 @@ use super::*;
 use crate::models::{SerialLogEntry, SerialPortInfo, SerialSessionStatus};
 
 impl PluginHost {
+    pub async fn hardware_query(
+        &self,
+        root: &Path,
+        room: Option<&str>,
+        args: Value,
+    ) -> Result<Value> {
+        self.request(
+            "hardware",
+            "query",
+            json!({"root":root,"room":room,"request":args}),
+        )
+        .await
+    }
     pub fn list_ports(&self) -> Result<Vec<SerialPortInfo>> {
         self.call("serial", "list", Value::Null)
     }

@@ -611,6 +611,16 @@ async fn dispatch_api(
             let activity = runtime.get_workspace_activity(ws_id)?;
             Ok((200, serde_json::to_value(activity)?))
         }
+        ("POST", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "hardware" => {
+            #[derive(Deserialize)]
+            struct Body {
+                room_id: Option<String>,
+                request: Value,
+            }
+            let req: Body = parse_json_body(body)?;
+            let result = runtime.hardware_query(ws_id, req.room_id.as_deref(), req.request).await?;
+            Ok((200, result))
+        }
         ("GET", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "project" => {
             let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);
             let listing = runtime.list_project_directory_in_room(

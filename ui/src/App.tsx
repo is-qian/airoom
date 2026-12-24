@@ -1667,6 +1667,7 @@ export const App: React.FC = () => {
 
       <RightPanel
         extensions={extensions}
+        messages={activeRoom ? messagesByRoom[activeRoom.id] ?? [] : []}
         lang={lang}
         width={rightPanelWidth}
         collapsed={rightPanelCollapsed}

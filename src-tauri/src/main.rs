@@ -232,6 +232,17 @@ async fn manage_plugin(state:State<'_, DesktopState>, id:String,action:String,pa
 }
 
 #[tauri::command]
+async fn hardware_query(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: Option<String>,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    state.runtime.hardware_query(&workspace_id, room_id.as_deref(), request)
+        .await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn read_project_file(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -1271,6 +1282,7 @@ fn main() {
             open_in_file_manager,
             list_plugins,
             manage_plugin,
+            hardware_query,
             read_project_file,
             import_project_paths,
             upload_project_files,

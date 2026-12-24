@@ -267,6 +267,27 @@ impl AppRuntime {
             .workspace_activity()
     }
 
+    pub async fn hardware_query(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let ws = self.get_or_load_workspace(workspace_id)?;
+        let mut root = PathBuf::from(&ws.info.path);
+        if let Some(id) = room_id {
+            let room = ws.db.get_room(id)?
+                .ok_or_else(|| AiRoomError::NotFound("Room unavailable".into()))?;
+            if let Some(path) = room.worktree_path {
+                root = PathBuf::from(path);
+                if !root.is_dir() {
+                    return Err(AiRoomError::NotFound("Worktree unavailable".into()));
+                }
+            }
+        }
+        self.plugins.hardware_query(&root, room_id, request).await
+    }
+
     fn resolve_effective_root(
         &self,
         workspace_id: &str,

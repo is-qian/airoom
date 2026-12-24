@@ -163,6 +163,13 @@ export const api = {
           { signal: AbortSignal.timeout(10000) },
         ),
 
+  hardwareQuery: <T,>(workspaceId: string, roomId: string | null, request: Record<string, unknown>) =>
+    isTauriEnv()
+      ? invoke<T>('hardware_query', { workspaceId, roomId, request })
+      : apiFetch<T>(`/api/workspaces/${encodeURIComponent(workspaceId)}/hardware`, {
+          method: 'POST', body: JSON.stringify({ room_id: roomId, request }),
+        }),
+
   listProjectDirectory: (workspaceId: string, path = '', roomId?: string | null) =>
     isTauriEnv()
       ? invoke<ProjectDirectory>('list_project_directory', {

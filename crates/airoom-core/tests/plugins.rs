@@ -1,4 +1,54 @@
+mod support;
+use serde_json::json;
 use std::fs;
+#[tokio::test]
+#[ignore = "requires AIROOM_TEST_PLUGIN_DIR with signed extensions"]
+async fn independent_install_disable_restart_and_uninstall() {
+    use airoom_core::{config::ConfigStore, runtime::AppRuntime};
+    let temp = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let store = ConfigStore::with_global_dir(temp.path().into()).unwrap();
+    let rt = AppRuntime::with_config_store(store.clone()).unwrap();
+    let snap = rt.open_workspace(ws.path()).unwrap();
+    let id = &snap.workspace.id;
+    let plugins = rt.plugins();
+    assert!(plugins
+        .list()
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["installed"] == false));
+    assert!(plugins.manage("../serial", "install").is_err());
+    assert!(rt.list_serial_ports().is_err());
+    assert!(rt.start_terminal(id, 80, 24).is_err());
+    assert!(rt
+        .hardware_query(id, None, json!({"action":"discover"}))
+        .await
+        .is_err());
+    let source = support::stage(&rt, "hardware");
+    fs::write(source.join("panel.js"), "tamper").unwrap();
+    assert!(plugins.manage("hardware", "install").is_err());
+    assert!(!plugins.enabled("hardware"));
+    support::install(&rt, "terminal");
+    support::install(&rt, "serial");
+    assert!(rt.start_terminal(id, 80, 24).unwrap().running);
+    plugins.manage("serial", "disable").unwrap();
+    assert!(rt.list_serial_ports().is_err());
+    assert!(rt.get_terminal_status(id).unwrap().running);
+    plugins.manage("terminal", "disable").unwrap();
+    assert!(rt.write_terminal(id, "echo").is_err());
+    plugins.manage("terminal", "enable").unwrap();
+    assert!(!rt.get_terminal_status(id).unwrap().running);
+    let next = AppRuntime::with_config_store(store).unwrap();
+    assert!(!next.plugins().enabled("serial"));
+    assert!(next.plugins().enabled("terminal"));
+    plugins.manage("terminal", "uninstall").unwrap();
+    assert!(next.get_terminal_status(id).is_err());
+    assert_eq!(
+        rt.get_workspace_snapshot(id).unwrap().agents.len(),
+        snap.agents.len()
+    );
+}
 
 #[tokio::test]
 async fn empty_host_rejects_invalid_and_unsigned_packages() {

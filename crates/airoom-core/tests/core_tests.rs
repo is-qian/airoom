@@ -2725,6 +2725,20 @@ async fn room_worktree_isolates_directory_and_exposes_git_diff_and_web_api() {
 
     srv.stop_and_wait().await;
 
+    if std::env::var_os("AIROOM_TEST_PLUGIN_DIR").is_some() {
+        let board = "board.kicad_pcb";
+        fs::write(ws_dir.join(board), "(kicad_pcb (version 1))").unwrap();
+        fs::write(std::path::Path::new(&wt_path).join(board), "(kicad_pcb (version 2))").unwrap();
+        let request = || serde_json::from_value(serde_json::json!({
+            "action": "source", "path": board,
+        })).unwrap();
+        support::install(&rt,"hardware");
+        let main = rt.hardware_query(&snap.workspace.id, None, request()).await.unwrap();
+        let branch = rt.hardware_query(&snap.workspace.id, Some(&wt_room.id), request()).await.unwrap();
+        assert_ne!(main["revision"], branch["revision"]);
+        assert_eq!(branch["source"], "(kicad_pcb (version 2))");
+    }
+
     // Deleting room cleans up its worktree directory
     rt.delete_room(&snap.workspace.id, &wt_room.id).unwrap();
     assert!(!std::path::Path::new(&wt_path).exists());
