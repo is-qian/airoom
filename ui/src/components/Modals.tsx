@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { sshWindow } from '../ssh';
 import { api, isTauriEnv, setRemoteToken } from '../api';
+import { hardwareRole, suggestedHardwareRole } from '../engineeringRoles';
+import { useExtensions } from '../extensions';
 import { getDemoScene } from '../demoData';
 import { ModelInput } from './ModelInput';
 import { FeishuBindings } from './FeishuBindings';
@@ -133,15 +135,25 @@ export const AgentModal: React.FC<{
   const defaultProvider = providers[0]?.id ?? 'mock';
   const [templates, setTemplates] = useState<AgentTemplate[] | null>(null);
   const [templateId, setTemplateId] = useState('');
+  const [skillSearch, setSkillSearch] = useState('');
+  const [boundOnly, setBoundOnly] = useState(false);
   const [typedName, setTypedName] = useState(initialAgent?.name);
   const [drafts, setDrafts] = useState<Record<string, RoleDraft>>({});
   const showTemplates = !initialAgent && !getDemoScene();
   useEffect(() => {
-    if (!showTemplates) return;
+    if (getDemoScene()) return;
     let active = true;
     api.getAgentTemplates(lang).then(
-      (items) => { if (active) setTemplates(items); },
-      () => { if (active) setTemplates([]); },
+      (items) => {
+        if (!active) return;
+        setTemplates(items);
+        setTemplateId(id => items.some(item => item.id === id) ? id : '');
+      },
+      () => {
+        if (!active) return;
+        setTemplates([]);
+        setTemplateId('');
+      },
     );
     return () => { active = false; };
   }, [showTemplates, lang]);
@@ -161,9 +173,19 @@ export const AgentModal: React.FC<{
     can_use_serial: canSerial = false,
     require_approval_for_write: requireApproval = true,
   } = { ...(initialAgent ?? template), ...draft };
+  const [upgrade, selectUpgrade] = useState<string>();
+  const suggested = suggestedHardwareRole(templates ?? [], role, initialAgent?.skill_ids ?? []);
+  const upgradeId = upgrade ?? suggested?.id ?? '';
+  const additions = templates?.find(item => item.id === upgradeId)?.skill_ids.filter(id =>
+    !skillIds.includes(id) && availableSkills.some(skill => skill.id === id && !skill.error)) ?? [];
+  const query = skillSearch.trim().toLowerCase();
+  const visibleSkills = availableSkills.filter(skill =>
+    (!boundOnly || skillIds.includes(skill.id)) &&
+    [skill.id, skill.description].some(value => value.toLowerCase().includes(query)));
   const systemPrompt = template
     ? personalizePrompt(template, draft, name)
     : draft.system_prompt ?? initialAgent?.system_prompt ?? t.defaultAgentPrompt;
+  const updatedPrompt = useExtensions().hardware?.deliveryPrompt(upgradeId, systemPrompt) ?? systemPrompt;
   const [providerId, setProviderId] = useState(initialAgent?.provider_id ?? defaultProvider);
   const [model, setModel] = useState(
     initialAgent?.model ??
@@ -194,7 +216,7 @@ export const AgentModal: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || (templateId && !template)) return;
     setSaving(true);
     try {
       await onSave({
@@ -235,15 +257,25 @@ export const AgentModal: React.FC<{
               id="agent-template"
               value={templateId}
               disabled={!templates?.length}
-              onChange={(e) => setTemplateId(e.target.value)}
+              onChange={(e) => {
+                setTemplateId(e.target.value);
+                setSkillSearch('');
+                setBoundOnly(false);
+              }}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none focus:border-blue-500"
             >
               <option value="">{t.customRole}</option>
-              {templates?.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.avatar} {item.role} · {item.name}
-                </option>
-              ))}
+              {[false, true].map(hardware => {
+                const roles = templates?.filter(item => hardwareRole(item) === hardware);
+                const label = hardware ? t.hardwareRoles : t.generalTemplates;
+                return roles?.length ? (
+                  <optgroup label={label} key={label}>
+                    {roles.map(item => (
+                      <option key={item.id} value={item.id}>{item.avatar} {item.role} · {item.name}</option>
+                    ))}
+                  </optgroup>
+                ) : null;
+              })}
             </select>
             {templates?.length === 0 ? (
               <p className="mt-1 text-[11px] text-amber-300">{t.roleTemplateError}</p>
@@ -523,12 +555,39 @@ export const AgentModal: React.FC<{
         </div>
 
         <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2">
-          <div className="text-slate-300 font-medium">{t.skillsLabel}</div>
+          <div className="flex justify-between items-center text-slate-300 font-medium">
+            <span>{t.skillsLabel} ({skillIds.length})</span>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={boundOnly} onChange={e => setBoundOnly(e.target.checked)} />
+              {t.boundSkills}
+            </label>
+          </div>
+          {initialAgent && templates?.some(hardwareRole) && <details open={!!suggested} className="text-xs">
+            <summary className="cursor-pointer text-teal-300">{t.hwAddSkills}</summary>
+            <div className="flex gap-2 mt-2">
+              <select className="min-w-0 flex-1 p-1.5 bg-slate-900 rounded" aria-label={t.hardwareRoles} value={upgradeId}
+                onChange={e => selectUpgrade(e.target.value)}>
+                <option value="">{t.hardwareRoles}</option>
+                {templates.filter(hardwareRole).map(item => <option key={item.id} value={item.id}>{item.role}</option>)}
+              </select>
+              <button type="button" disabled={!additions.length} className="rounded px-2 bg-teal-800 enabled:cursor-pointer disabled:opacity-50"
+                onClick={() => { patchDraft({ skill_ids: [...skillIds, ...additions] }); setBoundOnly(true); setSkillSearch(''); }}>
+                {t.hwAddSkills} +{additions.length}
+              </button>
+            </div>
+            <p className="mt-1 break-words text-slate-400">{additions.join(' · ') || t.hwSkillHint}</p>
+            {updatedPrompt !== systemPrompt && <button type="button" className="text-amber-300 cursor-pointer mt-2 text-left"
+              onClick={() => patchDraft({ system_prompt: updatedPrompt })}>{upgradeId === 'hw-mechanical' ? t.hwMiaPrompt : t.hwUpdatePrompt}</button>}
+          </details>}
+          <input type="search" value={skillSearch} placeholder={t.findSkill} aria-label={t.findSkill}
+            onChange={e => setSkillSearch(e.target.value)}
+            className="w-full rounded-md border border-slate-700 bg-slate-900 px-2 py-1.5 text-slate-200" />
           {availableSkills.length === 0 ? (
             <p className="text-[11px] text-slate-500">{t.noSkillsAvailable}</p>
           ) : (
             <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
-              {availableSkills.map((skill) => {
+              {!visibleSkills.length && <p className="text-slate-400">{t.noMatchingSkills}</p>}
+              {visibleSkills.map((skill) => {
                 const checked = skillIds.includes(skill.id);
                 return (
                   <label
@@ -647,7 +706,7 @@ export const AgentModal: React.FC<{
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || Boolean(templateId && !template)}
               className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer"
             >
               {saving ? t.saving : t.save}

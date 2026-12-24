@@ -255,9 +255,14 @@ export interface TranslationMessages {
   avatarPickerHint: string;
   colorPickerTitle: string;
   roleLabel: string;
+  generalTemplates: string;
   filesTab: string;
   serialTab: string;
   hardwareTab: string;
+  hardwareRoles: string;
+  findSkill: string;
+  boundSkills: string;
+  noMatchingSkills: string;
   hwFromChat: string;
   hwSaved: string;
   hwRequest: string;
@@ -269,7 +274,10 @@ export interface TranslationMessages {
   hwChoose: string;
   hwNoDesign: string;
   hwOpenDelivery: string;
+  hwAddSkills: string;
+  hwSkillHint: string;
   hwGhost: string;
+  hwMiaPrompt: string;
   hwEnclosure: string;
   hwExplode: string;
   hwBaseOnly: string;
@@ -314,6 +322,7 @@ export interface TranslationMessages {
   hwMissingDelivery: string;
   hwModelLimit: string;
   hwModelPartial: string;
+  hwUpdatePrompt: string;
   hwRefresh: string;
   hwPartial: string;
   hwNoCli: string;
