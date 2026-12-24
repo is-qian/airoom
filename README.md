@@ -9,7 +9,7 @@
 Let one agent write the patch, another test it, and a third review it.<br>
 See the diff beside the conversation and decide what to merge.
 
-**[Download for Linux or macOS](https://github.com/is-qian/airoom/releases/latest)** · [Try the demo](#try-it-without-an-api-key) · [Remote SSH](docs/guide.md#remote-ssh) · [简体中文](README_zh.md)
+**[Download for Linux or macOS](https://github.com/is-qian/airoom/releases/latest)** · [Try the demo](#try-it-without-an-api-key) · [Extensions and hardware design](#extensions-and-hardware-design) · [Remote SSH](docs/guide.md#remote-ssh) · [简体中文](README_zh.md)
 
 </div>
 
@@ -28,6 +28,22 @@ See the diff beside the conversation and decide what to merge.
 | Retry a webhook only on HTTP 429 or 5xx. | Stop after one request on 404.<br>Make at most three attempts on 503.<br>Stop if the second attempt succeeds. |
 
 The demo simulates handoffs without editing files or running tests. For a real patch, [connect your CLIs or an OpenAI-compatible API](docs/guide.md#connect-your-models) and check each agent’s permissions first.
+
+## Extensions and hardware design
+
+Open **Extensions** on the right to install **Terminal**, **Serial tools** or **Hardware design**. Run commands in the current worktree, read logs from a connected board, or open a KiCad project to review the schematic, PCB and enclosure with your team.
+
+| Manage extensions | Inspect the board inside its enclosure |
+| --- | --- |
+| <img src="docs/screenshots/extensions-en.png" width="462" alt="Extensions panel with versions and status for Hardware design, Serial tools and Terminal"> | <img src="docs/screenshots/exploded-en.png" width="462" alt="Expanded 3D view in the hardware plugin showing the lid, STM32G431 board and mounting posts in the tray"> |
+
+**Will the USB-C plug fit?** Choose **Hardware → Enclosure → Exploded**. Drag to rotate, scroll to zoom and switch on transparency to see where the ports and mounting posts sit. Ask a teammate to check the clearance while you keep the model in view.
+
+![The team discusses mounting holes, connectors and component heights beside the hardware plugin’s transparent 3D view of the STM32G431 board and case](docs/screenshots/hardware-en.png)
+
+*Sample conversation with an STM32G431 project. The enclosure view uses simplified component shapes. Check plug dimensions and assembly tolerances before relying on the fit.*
+
+Install online or import a signed archive offline. Each extension updates independently. Official plugins run on Linux x86_64 hosts. Hardware design also requires separate KiCad and CAD runtimes. [Installation guide](docs/guide.md#install) · [Plugin source and examples](https://github.com/is-qian/airoom-plugins)
 
 ## How a change moves through the room
 
@@ -56,7 +72,7 @@ The demo simulates handoffs without editing files or running tests. For a real p
 
 - **Build a team.** Mix Codex CLI, Claude Code, Antigravity CLI (`agy`), Ollama and OpenAI-compatible APIs. Customize roles, skills, models and reasoning effort per agent where supported.
 - **Find a decision.** Search a chat with `Ctrl+F` or `⌘F`, or search across projects. Open two conversations side by side with separate drafts. Paste screenshots and inspect execution traces in DMs.
-- **Debug a device.** Read timestamped serial traffic beside a project terminal. Grant serial access separately for development and testing in BMAD.
+- **Debug a device.** Read timestamped traffic in Serial tools. Grant serial access separately for development and testing in BMAD.
 - **Follow work from Feishu or Lark.** Bind a bot to a room or subscribe to updates across projects. [Set up integrations](docs/guide.md#feishu-and-lark).
 
 [User guide](docs/guide.md) · [Build and test](docs/guide.md#build-from-source) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/is-qian/airoom/issues)

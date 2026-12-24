@@ -9,7 +9,7 @@
 一个写代码，一个独立测试，一个做审查。<br>
 讨论和代码差异并排看，由你决定是否合并。
 
-**[下载桌面版](https://github.com/is-qian/airoom/releases/latest)** · [试用演示](#试用内置演示) · [远程 SSH](docs/guide_zh.md#远程-ssh) · [English](README.md)
+**[下载桌面版](https://github.com/is-qian/airoom/releases/latest)** · [试用演示](#试用内置演示) · [扩展与硬件设计](#扩展与硬件设计) · [远程 SSH](docs/guide_zh.md#远程-ssh) · [English](README.md)
 
 </div>
 
@@ -28,6 +28,22 @@
 | Webhook 只在收到 HTTP 429 或 5xx 时重试。 | 收到 404 只发一次。<br>连续收到 503 最多发三次。<br>第二次成功后立即停止。 |
 
 演示只模拟交接，不修改文件或运行测试。准备好处理真实项目时，先[接入 CLI 或兼容 OpenAI 的 API](docs/guide_zh.md#接入模型)，并核对每位成员的执行权限。
+
+## 扩展与硬件设计
+
+打开右侧的 **扩展**，按需安装 **终端**、**串口工具** 和 **硬件设计**。你可以在当前工作树运行命令，接上开发板查看串口日志，也可以直接打开 KiCad 工程，和团队一起检查原理图、PCB 和外壳。
+
+| 在扩展中心管理插件 | 在硬件面板展开控制板和外壳 |
+| --- | --- |
+| <img src="docs/screenshots/extensions-zh.png" width="462" alt="扩展中心显示硬件设计、串口工具和终端的版本及启用状态"> | <img src="docs/screenshots/exploded-zh.png" width="462" alt="硬件插件放大的 3D 爆炸图，显示上盖压柱、STM32G431 控制板和底壳螺丝柱"> |
+
+**USB-C 插头能插到底吗？** 在 **硬件 → 结构 → 爆炸图** 中拖动旋转、滚轮缩放，切换半透明外壳查看接口和支柱位置。把需要复核的尺寸发到群里，讨论时可以随时对照右侧的模型。
+
+![团队在群聊中核对 STM32G431 的安装孔、接口和元件高度，右侧硬件插件显示半透明外壳和 PCB](docs/screenshots/hardware-zh.png)
+
+*截图使用示例对话和 STM32G431 工程。结构视图用简化外形表示器件，实际配合仍需核对插头尺寸和装配公差。*
+
+插件支持在线安装、离线导入签名包和独立升级。当前官方插件运行在 Linux x86_64 主机上，硬件设计需另装 KiCad 和 CAD 运行时。[安装与升级说明](docs/extensions_zh.md) · [插件源码与开发示例](https://github.com/is-qian/airoom-plugins)
 
 ## 从一次讨论到一份可验收的改动
 
@@ -56,7 +72,7 @@
 
 - **组建团队。** 混用 Codex CLI、Claude Code、Antigravity CLI（`agy`）、Ollama 和兼容 OpenAI 的 API。按成员分配角色、技能和模型，按模型能力设置推理强度。
 - **找回之前的决定。** 用 `Ctrl+F` 或 `⌘F` 搜当前对话，也能跨项目检索。分栏对照两段聊天，各自保留草稿。支持粘贴截图和在私聊里查看执行记录。
-- **联调硬件。** 在项目终端旁查看带时间戳的串口收发记录。BMAD 开发、测试阶段可以分别授权串口。
+- **联调硬件。** 在串口工具中查看带时间戳的收发记录。BMAD 开发、测试阶段可以分别授权串口。
 - **在飞书跟进进度。** 将机器人绑定到群聊，或只订阅多个项目的更新。[查看飞书配置](docs/guide_zh.md#飞书与-lark)。
 
 [使用指南](docs/guide_zh.md) · [源码构建与测试](docs/guide_zh.md#源码构建) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/is-qian/airoom/issues)
