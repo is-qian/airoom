@@ -436,7 +436,35 @@ export interface SearchHit {
   created_at: string;
 }
 
+export interface QuotaWindow {
+  group: string;
+  label: string;
+  minutes: number | null;
+  remaining_percent: number;
+  resets_at: number | null;
+}
+
+export type AccountQuota =
+  | { status: 'signed_out' | 'api_key' }
+  | { status: 'available'; plan: string | null; credits: string | null; windows: QuotaWindow[] };
+
+export interface ApiUsageRow {
+  agent_id: string;
+  provider_kind: string;
+  model: string;
+  is_estimated: boolean;
+  turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  priced_turns: number;
+}
+
 export interface TokenUsage {
+  last_context_tokens?: number | null;
+  cost_usd?: number | null;
   input_tokens: number;
   output_tokens: number;
   cached_input_tokens: number;

@@ -7,6 +7,8 @@ import type {
   AgentGroup,
   AgentTemplate,
   AgentTurnTrace,
+  AccountQuota,
+  ApiUsageRow,
   AppUpdateInfo,
   ApplyUpdateResult,
   BmadTask,
@@ -334,6 +336,11 @@ export const api = {
       ? invoke<AgentTemplate[]>('get_agent_templates', { language })
       : apiFetch<AgentTemplate[]>(`/api/agent-templates${qs({ language })}`),
 
+  accountQuota: (providerId: string) =>
+    isTauriEnv()
+      ? invoke<AccountQuota>('account_quota', { providerId })
+      : apiFetch<AccountQuota>(`/api/providers/${encodeURIComponent(providerId)}/quota`, { cache: 'no-store' }),
+
   listProviderModels: (providerId: string) =>
     isTauriEnv()
       ? invoke<ModelOption[]>('list_provider_models', { providerId })
@@ -637,6 +644,11 @@ export const api = {
     isTauriEnv()
       ? invoke<SearchHit[]>('search_messages', { workspaceId, query, limit })
       : apiFetch<SearchHit[]>(`/api/search${qs({ workspace_id: workspaceId, query, limit })}`),
+
+  apiUsage: (workspaceId: string, since: number) =>
+    isTauriEnv()
+      ? invoke<ApiUsageRow[]>('api_usage', { workspaceId, since })
+      : apiFetch<ApiUsageRow[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/usage${qs({ since })}`),
 
   listAgentTraces: (
     workspaceId: string,

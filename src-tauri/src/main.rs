@@ -363,6 +363,14 @@ fn get_agent_templates(language: String) -> Vec<AgentTemplate> {
 }
 
 #[tauri::command]
+async fn account_quota(
+    state: State<'_, DesktopState>,
+    provider_id: String,
+) -> Result<airoom_core::account_quota::AccountQuota, String> {
+    state.runtime.account_quota(&provider_id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn list_provider_models(
     state: State<'_, DesktopState>,
     provider_id: String,
@@ -737,6 +745,15 @@ fn search_messages(
         .runtime
         .search_messages(workspace_id.as_deref(), &query, limit)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn api_usage(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    since: i64,
+) -> Result<Vec<airoom_core::models::ApiUsageRow>, String> {
+    state.runtime.api_usage(&workspace_id, since).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1295,6 +1312,7 @@ fn main() {
             set_workspace_color,
             reorder_workspaces,
             get_agent_templates,
+            account_quota,
             list_provider_models,
             get_global_config,
             save_global_config,
@@ -1325,6 +1343,7 @@ fn main() {
             resolve_interaction,
             search_messages,
             search_room_messages,
+            api_usage,
             list_agent_traces,
             cancel_agent_trace,
             clear_agent_traces,

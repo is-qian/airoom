@@ -726,6 +726,10 @@ async fn dispatch_api(
             let templates = crate::db::built_in_agent_templates(language);
             Ok((200, serde_json::to_value(templates)?))
         }
+        ("GET", [a, b, provider_id, d]) if a == "api" && b == "providers" && d == "quota" => {
+            let quota = runtime.account_quota(provider_id).await?;
+            Ok((200, serde_json::to_value(quota)?))
+        }
         ("GET", [a, b, provider_id, d]) if a == "api" && b == "providers" && d == "models" => {
             let models = runtime.list_provider_models(provider_id).await?;
             Ok((200, serde_json::to_value(models)?))
@@ -847,6 +851,12 @@ async fn dispatch_api(
         {
             runtime.delete_agent(ws_id, agent_id)?;
             Ok((200, json!({ "ok": true })))
+        }
+        ("GET", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "usage" => {
+            let since = query.get("since").map(|s| s.parse::<i64>()).transpose()
+                .map_err(|_| AiRoomError::InvalidInput("Invalid usage timestamp".into()))?
+                .unwrap_or(0);
+            Ok((200, serde_json::to_value(runtime.api_usage(ws_id, since)?)?))
         }
         ("GET", [a, b, ws_id, d, agent_id, f])
             if a == "api" && b == "workspaces" && d == "agents" && f == "traces" =>

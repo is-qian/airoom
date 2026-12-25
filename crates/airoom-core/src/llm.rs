@@ -153,6 +153,7 @@ pub fn finalize_token_usage(
         total_tokens: input_tokens + output_tokens,
         context_window: default_window,
         is_estimated: true,
+        ..Default::default()
     }
 }
 
@@ -356,6 +357,7 @@ pub(crate) async fn complete_api_chat(
                     .unwrap_or(0);
                 let cached = u
                     .pointer("/prompt_tokens_details/cached_tokens")
+                    .or_else(|| u.pointer("/input_tokens_details/cached_tokens"))
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
                 let total_tokens = u
@@ -369,7 +371,8 @@ pub(crate) async fn complete_api_chat(
                         cached_input_tokens: cached,
                         total_tokens,
                         context_window: infer_context_window(&provider.kind, effective_model),
-                        is_estimated: false,
+                        cost_usd: u.get("cost_usd").and_then(Value::as_f64).filter(|c| *c >= 0.0),
+                        ..Default::default()
                     });
                 }
             }

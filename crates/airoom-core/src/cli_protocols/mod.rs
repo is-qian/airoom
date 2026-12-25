@@ -133,7 +133,7 @@ pub(crate) fn default_cli_usage(
         cached_input_tokens,
         total_tokens: input_tokens + output_tokens,
         context_window: cw,
-        is_estimated: false,
+        ..Default::default()
     }
 }
 

@@ -194,13 +194,24 @@ impl AppRuntime {
         self.config_store.load_global_config()
     }
 
-    pub async fn list_provider_models(&self, provider_id: &str) -> Result<Vec<ModelOption>> {
-        let provider = self
-            .get_global_config()?
+    fn provider(&self, provider_id: &str) -> Result<crate::models::ProviderConfig> {
+        self.get_global_config()?
             .providers
             .into_iter()
             .find(|p| p.id == provider_id)
-            .ok_or_else(|| AiRoomError::NotFound("Provider".into()))?;
+            .ok_or_else(|| AiRoomError::NotFound("Provider".into()))
+    }
+
+    pub async fn account_quota(
+        &self,
+        provider_id: &str,
+    ) -> Result<crate::account_quota::AccountQuota> {
+        let provider = self.provider(provider_id)?;
+        crate::account_quota::read(&provider, self.config_store.global_dir()).await
+    }
+
+    pub async fn list_provider_models(&self, provider_id: &str) -> Result<Vec<ModelOption>> {
+        let provider = self.provider(provider_id)?;
         crate::model_catalog::list(&provider, self.config_store.global_dir()).await
     }
 
@@ -875,6 +886,10 @@ impl AppRuntime {
             serial_status,
             room_agent_stats,
         })
+    }
+
+    pub fn api_usage(&self, workspace_id: &str, since: i64) -> Result<Vec<crate::models::ApiUsageRow>> {
+        self.get_or_load_workspace(workspace_id)?.db.api_usage(since)
     }
 
     pub fn list_agent_traces(

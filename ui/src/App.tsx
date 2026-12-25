@@ -35,6 +35,7 @@ import { Sidebar } from './components/Sidebar';
 import { SshModal } from './components/SshModal';
 import { desktop, passwordDenied, sshWindow, storagePrefix, type SshConnection } from './ssh';
 import { WorkspaceRail } from './components/WorkspaceRail';
+import { UsageDialog } from './components/UsageDialog';
 import {
   clampNumber,
   loadStoredBool,
@@ -273,6 +274,7 @@ export const App: React.FC = () => {
   const [editingAgent, setEditingAgent] = useState<Agent | null | undefined>(undefined); // undefined=closed, null=new
   const [editingGroup, setEditingGroup] = useState<Room | null | undefined>(undefined); // undefined=closed, null=new
   const [showSettings, setShowSettings] = useState(false);
+  const [showUsage, setShowUsage] = useState(false);
   const [showSsh, setShowSsh] = useState(false);
   const [ssh, setSsh] = useState<SshConnection | null>(null);
   const [sshError, setSshError] = useState('');
@@ -1592,6 +1594,7 @@ export const App: React.FC = () => {
         onCycleWorkspaceColor={(id, color) => void handleCycleWorkspaceColor(id, color)}
         onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
         onToggleLanguage={() => void handleToggleLanguage()}
+        onOpenUsage={() => setShowUsage(true)}
         onOpenSettings={() => void withCurrentConfig((cfg) => {
           setGlobalConfig(cfg);
           setShowSettings(true);
@@ -1822,6 +1825,20 @@ export const App: React.FC = () => {
           agents={snapshot.agents}
           onClose={() => setEditingGroup(undefined)}
           onSave={handleSaveGroup}
+        />
+      )}
+
+      {showUsage && globalConfig && (
+        <UsageDialog
+          lang={lang}
+          providers={globalConfig.providers
+            .filter(p => p.kind === 'codex_cli' || p.kind === 'agy_cli')
+            .map(({ id, name, kind }) => ({ id, name, kind }))}
+          workspaceId={snapshot?.workspace.id ?? ''}
+          workspaceName={snapshot?.workspace.name ?? ''}
+          agents={snapshot?.agents ?? []}
+          roomAgentStats={snapshot?.room_agent_stats}
+          onClose={() => setShowUsage(false)}
         />
       )}
 

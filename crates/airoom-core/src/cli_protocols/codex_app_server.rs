@@ -67,6 +67,41 @@ pub(crate) async fn start_server(
     Ok((proc, cli_command))
 }
 
+fn codex_usage(event: &Value, model: &str, previous: Option<&TokenUsage>) -> Option<TokenUsage> {
+    let count = |v: &Value, key: &str, alias: &str| {
+        v.get(key).or_else(|| v.get(alias)).and_then(Value::as_u64)
+    };
+    // Each turn starts its own ephemeral thread. Only the last request occupies the context.
+    let last = event.get("last").filter(|v| v.is_object());
+    let total = event
+        .get("total")
+        .filter(|v| v.is_object())
+        .or(last)
+        .unwrap_or(event);
+    let input = count(total, "inputTokens", "input_tokens").unwrap_or(0);
+    let output = count(total, "outputTokens", "output_tokens").unwrap_or(0);
+    if input == 0 && output == 0 {
+        return None;
+    }
+    let cached = count(total, "cachedInputTokens", "cached_input_tokens")
+        .or_else(|| previous.map(|p| p.cached_input_tokens))
+        .unwrap_or(0);
+    let window = count(event, "modelContextWindow", "contextWindow")
+        .or_else(|| previous.map(|p| p.context_window));
+    let mut usage = default_cli_usage(
+        &crate::models::ProviderKind::CodexCli,
+        model,
+        input,
+        output,
+        cached,
+        window,
+    );
+    usage.last_context_tokens = last
+        .and_then(|v| count(v, "inputTokens", "input_tokens"))
+        .or_else(|| previous.map(TokenUsage::context_tokens));
+    Some(usage)
+}
+
 pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let raw_bin = if ctx.provider.base_url.trim().is_empty() {
         "codex"
@@ -471,40 +506,8 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
             }
             "thread/tokenUsage/updated" => {
                 let u = params.get("tokenUsage").unwrap_or(&params);
-                let last_u = u.get("last").or_else(|| u.get("total")).unwrap_or(u);
-                let input_t = last_u
-                    .get("inputTokens")
-                    .or_else(|| last_u.get("input_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let output_t = last_u
-                    .get("outputTokens")
-                    .or_else(|| last_u.get("output_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let cached_t = last_u
-                    .get("cachedInputTokens")
-                    .or_else(|| last_u.get("cached_input_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let cw = u
-                    .get("modelContextWindow")
-                    .or_else(|| u.get("contextWindow"))
-                    .and_then(Value::as_u64);
-                if input_t > 0 || output_t > 0 {
-                    update_reported_usage(
-                        &ctx,
-                        &mut reported_usage,
-                        default_cli_usage(
-                            &ctx.provider.kind,
-                            &model,
-                            input_t,
-                            output_t,
-                            cached_t,
-                            cw,
-                        ),
-                    )
-                    .await;
+                if let Some(usage) = codex_usage(u, &model, None) {
+                    update_reported_usage(&ctx, &mut reported_usage, usage).await;
                 }
             }
             "item/started" => {
@@ -579,30 +582,8 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     turn_error = None;
                 }
                 if let Some(u) = params.pointer("/turn/usage").filter(|v| v.is_object()) {
-                    let input_t = u
-                        .get("inputTokens")
-                        .or_else(|| u.get("input_tokens"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let output_t = u
-                        .get("outputTokens")
-                        .or_else(|| u.get("output_tokens"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    if input_t > 0 || output_t > 0 {
-                        update_reported_usage(
-                            &ctx,
-                            &mut reported_usage,
-                            default_cli_usage(
-                                &ctx.provider.kind,
-                                &model,
-                                input_t,
-                                output_t,
-                                0,
-                                None,
-                            ),
-                        )
-                        .await;
+                    if let Some(usage) = codex_usage(u, &model, reported_usage.as_ref()) {
+                        update_reported_usage(&ctx, &mut reported_usage, usage).await;
                     }
                 }
                 break;

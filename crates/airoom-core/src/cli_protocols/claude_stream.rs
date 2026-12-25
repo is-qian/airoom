@@ -368,26 +368,30 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         .get("cache_read_input_tokens")
                         .and_then(Value::as_u64)
                         .unwrap_or(0);
+                    let created_t = u
+                        .get("cache_creation_input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
                     let cw = msg
                         .get("modelUsage")
                         .and_then(Value::as_object)
                         .and_then(|m| m.values().next())
                         .and_then(|v| v.get("contextWindow"))
                         .and_then(Value::as_u64);
-                    if input_t > 0 || output_t > 0 || cached_t > 0 {
-                        update_reported_usage(
-                            &ctx,
-                            &mut reported_usage,
-                            default_cli_usage(
-                                &ctx.provider.kind,
-                                &effective_m,
-                                input_t + cached_t,
-                                output_t,
-                                cached_t,
-                                cw,
-                            ),
-                        )
-                        .await;
+                    if input_t > 0 || output_t > 0 || cached_t > 0 || created_t > 0 {
+                        let mut usage = default_cli_usage(
+                            &ctx.provider.kind,
+                            &effective_m,
+                            input_t + cached_t + created_t,
+                            output_t,
+                            cached_t,
+                            cw,
+                        );
+                        usage.cost_usd = msg
+                            .get("total_cost_usd")
+                            .and_then(Value::as_f64)
+                            .filter(|c| *c >= 0.0);
+                        update_reported_usage(&ctx, &mut reported_usage, usage).await;
                     }
                 }
                 for rec in tool_calls

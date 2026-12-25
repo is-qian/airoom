@@ -987,6 +987,8 @@ for raw in sys.stdin:
         print(json.dumps({"method": "item/completed", "params": {"item": {"id": "cmd_error", "type": "commandExecution", "command": "false", "exitCode": 1, "status": "completed"}}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "method": "item/completed", "params": {"threadId": "th_1", "turnId": "tu_1", "item": {"id": "cmd_live", "type": "commandExecution", "command": "cargo test", "aggregatedOutput": "test ok", "exitCode": 0, "status": "completed"}}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {"threadId": "th_1", "turnId": "tu_1", "itemId": "it_1", "delta": f"已按[{chosen}]执行"}}), flush=True)
+        for _ in range(2):
+            print(json.dumps({"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {"last": {"inputTokens": 150, "outputTokens": 12}, "total": {"inputTokens": 270, "outputTokens": 20, "cachedInputTokens": 64}, "modelContextWindow": 200000}}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "th_1", "turn": {"id": "tu_1", "status": "completed"}}}), flush=True)
         break
 "#,
@@ -1118,6 +1120,15 @@ for raw in sys.stdin:
     })
     .await
     .unwrap();
+    assert_eq!(final_trace.usage.context_tokens(), 150);
+    assert_eq!(final_trace.usage.total_tokens, 290);
+    let rows = rt.api_usage(&snap.workspace.id, 0).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].turns, 1);
+    assert_eq!(rows[0].cached_input_tokens, 64);
+    assert_eq!(rows[0].input_tokens, 270);
+    assert_eq!(rows[0].total_tokens, 290);
+    assert_eq!(rows[0].cost_usd, None);
     assert_eq!(
         final_trace
             .steps
@@ -1651,7 +1662,7 @@ print(json.dumps({"type": "control_request", "request_id": "req_c1", "request": 
 ctrl = json.loads(sys.stdin.readline())
 ans = ctrl["response"]["response"]["updatedInput"]["answers"]["选择框架"]
 print(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "claude_tc_1", "content": "file contents"}]}}), flush=True)
-print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": f"Claude流式：已选{ans}", "usage": {"input_tokens": 60, "output_tokens": 12, "cache_read_input_tokens": 4}}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": f"Claude流式：已选{ans}", "usage": {"input_tokens": 60, "output_tokens": 12, "cache_read_input_tokens": 4, "cache_creation_input_tokens": 5}, "total_cost_usd": 0.0123}), flush=True)
 "#,
     )
     .unwrap();
@@ -1927,7 +1938,14 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
             && step.status == "completed"
             && step.detail.contains("file contents")
     }));
-    assert_eq!(claude_trace.usage.input_tokens, 64);
+    assert_eq!(claude_trace.usage.input_tokens, 69);
+    assert_eq!(claude_trace.usage.cached_input_tokens, 4);
+    assert_eq!(claude_trace.usage.cost_usd, Some(0.0123));
+    let rows = rt.api_usage(&snap.workspace.id, 0).unwrap();
+    let claude = rows.iter().find(|r| r.agent_id == claude_agent.id).unwrap();
+    assert_eq!(claude.cost_usd, Some(0.0123));
+    assert_eq!(claude.priced_turns, 1);
+    assert_eq!(claude.total_tokens, 81);
 
     // Also verify policy & args helpers
     assert_eq!(
@@ -2106,6 +2124,7 @@ async fn image_attachments_persist_hydrate_and_trigger_mock_reply() {
         .any(|m| m.image_names.contains(&"board-photo.png".to_string())));
     assert!(traces[0].usage.total_tokens > 0);
     assert!(traces[0].usage.is_estimated);
+    assert!(rt.api_usage(&snap.workspace.id, 0).unwrap().is_empty());
 
     let after_snap = rt.get_workspace_snapshot(&snap.workspace.id).unwrap();
     let dm_stats = after_snap
@@ -2170,6 +2189,15 @@ async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
     assert_eq!(authed.status().as_u16(), 200);
     let body_text = authed.text().await.unwrap();
     assert!(body_text.contains(&snap.workspace.id));
+
+    let usage = client
+        .get(format!("{base}/api/workspaces/{}/usage?since=0", snap.workspace.id))
+        .bearer_auth(&srv.status.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(usage.status().as_u16(), 200);
+    assert_eq!(usage.json::<serde_json::Value>().await.unwrap(), serde_json::json!([]));
 
     let models = client
         .get(format!("{base}/api/providers/mock/models"))

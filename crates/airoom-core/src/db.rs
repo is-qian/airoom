@@ -1,7 +1,7 @@
 use crate::error::{AiRoomError, Result};
 use crate::models::{
-    Agent, AgentGroup, AgentTemplate, AgentTurnTrace, ApprovalRequest, ApprovalStatus, Attachment,
-    ContextMessageSnapshot, CreateRoomInput, Message, PromptOption, Room,
+    Agent, AgentGroup, AgentTemplate, AgentTurnTrace, ApiUsageRow, ApprovalRequest, ApprovalStatus,
+    Attachment, ContextMessageSnapshot, CreateRoomInput, Message, PromptOption, Room,
     RoomAgentStats, RoomKind, RoutingMode, SearchHit, SenderKind, TokenUsage, ToolCallRecord,
     TraceStep, UpsertAgentInput,
 };
@@ -171,7 +171,7 @@ impl WorkspaceDb {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(db_path)?;
+        let mut conn = Connection::open(db_path)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -296,6 +296,21 @@ impl WorkspaceDb {
             CREATE INDEX IF NOT EXISTS idx_agent_traces_room_agent
                 ON agent_traces(room_id, agent_id, created_at DESC);
 
+            CREATE TABLE IF NOT EXISTS api_usage (
+                trace_id TEXT PRIMARY KEY,
+                started_at INTEGER NOT NULL,
+                agent_id TEXT NOT NULL,
+                provider_kind TEXT NOT NULL,
+                model TEXT NOT NULL,
+                is_estimated INTEGER NOT NULL,
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                cached_input_tokens INTEGER NOT NULL,
+                total_tokens INTEGER NOT NULL,
+                cost_usd REAL
+            );
+            CREATE INDEX IF NOT EXISTS idx_api_usage_started ON api_usage(started_at);
+
             CREATE TABLE IF NOT EXISTS room_agent_usage (
                 room_id TEXT NOT NULL,
                 agent_id TEXT NOT NULL,
@@ -361,12 +376,58 @@ impl WorkspaceDb {
             [],
         );
 
+        Self::install_usage_tracking(&mut conn)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
         db.seed_defaults_if_empty(default_templates, default_max_auto_turns, language)?;
         db.upgrade_team_skills()?;
         Ok(db)
+    }
+
+    fn install_usage_tracking(conn: &mut Connection) -> Result<()> {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'record_api_usage')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(());
+        }
+        for (column, kind) in [("last_context_tokens", "INTEGER"), ("cost_usd", "REAL")] {
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agent_traces') WHERE name = ?1)",
+                [column],
+                |row| row.get::<_, bool>(0),
+            )? {
+                tx.execute(
+                    &format!("ALTER TABLE agent_traces ADD COLUMN {column} {kind}"),
+                    [],
+                )?;
+            }
+        }
+        // Only retained traces are available on the first upgrade.
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO api_usage
+             SELECT id, unixepoch(created_at), agent_id, provider_kind, model, is_estimated,
+                    input_tokens, output_tokens, cached_input_tokens, total_tokens, cost_usd
+             FROM agent_traces WHERE provider_kind != 'Local Mock' AND status != 'running'
+               AND (is_estimated = 0 OR status IN ('completed', 'passed'));
+
+             CREATE TRIGGER IF NOT EXISTS record_api_usage
+             AFTER UPDATE OF status ON agent_traces
+             WHEN NEW.provider_kind != 'Local Mock' AND NEW.status != 'running'
+               AND (NEW.is_estimated = 0 OR NEW.status IN ('completed', 'passed'))
+             BEGIN
+                 INSERT OR REPLACE INTO api_usage VALUES (
+                     NEW.id, unixepoch(NEW.created_at), NEW.agent_id, NEW.provider_kind, NEW.model,
+                     NEW.is_estimated, NEW.input_tokens, NEW.output_tokens, NEW.cached_input_tokens,
+                     NEW.total_tokens, NEW.cost_usd
+                 );
+             END;",
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn upgrade_team_skills(&self) -> Result<()> {
@@ -1547,8 +1608,8 @@ impl WorkspaceDb {
                 id, room_id, agent_id, message_id, provider_kind, model, cli_command,
                 status, duration_ms, input_tokens, output_tokens, cached_input_tokens,
                 total_tokens, context_window, is_estimated, context_json, steps_json,
-                stderr_log, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                stderr_log, created_at, last_context_tokens, cost_usd
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 trace.id,
                 trace.room_id,
@@ -1569,6 +1630,8 @@ impl WorkspaceDb {
                 steps_json,
                 trace.stderr_log,
                 trace.created_at,
+                trace.usage.last_context_tokens,
+                trace.usage.cost_usd,
             ],
         )?;
         let _ = conn.execute(
@@ -1594,7 +1657,8 @@ impl WorkspaceDb {
                 message_id = ?2, cli_command = ?3, status = ?4, duration_ms = ?5,
                 input_tokens = ?6, output_tokens = ?7, cached_input_tokens = ?8,
                 total_tokens = ?9, context_window = ?10, is_estimated = ?11,
-                steps_json = ?12, stderr_log = ?13
+                steps_json = ?12, stderr_log = ?13,
+                last_context_tokens = ?14, cost_usd = ?15
              WHERE id = ?1 AND (status = 'running' OR (status = 'canceled' AND ?4 = 'canceled'))",
             params![
                 trace.id,
@@ -1610,6 +1674,8 @@ impl WorkspaceDb {
                 trace.usage.is_estimated as i32,
                 steps_json,
                 trace.stderr_log,
+                trace.usage.last_context_tokens,
+                trace.usage.cost_usd,
             ],
         )?;
         Ok(changed > 0)
@@ -1626,7 +1692,7 @@ impl WorkspaceDb {
             "SELECT id, room_id, agent_id, message_id, provider_kind, model, cli_command,
                     status, duration_ms, input_tokens, output_tokens, cached_input_tokens,
                     total_tokens, context_window, is_estimated, context_json, steps_json,
-                    stderr_log, created_at
+                    stderr_log, created_at, last_context_tokens, cost_usd
              FROM agent_traces
              WHERE agent_id = ?1 AND room_id = ?2
              ORDER BY created_at DESC
@@ -1635,7 +1701,7 @@ impl WorkspaceDb {
             "SELECT id, room_id, agent_id, message_id, provider_kind, model, cli_command,
                     status, duration_ms, input_tokens, output_tokens, cached_input_tokens,
                     total_tokens, context_window, is_estimated, context_json, steps_json,
-                    stderr_log, created_at
+                    stderr_log, created_at, last_context_tokens, cost_usd
              FROM agent_traces
              WHERE agent_id = ?1
              ORDER BY created_at DESC
@@ -1665,6 +1731,8 @@ impl WorkspaceDb {
                     total_tokens: row.get::<_, i64>(12)?.max(0) as u64,
                     context_window: row.get::<_, i64>(13)?.max(0) as u64,
                     is_estimated: row.get::<_, i32>(14)? != 0,
+                    last_context_tokens: row.get(19)?,
+                    cost_usd: row.get(20)?,
                 },
                 context_messages,
                 steps,
@@ -1729,6 +1797,33 @@ impl WorkspaceDb {
         Ok(deleted)
     }
 
+    pub fn api_usage(&self, since: i64) -> Result<Vec<ApiUsageRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT agent_id, provider_kind, model, is_estimated, COUNT(*),
+                    SUM(input_tokens), SUM(output_tokens), SUM(cached_input_tokens),
+                    SUM(total_tokens), SUM(cost_usd), COUNT(cost_usd)
+             FROM api_usage WHERE started_at >= ?1
+             GROUP BY agent_id, provider_kind, model, is_estimated",
+        )?;
+        let rows = stmt.query_map([since], |row| {
+            Ok(ApiUsageRow {
+                agent_id: row.get(0)?,
+                provider_kind: row.get(1)?,
+                model: row.get(2)?,
+                is_estimated: row.get(3)?,
+                turns: row.get(4)?,
+                input_tokens: row.get(5)?,
+                output_tokens: row.get(6)?,
+                cached_input_tokens: row.get(7)?,
+                total_tokens: row.get(8)?,
+                cost_usd: row.get(9)?,
+                priced_turns: row.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn record_room_agent_usage(
         &self,
         room_id: &str,
@@ -1752,7 +1847,7 @@ impl WorkspaceDb {
             params![
                 room_id,
                 agent_id,
-                usage.input_tokens as i64,
+                usage.context_tokens() as i64,
                 usage.context_window as i64,
                 usage.total_tokens as i64,
                 usage.is_estimated as i32,

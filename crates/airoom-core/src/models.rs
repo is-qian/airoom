@@ -1030,6 +1030,42 @@ pub struct TokenUsage {
     pub context_window: u64,
     #[serde(default)]
     pub is_estimated: bool,
+    #[serde(default)]
+    pub last_context_tokens: Option<u64>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+}
+
+impl TokenUsage {
+    pub fn context_tokens(&self) -> u64 {
+        self.last_context_tokens.unwrap_or(self.input_tokens)
+    }
+
+    pub(crate) fn add_request(&mut self, request: Self) {
+        self.last_context_tokens = Some(request.context_tokens());
+        self.context_window = request.context_window;
+        self.input_tokens += request.input_tokens;
+        self.output_tokens += request.output_tokens;
+        self.cached_input_tokens += request.cached_input_tokens;
+        self.total_tokens += request.total_tokens;
+        self.is_estimated |= request.is_estimated;
+        self.cost_usd = self.cost_usd.zip(request.cost_usd).map(|(a, b)| a + b);
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ApiUsageRow {
+    pub agent_id: String,
+    pub provider_kind: String,
+    pub model: String,
+    pub is_estimated: bool,
+    pub turns: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub total_tokens: u64,
+    pub cost_usd: Option<f64>,
+    pub priced_turns: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1263,4 +1299,41 @@ pub enum RuntimeEvent {
         room_id: Option<String>,
         message: String,
     },
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::TokenUsage;
+
+    #[test]
+    fn requests_accumulate_but_context_tracks_only_the_latest() {
+        let mut turn = TokenUsage {
+            input_tokens: 100,
+            cached_input_tokens: 50,
+            output_tokens: 20,
+            total_tokens: 120,
+            cost_usd: Some(0.01),
+            ..Default::default()
+        };
+        turn.add_request(TokenUsage {
+            input_tokens: 130,
+            cached_input_tokens: 70,
+            output_tokens: 10,
+            total_tokens: 140,
+            cost_usd: Some(0.02),
+            ..Default::default()
+        });
+        assert_eq!(turn.input_tokens, 230);
+        assert_eq!(turn.output_tokens, 30);
+        assert_eq!(turn.total_tokens, 260);
+        assert_eq!(turn.cached_input_tokens, 120);
+        assert_eq!(turn.context_tokens(), 130);
+        assert_eq!(turn.cost_usd, Some(0.03));
+        turn.add_request(TokenUsage {
+            is_estimated: true,
+            ..Default::default()
+        });
+        assert!(turn.is_estimated);
+        assert_eq!(turn.cost_usd, None);
+    }
 }

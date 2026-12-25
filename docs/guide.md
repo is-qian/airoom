@@ -55,6 +55,18 @@ Install and sign in to each CLI on the machine that will run the project. Open g
 
 If a CLI is missing, check its version in a terminal on the execution host. The desktop app reads the interactive shell’s search path. For SSH, check the remote login environment, including any version managers.
 
+### Check account quota and project usage (source builds)
+
+Click the gauge above the language switcher in the bottom-left corner to open **Account quota**. Select Codex or Antigravity to see the percentage remaining and the reset time for each reported window. Click refresh for a new reading. Times use your device’s time zone. With Web or SSH, the CLI account on the airoom server supplies the quota. Projects using the same account share it.
+
+- Codex requires ChatGPT sign-in. Some accounts only report a weekly limit.
+- Antigravity requires a version that supports `agy usage --json`. Limits appear by model group.
+- For Claude Code or API key balances, check the provider dashboard. airoom does not estimate balances from local token counts.
+
+Switch to **Project usage**. Choose a date range and expand an agent or model to see the breakdown for the current project. Each turn counts on its local start date and may include several requests. Input includes cache hits. Mock turns are excluded and estimates appear separately. Costs cover only turns with a reported USD amount. Check your provider for account balances and actual charges.
+
+The upgrade imports only the execution traces still available. Clearing traces keeps the usage records in the project database. The usage table stores no message content or API keys.
+
 ## Review a patch
 
 1. In a Git project, create a group with its own worktree, or open **Diff → Enable Worktree** in an existing room. Check the branch before editing.

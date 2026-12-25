@@ -9,6 +9,7 @@ export interface TranslationMessages {
   desktopOnlySuffix: string;
   you: string;
   cancel: string;
+  close: string;
   save: string;
   saving: string;
   send: string;
@@ -95,6 +96,38 @@ export interface TranslationMessages {
   copiedNotice: string;
 
   // Usage & Inspector
+  apiUsage: string;
+  usageProject: string;
+  quotaProvider: string;
+  quotaRemaining: string;
+  quotaResets: string;
+  quotaUpdated: string;
+  quotaChecking: string;
+  quotaCredits: string;
+  quotaPrimary: string;
+  quotaSecondary: string;
+  quotaSignedOut: string;
+  quotaApiKey: string;
+  quotaEmpty: string;
+  quotaError: string;
+  quotaHint: string;
+  usageToday: string;
+  usageWeek: string;
+  usageMonth: string;
+  usageAll: string;
+  usageReported: string;
+  usageEstimated: string;
+  usageCached: string;
+  usageCost: string;
+  usageNoCost: string;
+  usageByAgent: string;
+  usageByModel: string;
+  usageUnnamed: string;
+  usageDeleted: string;
+  usageEmpty: string;
+  usageHint: string;
+  usageError: string;
+  usageTurns: (count: number) => string;
   clickToInspectDm: (name: string) => string;
   inspectorTitle: (name: string) => string;
   inspectorTabTrace: string;

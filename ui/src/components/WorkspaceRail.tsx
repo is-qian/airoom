@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderPlus, Server, Languages, Palette, Settings, Trash2 } from 'lucide-react';
+import { FolderPlus, Gauge, Server, Languages, Palette, Settings, Trash2 } from 'lucide-react';
 import { getLocale, getT, type Lang } from '../i18n';
 import type { WorkspaceInfo } from '../types';
 
@@ -31,6 +31,7 @@ interface WorkspaceRailProps {
   onCycleWorkspaceColor: (workspaceId: string, nextColor: string) => void;
   onReorderWorkspaces: (orderedIds: string[]) => void;
   onToggleLanguage: () => void;
+  onOpenUsage: () => void;
   onOpenSettings: () => void;
 }
 
@@ -46,6 +47,7 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
   onCycleWorkspaceColor,
   onReorderWorkspaces,
   onToggleLanguage,
+  onOpenUsage,
   onOpenSettings,
 }) => {
   const t = getT(lang);
@@ -273,6 +275,17 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
           </button>
         )}
       </div>
+
+      <button
+        type="button"
+        onClick={onOpenUsage}
+        title={t.apiUsage}
+        aria-label={t.apiUsage}
+        aria-haspopup="dialog"
+        className="w-10 h-10 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-cyan-300 flex items-center justify-center border border-slate-800 transition-colors cursor-pointer"
+      >
+        <Gauge className="w-5 h-5" />
+      </button>
 
       <button
         type="button"

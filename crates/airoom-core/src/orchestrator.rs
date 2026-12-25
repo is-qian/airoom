@@ -622,7 +622,7 @@ impl RoomOrchestrator {
             &context_detail(&provider_label, &effective_model, &agent.reasoning_effort),
             "completed",
         )];
-        let mut last_reported_usage: Option<TokenUsage> = None;
+        let mut turn_usage: Option<TokenUsage> = None;
         let mut cumulative_output = String::new();
 
         let running_trace = AgentTurnTrace {
@@ -658,7 +658,7 @@ impl RoomOrchestrator {
                     "canceled",
                 ));
                 let usage = finalize_token_usage(
-                    last_reported_usage.clone(),
+                    turn_usage.clone(),
                     &initial_context,
                     &cumulative_output,
                     &provider.kind,
@@ -778,7 +778,7 @@ impl RoomOrchestrator {
                         },
                         duration_ms: turn_started.elapsed().as_millis() as u64,
                         usage: finalize_token_usage(
-                            last_reported_usage.clone(),
+                            turn_usage.clone(),
                             &initial_context,
                             &cumulative_output,
                             &provider.kind,
@@ -803,18 +803,26 @@ impl RoomOrchestrator {
                     "completed",
                 ));
             }
-            if let Some(u) = completion.usage.clone() {
-                last_reported_usage = Some(match last_reported_usage {
-                    Some(prev) => TokenUsage {
-                        input_tokens: u.input_tokens,
-                        output_tokens: prev.output_tokens + u.output_tokens,
-                        cached_input_tokens: prev.cached_input_tokens.max(u.cached_input_tokens),
-                        total_tokens: prev.total_tokens + u.total_tokens,
-                        context_window: u.context_window,
-                        is_estimated: false,
-                    },
-                    None => u,
-                });
+            let request_usage = completion.usage.unwrap_or_else(|| {
+                let context;
+                let snapshot = if turn_usage.is_none() {
+                    &initial_context
+                } else {
+                    context = build_context_snapshot(&llm_messages);
+                    &context
+                };
+                finalize_token_usage(
+                    None,
+                    snapshot,
+                    &completion.content,
+                    &provider.kind,
+                    &effective_model,
+                )
+            });
+            if let Some(usage) = &mut turn_usage {
+                usage.add_request(request_usage);
+            } else {
+                turn_usage = Some(request_usage);
             }
             cumulative_output.push_str(&completion.content);
 
@@ -823,7 +831,7 @@ impl RoomOrchestrator {
             if trimmed == "[PASS]" && completion.tool_calls.is_empty() {
                 trace_steps.push(make_step("response", "Agent returned [PASS]", "", "completed"));
                 let usage = finalize_token_usage(
-                    last_reported_usage.clone(),
+                    turn_usage.clone(),
                     &initial_context,
                     &cumulative_output,
                     &provider.kind,
@@ -901,7 +909,7 @@ impl RoomOrchestrator {
                     "completed",
                 ));
                 let usage = finalize_token_usage(
-                    last_reported_usage.clone(),
+                    turn_usage.clone(),
                     &initial_context,
                     &cumulative_output,
                     &provider.kind,
@@ -1128,7 +1136,7 @@ impl RoomOrchestrator {
         }
 
         let usage = finalize_token_usage(
-            last_reported_usage,
+            turn_usage,
             &initial_context,
             &cumulative_output,
             &provider.kind,

@@ -214,11 +214,12 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
   };
 
   const activeTrace = traces.find((tr) => tr.id === selectedId) ?? traces[0] ?? null;
+  const contextTokens = activeTrace?.usage.last_context_tokens ?? activeTrace?.usage.input_tokens ?? 0;
   const ctxPct =
     activeTrace && activeTrace.usage.context_window > 0
       ? Math.min(
           100,
-          (activeTrace.usage.input_tokens / activeTrace.usage.context_window) * 100,
+          (contextTokens / activeTrace.usage.context_window) * 100,
         )
       : 0;
 
@@ -397,7 +398,7 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
                   </div>
                   <div className="text-sm font-semibold font-mono text-white">
                     {activeTrace.usage.is_estimated ? '~' : ''}
-                    {formatTokenCount(activeTrace.usage.input_tokens)} /{' '}
+                    {formatTokenCount(contextTokens)} /{' '}
                     {formatTokenCount(activeTrace.usage.context_window)}
                   </div>
                   <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
