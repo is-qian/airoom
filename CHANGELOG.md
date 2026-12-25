@@ -2,6 +2,14 @@
 
 [English guide](docs/guide.md) · [中文使用指南](docs/guide_zh.md) · [Releases](https://github.com/is-qian/airoom/releases)
 
+## [v1.1.1] - 2026-12-25
+
+### 更新亮点 / Highlights
+- 点击左下角的仪表盘，查看 Codex 或 Antigravity 账户的剩余额度和重置时间。使用 Web 或 SSH 时，显示的是服务端 CLI 登录账户的额度。
+- 在「项目用量」中按日期、员工或模型查看 Token 消耗。估算用量单独列出，费用只统计服务商返回的美元金额。升级时只导入仍保留的执行记录。
+- 右上角的报错提示消失后，可点击左下角带未读数的铃铛回看、复制或清空报错。当前窗口最多保留最近 100 条，刷新或关闭后清空。
+- 本地桌面端选择 KiCad 原理图或 PCB 文件时，文件选择器默认打开当前项目目录或群聊的 Git 工作树。
+
 ## [v1.1.0] - 2026-12-24
 
 **升级提醒** 终端和串口已改为可选插件。升级前请保存工作并结束相关会话。升级后，在右侧 **扩展** 中安装「终端」和「串口工具」。当前官方插件仅支持 Linux x86_64 主机，macOS 用户可通过 SSH 连接受支持的 Linux 主机使用。网页和 SSH 窗口管理的是所连接服务端的插件。[查看安装与升级说明](https://github.com/is-qian/airoom/blob/v1.1.0/docs/extensions_zh.md)

@@ -55,7 +55,7 @@ Install and sign in to each CLI on the machine that will run the project. Open g
 
 If a CLI is missing, check its version in a terminal on the execution host. The desktop app reads the interactive shell’s search path. For SSH, check the remote login environment, including any version managers.
 
-### Check account quota and project usage (source builds)
+### Check account quota and project usage
 
 Click the gauge above the language switcher in the bottom-left corner to open **Account quota**. Select Codex or Antigravity to see the percentage remaining and the reset time for each reported window. Click refresh for a new reading. Times use your device’s time zone. With Web or SSH, the CLI account on the airoom server supplies the quota. Projects using the same account share it.
 
