@@ -1,5 +1,5 @@
 import { ExtensionContext, useExtensionState } from './extensions';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   api,
   getRemoteToken,
@@ -35,6 +35,8 @@ import { Sidebar } from './components/Sidebar';
 import { SshModal } from './components/SshModal';
 import { desktop, passwordDenied, sshWindow, storagePrefix, type SshConnection } from './ssh';
 import { WorkspaceRail } from './components/WorkspaceRail';
+import { ErrorDialog, ErrorToast } from './components/ErrorNotifications';
+import { emptyErrorHistory, errorHistory } from './errorHistory';
 import { UsageDialog } from './components/UsageDialog';
 import {
   clampNumber,
@@ -211,7 +213,11 @@ export const App: React.FC = () => {
   const [unreadByWsAndRoom, setUnreadByWsAndRoom] = useState<
     Record<string, Record<string, number>>
   >({});
-  const [toastError, setToastError] = useState<string | null>(null);
+  const [errors, dispatchError] = useReducer(errorHistory, emptyErrorHistory);
+  const reportError = useCallback((message: string, source?: string) => {
+    dispatchError({ type: 'add', notice: { message, source, time: Date.now() } });
+  }, []);
+  const openErrors = () => dispatchError({ type: 'open' });
   const [sidebarWidth, setSidebarWidth] = useState(() =>
     loadStoredNumber('airoom_sidebar_width', 256, 200, 480),
   );
@@ -649,7 +655,7 @@ export const App: React.FC = () => {
         if (!desktop && String(err).includes('Unauthorized')) {
           setRemoteAuthRequired(true);
         } else {
-          setToastError(String(err));
+          reportError(String(err));
         }
       }
     };
@@ -690,8 +696,11 @@ export const App: React.FC = () => {
         }
 
         if (ev.type === 'error') {
-          setToastError(ev.message);
-          setTimeout(() => setToastError(null), 5000);
+          const project = workspacesRef.current.find(w => w.id === ev.workspace_id)?.name;
+          const current = snapshotRef.current;
+          const room = current && current.workspace.id === ev.workspace_id
+            ? current.rooms.find(r => r.id === ev.room_id)?.name : undefined;
+          reportError(ev.message, [project, room].filter(Boolean).join(' · '));
           return;
         }
 
@@ -966,14 +975,13 @@ export const App: React.FC = () => {
       unlistenEvents?.();
       unlistenSwitch?.();
     };
-  }, [loadWorkspace, refreshPorts, bumpRoomUnread, activitySync, refreshAgentActivity, remoteAuthRequired, serialSync, bmadSync, restoreBmad]);
+  }, [loadWorkspace, refreshPorts, bumpRoomUnread, activitySync, refreshAgentActivity, remoteAuthRequired, serialSync, bmadSync, restoreBmad, reportError]);
 
   const t = getT(lang);
   const searchWorkspaceId = searchAllWorkspaces ? null : activeWorkspaceId;
   const showHistoryError = useCallback(() => {
-    setToastError(t.historyLoadFailed);
-    window.setTimeout(() => setToastError((error) => error === t.historyLoadFailed ? null : error), 5000);
-  }, [t]);
+    reportError(t.historyLoadFailed);
+  }, [reportError, t]);
   useEffect(() => {
     if (getDemoScene()) return;
     const q = searchQuery.trim();
@@ -1103,7 +1111,7 @@ export const App: React.FC = () => {
         const persisted = await api.reorderWorkspaces(orderedIds);
         setWorkspaces(persisted);
       } catch (err) {
-        setToastError(String(err));
+        reportError(String(err));
       }
     }
   };
@@ -1300,7 +1308,7 @@ export const App: React.FC = () => {
     try {
       await apply(getDemoScene() ? globalConfig : await api.getGlobalConfig());
     } catch (err) {
-      setToastError(String(err));
+      reportError(String(err));
     }
   };
 
@@ -1559,10 +1567,13 @@ export const App: React.FC = () => {
         </div>
       )}
       <div className="flex flex-1 min-h-0">
-      {toastError && (
-        <div className="fixed top-3 right-3 z-50 max-w-sm px-3.5 py-2 rounded-xl bg-rose-950/90 border border-rose-500/50 text-xs text-rose-200 shadow-xl">
-          {toastError}
-        </div>
+      {errors.unread > 0 && (
+        <ErrorToast key={errors.items[0].id} lang={lang} notice={errors.items[0]} onOpen={openErrors} />
+      )}
+      {errors.open && (
+        <ErrorDialog lang={lang} items={errors.items}
+          onClear={() => dispatchError({ type: 'clear' })}
+          onClose={() => dispatchError({ type: 'close' })} />
       )}
 
       {bmadNotice && bmadUpdates[bmadNotice.workspace_id]?.[bmadNotice.room_id]?.task_id === bmadNotice.task_id &&
@@ -1594,6 +1605,8 @@ export const App: React.FC = () => {
         onCycleWorkspaceColor={(id, color) => void handleCycleWorkspaceColor(id, color)}
         onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
         onToggleLanguage={() => void handleToggleLanguage()}
+        unreadErrors={errors.unread}
+        onOpenErrors={openErrors}
         onOpenUsage={() => setShowUsage(true)}
         onOpenSettings={() => void withCurrentConfig((cfg) => {
           setGlobalConfig(cfg);

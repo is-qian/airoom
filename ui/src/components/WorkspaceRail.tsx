@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderPlus, Gauge, Server, Languages, Palette, Settings, Trash2 } from 'lucide-react';
+import { Bell, FolderPlus, Gauge, Server, Languages, Palette, Settings, Trash2 } from 'lucide-react';
 import { getLocale, getT, type Lang } from '../i18n';
 import type { WorkspaceInfo } from '../types';
 
@@ -31,6 +31,8 @@ interface WorkspaceRailProps {
   onCycleWorkspaceColor: (workspaceId: string, nextColor: string) => void;
   onReorderWorkspaces: (orderedIds: string[]) => void;
   onToggleLanguage: () => void;
+  unreadErrors: number;
+  onOpenErrors: () => void;
   onOpenUsage: () => void;
   onOpenSettings: () => void;
 }
@@ -47,10 +49,13 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
   onCycleWorkspaceColor,
   onReorderWorkspaces,
   onToggleLanguage,
+  unreadErrors,
+  onOpenErrors,
   onOpenUsage,
   onOpenSettings,
 }) => {
   const t = getT(lang);
+  const errorLabel = unreadErrors > 0 ? t.unreadErrors(unreadErrors) : t.errorNotifications;
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -275,6 +280,22 @@ export const WorkspaceRail: React.FC<WorkspaceRailProps> = ({
           </button>
         )}
       </div>
+
+      <button
+        type="button"
+        onClick={onOpenErrors}
+        title={errorLabel}
+        aria-label={errorLabel}
+        aria-haspopup="dialog"
+        className="relative w-10 h-10 shrink-0 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-rose-300 flex items-center justify-center border border-slate-800 transition-colors cursor-pointer"
+      >
+        <Bell className="w-5 h-5" />
+        {unreadErrors > 0 && (
+          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] px-1 rounded-full bg-rose-500 ring-2 ring-slate-950 text-white text-[10px] leading-[18px] font-bold">
+            {unreadErrors > 99 ? '99+' : unreadErrors}
+          </span>
+        )}
+      </button>
 
       <button
         type="button"

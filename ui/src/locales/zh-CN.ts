@@ -24,6 +24,14 @@ export const zhCnMessages: TranslationMessages = {
   addWorkspace: '打开新的本地项目目录',
   openSettings: '全局模型、API 与语言设置',
 
+  errorNotifications: '错误通知',
+  unreadErrors: (n) => `错误通知（${n} 条未读）`,
+  viewErrors: '查看全部错误',
+  noErrors: '暂无错误通知',
+  clearErrors: '清空记录',
+  errorHistoryHint: (n) => `仅保留当前窗口最近 ${n} 条报错，刷新或关闭后清除。`,
+  errorCopyFailed: '复制失败，请手动选择文本复制。',
+
   // Sidebar
   noWorkspace: '未选择项目',
   searchPlaceholder: '搜索历史对话或发送者',

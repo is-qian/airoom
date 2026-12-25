@@ -31,6 +31,7 @@ import { TransferDialog } from './TransferDialog';
 import { BmadTaskCard } from './BmadTaskCard';
 import { parseTaskBrief } from '../taskBrief';
 import { BmadPanel, formatBmadReport } from './BmadPanel';
+import { copyTextToClipboard } from '../clipboard';
 import { api } from '../api';
 import { getT, type Lang } from '../i18n';
 import { InputHistory } from '../inputHistory';
@@ -74,32 +75,6 @@ const MAX_FULL_QUOTE_CHARS = 800;
 
 function roomDisplayName(room: Room): string {
   return room.kind === 'dm' ? room.name.replace(/ \((?:私聊|DM)\)$/, '') : room.name;
-}
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (!text) return false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below handles insecure HTTP origins (e.g. LAN web mode)
-  }
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.setAttribute('readonly', '');
-  textarea.style.position = 'fixed';
-  textarea.style.left = '-9999px';
-  document.body.appendChild(textarea);
-  textarea.select();
-  let ok = false;
-  try {
-    ok = document.execCommand('copy');
-  } finally {
-    document.body.removeChild(textarea);
-  }
-  return ok;
 }
 
 function formatQuotedSnippet(

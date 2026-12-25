@@ -24,6 +24,14 @@ export const enMessages: TranslationMessages = {
   addWorkspace: 'Open local project directory',
   openSettings: 'Global models, API & language settings',
 
+  errorNotifications: 'Error notifications',
+  unreadErrors: (n) => `Error notifications (${n} unread)`,
+  viewErrors: 'View all errors',
+  noErrors: 'No error notifications',
+  clearErrors: 'Clear history',
+  errorHistoryHint: (n) => `The last ${n} errors are kept until you refresh or close this window.`,
+  errorCopyFailed: 'Copy failed. Select the text to copy it manually.',
+
   // Sidebar
   noWorkspace: 'No project selected',
   searchPlaceholder: 'Search chat history or senders',

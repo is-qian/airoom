@@ -24,6 +24,14 @@ export interface TranslationMessages {
   addWorkspace: string;
   openSettings: string;
 
+  errorNotifications: string;
+  unreadErrors: (n: number) => string;
+  viewErrors: string;
+  noErrors: string;
+  clearErrors: string;
+  errorHistoryHint: (n: number) => string;
+  errorCopyFailed: string;
+
   // Sidebar
   noWorkspace: string;
   searchPlaceholder: string;
