@@ -1,0 +1,635 @@
+use super::*;
+use crate::config::ConfigStore;
+use crate::error::{AiRoomError, AiRoomError::InvalidInput, Result};
+use crate::models::WorkspaceInfo;
+use crate::runtime::AppRuntime;
+use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
+use std::io::{self, Read, Write};
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum SkillRequest {
+    List,
+    Read {
+        id: String,
+    },
+    Save {
+        raw: String,
+        previous: Option<SkillFile>,
+    },
+    Delete {
+        previous: SkillFile,
+    },
+    Import {
+        path: PathBuf,
+    },
+    Export {
+        id: String,
+        path: PathBuf,
+    },
+    AddRoot {
+        path: PathBuf,
+    },
+    RemoveRoot {
+        path: PathBuf,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SkillFile {
+    id: String,
+    raw: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+pub struct SkillBinding {
+    workspace_id: String,
+    workspace_name: String,
+    agent_id: String,
+    agent_name: String,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum SkillResponse {
+    File(SkillFile),
+    Library {
+        skills: Vec<SkillDefinition>,
+        roots: Vec<PathBuf>,
+        external: HashMap<String, PathBuf>,
+        bindings: HashMap<String, Vec<SkillBinding>>,
+        warnings: Vec<String>,
+        selected: Option<String>,
+    },
+}
+
+pub(super) fn roots(global: &Path) -> Result<Vec<PathBuf>> {
+    match fs::read(global.join("skill-roots.json")) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+pub(super) fn directory(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "需要普通目录 / Expected a directory, not a link",
+        ))
+    }
+}
+
+fn selected_dir(path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(InvalidInput(
+            "请选择绝对路径 / Select an absolute path".into(),
+        ));
+    }
+    directory(path)?;
+    Ok(path.canonicalize()?)
+}
+
+pub(super) fn document(dir: &Path) -> Result<String> {
+    directory(dir)?;
+    let path = dir.join("SKILL.md");
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err(InvalidInput(
+            "SKILL.md 必须是普通文件 / Expected a regular SKILL.md file".into(),
+        ));
+    }
+    let mut raw = String::new();
+    fs::File::open(path)?
+        .take(MAX_SKILL_BYTES + 1)
+        .read_to_string(&mut raw)?;
+    check_size(&raw)?;
+    Ok(raw)
+}
+
+fn check_size(raw: &str) -> Result<()> {
+    if raw.len() as u64 > MAX_SKILL_BYTES {
+        return Err(InvalidInput(
+            "SKILL.md 超过 256 KB / File exceeds 256 KB".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn require_free(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+        Ok(_) => Err(InvalidInput(
+            "目标已存在 / Destination already exists".into(),
+        )),
+    }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    tmp.write_all(bytes)?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn copy_tree(src: &Path, dest: &Path, depth: usize, budget: &mut (usize, u64)) -> Result<()> {
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let meta = fs::symlink_metadata(entry.path())?;
+        if depth > 16 || budget.0 == 0 || meta.len() > budget.1 {
+            return Err(InvalidInput(
+                "技能目录过大 / Skill exceeds 16 levels, 2048 entries or 64 MiB".into(),
+            ));
+        }
+        budget.0 -= 1;
+        budget.1 -= meta.len();
+        let target = dest.join(entry.file_name());
+        if meta.is_dir() {
+            fs::create_dir(&target)?;
+            copy_tree(&entry.path(), &target, depth + 1, budget)?;
+        } else if meta.is_file() {
+            fs::copy(entry.path(), target)?;
+        } else {
+            return Err(InvalidInput(
+                "不支持链接或特殊文件 / Links and special files are not supported".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn trash_path(global: &Path, id: &str) -> Result<PathBuf> {
+    let trash = global.join("skills-trash");
+    fs::create_dir_all(&trash)?;
+    directory(&trash)?;
+    Ok(trash.join(format!("{id}-{}", uuid::Uuid::new_v4())))
+}
+
+fn install(
+    parent: &Path,
+    id: &str,
+    raw: &str,
+    source: Option<&Path>,
+) -> Result<()> {
+    let dest = parent.join(id);
+    require_free(&dest)?;
+    if source.is_some_and(|dir| parent.starts_with(dir)) {
+        return Err(InvalidInput(
+            "目标不能位于源目录内 / Cannot copy into the source folder".into(),
+        ));
+    }
+    let stage = tempfile::tempdir_in(parent)?;
+    if let Some(dir) = source {
+        copy_tree(dir, stage.path(), 1, &mut (2048, 64 * 1024 * 1024))?;
+        if document(stage.path())? != raw {
+            return Err(stale());
+        }
+    } else {
+        fs::write(stage.path().join("SKILL.md"), raw)?;
+    }
+    fs::rename(stage.path(), &dest)?;
+    Ok(())
+}
+
+fn stale() -> AiRoomError {
+    InvalidInput("文件已变化，请刷新 / File changed. Refresh and retry.".into())
+}
+
+fn workspace_bindings(
+    db: &Connection,
+    ws: &WorkspaceInfo,
+) -> Result<Vec<(SkillBinding, Vec<String>)>> {
+    let mut stmt = db.prepare("SELECT id, name, skill_ids_json FROM agents ORDER BY name, id")?;
+    let mut rows = stmt.query([])?;
+    let mut agents = Vec::new();
+    while let Some(row) = rows.next()? {
+        let binding = SkillBinding {
+            workspace_id: ws.id.clone(),
+            workspace_name: ws.name.clone(),
+            agent_id: row.get(0)?,
+            agent_name: row.get(1)?,
+        };
+        agents.push((binding, serde_json::from_str(&row.get::<_, String>(2)?)?));
+    }
+    Ok(agents)
+}
+
+fn check_file(root: &Path, previous: &SkillFile) -> Result<PathBuf> {
+    validate_skill_id(&previous.id).map_err(InvalidInput)?;
+    directory(root)?;
+    let dir = root.join(&previous.id);
+    if document(&dir)? != previous.raw {
+        return Err(stale());
+    }
+    Ok(dir)
+}
+
+impl SkillCatalog {
+    fn file(&self, root: &Path, id: &str) -> Result<(String, Option<PathBuf>)> {
+        validate_skill_id(id).map_err(InvalidInput)?;
+        let skill = self
+            .skills()
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| AiRoomError::NotFound(id.into()))?;
+        if skill.source == SkillSource::BuiltIn {
+            let raw = BUILTIN_SKILLS.iter().find(|(key, _)| *key == id).unwrap().1;
+            return Ok((raw.to_string(), None));
+        }
+        let parent = self.external.get(id).map_or(root, PathBuf::as_path);
+        directory(parent)?;
+        let dir = parent.join(id);
+        Ok((document(&dir)?, Some(dir.canonicalize()?)))
+    }
+
+    fn check_new(&self, id: &str) -> Result<()> {
+        if self.skills().iter().any(|s| s.id == id) {
+            return Err(InvalidInput(format!(
+                "技能已存在 / Skill already exists: {id}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl AppRuntime {
+    pub async fn manage_skills(
+        self: &std::sync::Arc<Self>,
+        request: SkillRequest,
+    ) -> Result<SkillResponse> {
+        let runtime = self.clone();
+        tokio::task::spawn_blocking(move || runtime.skill_request(request))
+            .await
+            .map_err(|e| AiRoomError::Other(e.to_string()))?
+    }
+
+    fn skill_request(&self, request: SkillRequest) -> Result<SkillResponse> {
+        let global = self.global_dir();
+        let lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(global.join("skills.lock"))?;
+        lock.lock()?;
+        let root = global.join("skills");
+        if let SkillRequest::Read { id } = request {
+            let (raw, _) = SkillCatalog::load(global).file(&root, &id)?;
+            return Ok(SkillResponse::File(SkillFile { id, raw }));
+        }
+        let mut paths = roots(global)?;
+        let workspaces = self.list_workspaces()?;
+        let mut catalog = SkillCatalog::load(global);
+        let mut bindings: HashMap<String, Vec<SkillBinding>> = HashMap::new();
+        let mut warnings = Vec::new();
+        for ws in workspaces {
+            let db = Connection::open_with_flags(
+                ConfigStore::workspace_db_path(&ws.path),
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            );
+            match db
+                .map_err(AiRoomError::from)
+                .and_then(|db| workspace_bindings(&db, &ws))
+            {
+                Ok(agents) => {
+                    for (member, ids) in agents {
+                        for id in ids.into_iter().collect::<HashSet<_>>() {
+                            bindings.entry(id).or_default().push(member.clone());
+                        }
+                    }
+                }
+                Err(_) => warnings.push(format!(
+                    "无法检查员工绑定 / Could not check bindings: {}",
+                    ws.name
+                )),
+            }
+        }
+        let ensure_root = || -> Result<PathBuf> {
+            fs::create_dir_all(&root)?;
+            selected_dir(&root)
+        };
+        let mut selected = None;
+        let mut changed = true;
+        match request {
+            SkillRequest::List => changed = false,
+            SkillRequest::Read { .. } => unreachable!(),
+            SkillRequest::Delete { previous } => {
+                if !warnings.is_empty() {
+                    return Err(InvalidInput(warnings.join(" / ")));
+                }
+                if bindings.contains_key(&previous.id) {
+                    return Err(InvalidInput("请先解除员工绑定 / Unbind this skill before deleting it".into()));
+                }
+                let dir = check_file(&root, &previous)?;
+                fs::rename(dir, trash_path(global, &previous.id)?)?;
+            }
+            SkillRequest::Save { raw, previous } => {
+                check_size(&raw)?;
+                let id = parse_raw(&raw).map_err(InvalidInput)?.0.name;
+                if let Some(previous) = previous {
+                    let rename = previous.id != id;
+                    let dir = check_file(&root, &previous)?;
+                    let dest = root.join(&id);
+                    if rename {
+                        if bindings.contains_key(&previous.id) {
+                            return Err(InvalidInput(
+                                "改名前请先解除员工绑定 / Unbind this skill before renaming it"
+                                    .into(),
+                            ));
+                        }
+                        catalog.check_new(&id)?;
+                        require_free(&dest)?;
+                        fs::rename(&dir, &dest)?;
+                    }
+                    if let Err(err) = write_file(&dest.join("SKILL.md"), raw.as_bytes()) {
+                        if rename {
+                            fs::rename(dest, dir)?;
+                        }
+                        return Err(err);
+                    }
+                } else {
+                    catalog.check_new(&id)?;
+                    install(&ensure_root()?, &id, &raw, None)?;
+                }
+                selected = Some(id);
+            }
+            SkillRequest::Import { path } => {
+                let source = selected_dir(&path)?;
+                let raw = document(&source)?;
+                let id = parse_raw(&raw).map_err(InvalidInput)?.0.name;
+                catalog.check_new(&id)?;
+                install(&ensure_root()?, &id, &raw, Some(&source))?;
+                selected = Some(id);
+            }
+            SkillRequest::Export { id, path } => {
+                let target = selected_dir(&path)?;
+                if root.canonicalize().is_ok_and(|dir| target.starts_with(dir))
+                    || paths.iter().any(|dir| target.starts_with(dir))
+                {
+                    return Err(InvalidInput(
+                        "请选择技能库外的目录 / Export outside the library".into(),
+                    ));
+                }
+                let (raw, source) = catalog.file(&root, &id)?;
+                parse_document(&id, &raw).map_err(InvalidInput)?;
+                install(&target, &id, &raw, source.as_deref())?;
+                changed = false;
+            }
+            SkillRequest::AddRoot { path } => {
+                let source = selected_dir(&path)?;
+                if paths.contains(&source) || root.canonicalize().is_ok_and(|p| p == source) {
+                    return Err(InvalidInput("目录已添加 / Directory already listed".into()));
+                }
+                if !fs::read_dir(&source)?.flatten().any(|e| {
+                    !e.file_name().to_string_lossy().starts_with('.')
+                        && e.file_type().is_ok_and(|t| t.is_dir())
+                        && fs::symlink_metadata(e.path().join("SKILL.md"))
+                            .is_ok_and(|m| m.is_file())
+                }) {
+                    return Err(InvalidInput("请选择包含技能子目录的文件夹 / Select a folder containing skill directories".into()));
+                }
+                paths.push(source);
+                write_file(
+                    &global.join("skill-roots.json"),
+                    &serde_json::to_vec(&paths)?,
+                )?;
+            }
+            SkillRequest::RemoveRoot { path } => {
+                if catalog
+                    .external
+                    .iter()
+                    .any(|(id, p)| p == &path && bindings.contains_key(id))
+                {
+                    return Err(InvalidInput(
+                        "请先解除该目录的员工绑定 / Unbind skills from this directory first".into(),
+                    ));
+                }
+                paths.retain(|p| p != &path);
+                write_file(
+                    &global.join("skill-roots.json"),
+                    &serde_json::to_vec(&paths)?,
+                )?;
+            }
+        }
+        if changed {
+            catalog = SkillCatalog::load(global);
+        }
+        warnings.extend(catalog.warnings);
+        Ok(SkillResponse::Library {
+            skills: catalog.skills,
+            roots: paths,
+            external: catalog.external,
+            bindings,
+            warnings,
+            selected,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SkillRequest::*;
+
+    fn app(temp: &tempfile::TempDir) -> AppRuntime {
+        AppRuntime::with_config_store(
+            ConfigStore::with_global_dir(temp.path().join("global")).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn raw(name: &str) -> String {
+        format!(
+            "---\nname: {name}\ndescription: Example\nmetadata: {{label: test}}\n---\nOriginal\n"
+        )
+    }
+
+    fn file(id: &str) -> SkillFile {
+        SkillFile {
+            id: id.into(),
+            raw: raw(id),
+        }
+    }
+
+    fn create(id: &str) -> SkillRequest {
+        Save {
+            raw: raw(id),
+            previous: None,
+        }
+    }
+
+    #[test]
+    fn validates_before_writing_and_rejects_stale_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = app(&tmp);
+        for id in ["../outside", "bad--name", "code-review"] {
+            assert!(rt.skill_request(create(id)).is_err());
+        }
+        assert!(rt
+            .skill_request(Save {
+                raw: "x".repeat(MAX_SKILL_BYTES as usize + 1),
+                previous: None
+            })
+            .is_err());
+        rt.skill_request(create("example")).unwrap();
+        assert!(rt.skill_request(create("example")).is_err());
+        let updated = raw("example").replace("Original", "Changed");
+        rt.skill_request(Save {
+            raw: updated.clone(),
+            previous: Some(file("example")),
+        })
+        .unwrap();
+        assert!(rt
+            .skill_request(Save {
+                raw: raw("old"),
+                previous: Some(file("example"))
+            })
+            .is_err());
+        assert!(rt
+            .skill_request(Delete {
+                previous: file("example")
+            })
+            .is_err());
+        let SkillResponse::File(saved) = rt
+            .skill_request(SkillRequest::Read {
+                id: "example".into(),
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(saved.raw, updated);
+        assert!(SkillCatalog::load(rt.global_dir())
+            .render_for(&["example".into()])
+            .contains("Changed"));
+    }
+
+    #[test]
+    fn import_rename_export_and_trash_keep_companion_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = app(&tmp);
+        let src = tmp.path().join("incoming");
+        fs::create_dir_all(src.join("references")).unwrap();
+        fs::write(src.join("SKILL.md"), raw("example")).unwrap();
+        fs::write(src.join("references/notes.md"), "notes").unwrap();
+        rt.skill_request(Import {
+            path: src.clone(),
+        })
+        .unwrap();
+        rt.skill_request(Save {
+            previous: Some(file("example")),
+            raw: raw("renamed"),
+        })
+        .unwrap();
+        let export = || Export {
+            id: "renamed".into(),
+            path: tmp.path().to_owned(),
+        };
+        rt.skill_request(export()).unwrap();
+        assert!(rt.skill_request(export()).is_err());
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("renamed/references/notes.md")).unwrap(),
+            "notes"
+        );
+        rt.skill_request(Delete {
+            previous: file("renamed"),
+        })
+        .unwrap();
+        assert!(!rt.global_dir().join("skills/renamed").exists());
+        assert_eq!(document(&src).unwrap(), raw("example"));
+        let trash = fs::read_dir(rt.global_dir().join("skills-trash"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(trash.path().join("references/notes.md").is_file());
+    }
+
+    #[test]
+    fn external_skills_are_live_read_only_and_do_not_shadow_local_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = app(&tmp);
+        let path = tmp.path().join("linked");
+        for id in ["shared", "code-review", "custom"] {
+            fs::create_dir_all(path.join(id)).unwrap();
+            fs::write(path.join(id).join("SKILL.md"), raw(id)).unwrap();
+        }
+        rt.skill_request(create("custom")).unwrap();
+        let SkillResponse::Library {
+            external, warnings, ..
+        } = rt.skill_request(AddRoot { path: path.clone() }).unwrap()
+        else {
+            panic!()
+        };
+        assert!(rt
+            .skill_request(Export {
+                id: "test-design".into(),
+                path: path.clone()
+            })
+            .is_err());
+        assert_eq!(external.len(), 1);
+        assert!(external.contains_key("shared"));
+        assert_eq!(warnings.len(), 2);
+        assert!(rt
+            .skill_request(Delete {
+                previous: file("shared")
+            })
+            .is_err());
+        assert!(rt.skill_request(create("shared")).is_err());
+        fs::write(
+            path.join("shared/SKILL.md"),
+            raw("shared").replace("Original", "Updated"),
+        )
+        .unwrap();
+        assert!(SkillCatalog::load(rt.global_dir())
+            .render_for(&["shared".into()])
+            .contains("Updated"));
+        rt.skill_request(RemoveRoot {
+            path: path.canonicalize().unwrap(),
+        })
+        .unwrap();
+        assert!(path.join("shared/SKILL.md").is_file());
+        assert!(!SkillCatalog::load(rt.global_dir())
+            .skills()
+            .iter()
+            .any(|s| s.id == "shared"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_never_imported_or_edited() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = app(&tmp);
+        let src = tmp.path().join("incoming");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("SKILL.md"), raw("example")).unwrap();
+        symlink(tmp.path(), src.join("references")).unwrap();
+        assert!(rt
+            .skill_request(Import {
+                path: src.clone(),
+            })
+            .is_err());
+        let dest = rt.global_dir().join("skills/example");
+        assert!(!dest.exists());
+        rt.skill_request(create("example")).unwrap();
+        rt.skill_request(Delete {
+            previous: file("example"),
+        })
+        .unwrap();
+        symlink(&src, dest).unwrap();
+        assert!(rt
+            .skill_request(Save {
+                raw: raw("example") + "New",
+                previous: Some(file("example"))
+            })
+            .is_err());
+        assert!(rt
+            .skill_request(Delete {
+                previous: file("example")
+            })
+            .is_err());
+        assert_eq!(document(&src).unwrap(), raw("example"));
+    }
+}

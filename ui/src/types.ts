@@ -34,7 +34,36 @@ export interface AgentTemplate {
   require_approval_for_write: boolean;
 }
 
-export type SkillSource = 'built_in' | 'global';
+export type SkillSource = 'built_in' | 'global' | 'external';
+
+export interface SkillFile {
+  id: string;
+  raw: string;
+}
+
+export interface SkillBinding {
+  workspace_id: string;
+  workspace_name: string;
+  agent_id: string;
+  agent_name: string;
+}
+
+export type SkillRequest =
+  | { action: 'list' }
+  | { action: 'save'; raw: string; previous?: SkillFile }
+  | { action: 'delete'; previous: SkillFile }
+  | { action: 'import'; path: string }
+  | { action: 'add_root' | 'remove_root'; path: string }
+  | { action: 'export'; id: string; path: string };
+
+export interface SkillLibrary {
+  skills: SkillDefinition[];
+  roots: string[];
+  external: Record<string, string>;
+  bindings: Record<string, SkillBinding[]>;
+  warnings: string[];
+  selected: string | null;
+}
 
 export interface SkillDefinition {
   id: string;

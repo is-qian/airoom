@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowUpCircle,
+  BookOpen,
+  ChevronRight,
   Check,
   Copy,
   Download,
@@ -17,6 +19,7 @@ import { sshWindow } from '../ssh';
 import { api, isTauriEnv, setRemoteToken } from '../api';
 import { hardwareRole, suggestedHardwareRole } from '../engineeringRoles';
 import { useExtensions } from '../extensions';
+import { SkillManager } from './SkillManager';
 import { ExtensionSkills } from './ExtensionSkills';
 import { getDemoScene } from '../demoData';
 import { ModelInput } from './ModelInput';
@@ -614,7 +617,7 @@ export const AgentModal: React.FC<{
                       <span className="flex flex-wrap items-center gap-1.5 text-slate-200">
                         <code>{skill.id}</code>
                         <span className="text-[10px] text-slate-500">
-                          {skill.source === 'built_in' ? t.skillSourceBuiltIn : t.skillSourceGlobal}
+                          {skill.source === 'built_in' ? t.skillSourceBuiltIn : skill.source === 'external' ? t.skillSourceExternal : t.skillSourceGlobal}
                         </span>
                       </span>
                       {skill.error ? (
@@ -977,6 +980,7 @@ export const SettingsModal: React.FC<{
   workspaces?: WorkspaceInfo[];
   activeWorkspaceId?: string | null;
   activeRooms?: Room[];
+  onSkillsChange: (skills: SkillDefinition[]) => void;
   onClose: () => void;
   onSave: (config: GlobalConfig) => Promise<void>;
 }> = ({
@@ -985,9 +989,11 @@ export const SettingsModal: React.FC<{
   workspaces = [],
   activeWorkspaceId = null,
   activeRooms = [],
+  onSkillsChange,
   onClose,
   onSave,
 }) => {
+  const [manageSkills, setManageSkills] = useState(false);
   const [language, setLanguage] = useState<Lang>(normalizeLang(config.language ?? lang));
   const t = getT(language);
   const [providers, setProviders] = useState<ProviderConfig[]>(config.providers);
@@ -1325,6 +1331,11 @@ export const SettingsModal: React.FC<{
     }
   };
 
+  if (manageSkills) {
+    return <SkillManager lang={language} onClose={() => setManageSkills(false)}
+      onChange={onSkillsChange} DirectoryPicker={RemoteDirModal} />;
+  }
+
   return (
     <ModalShell title={t.settingsTitle} onClose={onClose}>
       <form onSubmit={(e) => void handleSave(e)} className="space-y-3 text-xs">
@@ -1345,6 +1356,13 @@ export const SettingsModal: React.FC<{
           </div>
           <p className="text-[11px] text-slate-400">{t.interfaceLangDesc}</p>
         </div>
+
+        <button type="button" onClick={() => setManageSkills(true)}
+          className="w-full flex items-center gap-2 p-3 rounded-xl bg-slate-950 border border-slate-800 hover:border-blue-500 text-slate-200 font-semibold cursor-pointer">
+          <BookOpen className="size-4 text-blue-400" />
+          {t.skillManager}
+          <ChevronRight className="size-4 ml-auto text-slate-400" />
+        </button>
 
         {!sshWindow && <>
         {isTauriEnv() ? (
@@ -2132,9 +2150,12 @@ export const ModalShell: React.FC<{
 
 export const RemoteDirModal: React.FC<{
   lang: Lang;
+  title?: string;
+  selectLabel?: string;
+  includeHidden?: boolean;
   onClose: () => void;
   onSelectPath: (path: string) => Promise<void>;
-}> = ({ lang, onClose, onSelectPath }) => {
+}> = ({ lang, title, selectLabel, includeHidden, onClose, onSelectPath }) => {
   const t = getT(lang);
   const [pathInput, setPathInput] = useState('');
   const [parentPath, setParentPath] = useState<string | null>(null);
@@ -2147,7 +2168,7 @@ export const RemoteDirModal: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const res = await api.browseRemoteDirs(target);
+      const res = await api.browseRemoteDirs(target, includeHidden);
       setPathInput(res.path);
       setParentPath(res.parent);
       setDirs(res.dirs);
@@ -2178,7 +2199,7 @@ export const RemoteDirModal: React.FC<{
   };
 
   return (
-    <ModalShell title={t.remoteDirTitle} onClose={onClose}>
+    <ModalShell title={title ?? t.remoteDirTitle} onClose={onClose}>
       <form onSubmit={(e) => void handleOpen(e)} className="space-y-3 text-xs">
         <div>
           <label className="block text-slate-300 mb-1">{t.remoteDirPathLabel}</label>
@@ -2240,7 +2261,7 @@ export const RemoteDirModal: React.FC<{
             disabled={opening || !pathInput.trim()}
             className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer"
           >
-            {opening ? t.saving : t.remoteDirOpenBtn}
+            {opening ? t.saving : selectLabel ?? t.remoteDirOpenBtn}
           </button>
         </div>
       </form>

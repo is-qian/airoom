@@ -1863,6 +1863,7 @@ export const App: React.FC = () => {
           workspaces={workspaces}
           activeWorkspaceId={activeWorkspaceId}
           activeRooms={snapshot?.rooms ?? []}
+          onSkillsChange={skills => setSnapshot(prev => prev ? { ...prev, available_skills: skills } : prev)}
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}
         />

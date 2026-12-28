@@ -34,6 +34,9 @@ import type {
   SendImageInput,
   SerialPortInfo,
   SerialSessionStatus,
+  SkillFile,
+  SkillLibrary,
+  SkillRequest,
   TerminalStatus,
   UpdateCheckResult,
   UploadProjectFileInput,
@@ -118,6 +121,12 @@ function qs(params: Record<string, string | number | null | undefined>): string 
   }
   const s = sp.toString();
   return s ? `?${s}` : '';
+}
+
+function skillRequest<T>(request: SkillRequest | { action: 'read'; id: string }) {
+  return isTauriEnv()
+    ? invoke<T>('manage_skills', { request })
+    : apiFetch<T>('/api/skills', { method: 'POST', body: JSON.stringify(request) });
 }
 
 export const api = {
@@ -330,6 +339,9 @@ export const api = {
           method: 'POST',
           body: JSON.stringify({ ordered_ids: orderedIds }),
         }),
+
+  readSkill: (id: string) => skillRequest<SkillFile>({ action: 'read', id }),
+  manageSkills: (request: SkillRequest) => skillRequest<SkillLibrary>(request),
 
   getAgentTemplates: (language: string) =>
     isTauriEnv()
@@ -863,8 +875,8 @@ export const api = {
       return false;
     }
   },
-  browseRemoteDirs: (path?: string) =>
-    apiFetch<RemoteDirListing>(`/api/fs/list${qs({ path })}`),
+  browseRemoteDirs: (path?: string, includeHidden = false) =>
+    apiFetch<RemoteDirListing>(`/api/fs/list${qs({ path, hidden: includeHidden ? 1 : undefined })}`),
 
   pickDirectory: async (
     title = 'Select local project directory as workspace',

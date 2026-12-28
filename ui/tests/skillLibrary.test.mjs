@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { libraryItems, newDocument } from '../src/skillLibrary.ts';
+
+test('skill metadata is quoted without changing Markdown', () => {
+  const description = 'Review: "draft" #1\n---';
+  const raw = newDocument(' review ', description, '## Notes\n\n- Check');
+  assert.equal(raw.split('\n')[1], 'name: "review"');
+  assert.equal(JSON.parse(raw.split('\n')[2].slice(13)), description);
+  assert.ok(raw.endsWith('---\n\n## Notes\n\n- Check\n'));
+});
+
+test('custom, external and extension skills show only their direct bindings', () => {
+  const library = {
+    skills: [{ id: 'base', source: 'built_in' }, { id: 'constructor', source: 'global' },
+      { id: 'extra', source: 'external' }],
+    bindings: {
+      base: [{ workspace_name: 'A', agent_name: 'Member' }],
+      'plugin:base': [{ workspace_name: 'B', agent_name: 'Member' }],
+      '!plugin:base': [{ workspace_name: 'C', agent_name: 'Member' }],
+    },
+  };
+  const items = libraryItems(library, [{ id: 'plugin:base', bind: ['base'] }]);
+  assert.deepEqual(items.map(s => [s.source, s.members]), [
+    ['global', []], ['external', []], ['built_in', ['A · Member']], ['plugin', ['B · Member']],
+  ]);
+});

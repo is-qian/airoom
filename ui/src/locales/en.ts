@@ -22,7 +22,7 @@ export const enMessages: TranslationMessages = {
   cycleColor: 'Cycle workspace color',
   removeWorkspace: 'Remove workspace from list (keeps local files)',
   addWorkspace: 'Open local project directory',
-  openSettings: 'Global models, API & language settings',
+  openSettings: 'Global settings',
 
   errorNotifications: 'Error notifications',
   unreadErrors: (n) => `Error notifications (${n} unread)`,
@@ -443,7 +443,9 @@ export const enMessages: TranslationMessages = {
   systemPromptLabel: 'System Prompt / Persona',
   skillsLabel: 'Bound Skills',
   skillSourceBuiltIn: 'Built-in',
-  skillSourceGlobal: 'Global override',
+  skillSourceGlobal: 'Custom',
+  skillSourceExternal: 'External',
+  skillManager: 'Skill manager',
   skillLoadError: 'Load failed',
   skillMissing: 'Missing skill',
   noSkillsAvailable: 'No skills available',
@@ -469,7 +471,7 @@ export const enMessages: TranslationMessages = {
   selectMembersLabel: 'Select AI Members',
   saveGroupBtn: 'Save Group',
   createGroupBtn: 'Create Group',
-  settingsTitle: 'Global Models, API & Language Settings',
+  settingsTitle: 'Global settings',
   interfaceLangLabel: 'Interface Language',
   interfaceLangDesc:
     'English is the default. New workspaces use the selected language for default agents, prompts, and channels.',

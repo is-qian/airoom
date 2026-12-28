@@ -363,6 +363,14 @@ fn get_agent_templates(language: String) -> Vec<AgentTemplate> {
 }
 
 #[tauri::command]
+async fn manage_skills(
+    state: State<'_, DesktopState>,
+    request: airoom_core::skills::SkillRequest,
+) -> Result<airoom_core::skills::SkillResponse, String> {
+    state.runtime.manage_skills(request).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn account_quota(
     state: State<'_, DesktopState>,
     provider_id: String,
@@ -1312,6 +1320,7 @@ fn main() {
             set_workspace_color,
             reorder_workspaces,
             get_agent_templates,
+            manage_skills,
             account_quota,
             list_provider_models,
             get_global_config,
