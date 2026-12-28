@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowUpCircle,
+  ChevronRight,
   Check,
   Copy,
   Download,
@@ -1717,12 +1718,28 @@ export const SettingsModal: React.FC<{
         </div>
         </>}
 
-        <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-semibold text-slate-200">
-              <MessageSquare className="w-3.5 h-3.5 text-sky-400" />
-              <span>{t.feishuSectionTitle}</span>
-            </div>
+        <details className="group/feishu px-3 rounded-xl bg-slate-950 border border-slate-800 hover:border-blue-500 open:pb-3 open:space-y-2.5">
+          <summary className="flex items-center gap-2 -mx-3 p-3 group-open/feishu:pb-0 font-semibold text-slate-200 cursor-pointer [&::-webkit-details-marker]:hidden">
+            <MessageSquare className="size-4 text-sky-400" />
+            <span>{t.feishuSectionTitle}</span>
+            <ChevronRight className="size-4 ml-auto text-slate-400 group-open/feishu:rotate-90" />
+          </summary>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label={t.feishuSectionTitle}
+              value={botIndex}
+              onChange={(e) => selectBot(Number(e.target.value))}
+              className="flex-1 basis-40 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100"
+            >
+              {bots.map((bot, i) => {
+                const st = statusFor(bot);
+                return (
+                  <option key={i} value={i}>
+                    {i + 1}. {st?.bot_name ? st.bot_name + ' · ' : ''}{bot.app_id || t.feishuNewBot} · {botState(bot, st)}
+                  </option>
+                );
+              })}
+            </select>
             <button
               type="button"
               disabled={ids.includes('')}
@@ -1734,23 +1751,6 @@ export const SettingsModal: React.FC<{
             >
               <Plus className="w-3.5 h-3.5" /> {t.feishuAddBot}
             </button>
-          </div>
-          <div className="flex items-center gap-2">
-            <select
-              aria-label={t.feishuSectionTitle}
-              value={botIndex}
-              onChange={(e) => selectBot(Number(e.target.value))}
-              className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100"
-            >
-              {bots.map((bot, i) => {
-                const st = statusFor(bot);
-                return (
-                  <option key={i} value={i}>
-                    {i + 1}. {st?.bot_name ? st.bot_name + ' · ' : ''}{bot.app_id || t.feishuNewBot} · {botState(bot, st)}
-                  </option>
-                );
-              })}
-            </select>
             {confirmRemove ? (
               <>
                 <button type="button" className="text-rose-300 cursor-pointer" onClick={removeBot}>
@@ -1990,7 +1990,7 @@ export const SettingsModal: React.FC<{
               {feishuError || feishuStatus?.last_error}
             </div>
           )}
-        </div>
+        </details>
 
         <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
           {providers.map((p, idx) => (
