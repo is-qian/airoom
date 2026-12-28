@@ -93,7 +93,7 @@ export function serialAccess(spec: BmadSpec, members: Agent[], providers: string
   const available = !!agent?.can_use_serial && providers.includes(agent.provider_id);
   const skill = stage === 'build' ? 'feature-implementation' : 'independent-testing';
   const specialist = agent && (roles[stage].test(agent.role) || agent.skill_ids.includes(skill));
-  const enabled = available && (spec[`${stage}_serial`] ?? !!specialist);
+  const enabled = available && (spec[`${stage}_serial`] ?? (!spec.extension && !!specialist));
   return { agent, available, enabled };
 }
 

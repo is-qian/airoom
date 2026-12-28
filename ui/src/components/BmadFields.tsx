@@ -17,6 +17,7 @@ export function bmadLabels(lang: string) {
 }
 
 interface Props {
+  children?: React.ReactNode;
   lang: string;
   members: Agent[];
   agents: Agent[];
@@ -25,7 +26,7 @@ interface Props {
   setEditing: (form: BmadSpec) => void;
 }
 
-export function BmadFields({ serialProviders, lang, members, agents, form, setEditing }: Props) {
+export function BmadFields({ children, serialProviders, lang, members, agents, form, setEditing }: Props) {
   const { tr, flows, labels } = bmadLabels(lang);
   const list = taskStages(form);
   const tester = list.indexOf('test');
@@ -62,6 +63,9 @@ export function BmadFields({ serialProviders, lang, members, agents, form, setEd
           setEditing({
             ...initialSpec(members, flow, form.goal), criteria: form.criteria,
             ...serialOptOuts(form),
+            ...(form.extension && { extension: {
+              ...form.extension, propose: flow !== 'review' && form.extension.propose, planning_access: false,
+            } }),
             auto_fix_limit: flow === 'review' ? 0 : form.auto_fix_limit,
           });
         }}>{flows[flow]}</button>)}
@@ -78,6 +82,7 @@ export function BmadFields({ serialProviders, lang, members, agents, form, setEd
       <textarea className={field} rows={3} placeholder={tr('设备重插后可收发数据\n主动关闭后不重连', 'One verifiable outcome per line')}
         value={form.criteria.join('\n')} onChange={e => setEditing({ ...form, criteria: e.target.value.split('\n') })} />
     </label>
+    {children}
     <section ref={team} className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <h4 className="font-medium">{tr('人员配置', 'Team assignments')}</h4>

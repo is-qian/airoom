@@ -43,7 +43,22 @@ type PanelModule = {
   }>;
 };
 type Panels = Record<string, PanelModule>;
+export interface SkillContribution {
+  checks?: string[];
+  id: string;
+  bind: string[];
+  description: string;
+  chat: boolean;
+  stages: string[];
+  tool?: string;
+}
 export type PluginInfo = {
+  bmad?: {
+    checks: string[];
+    skills: SkillContribution[];
+    team?: Record<string, string[]>;
+    tracks?: { id: string; title: string; titleZh: string; team: Record<string, string[]> }[];
+  };
   id: string;
   installed: boolean;
   enabled: boolean;
@@ -57,6 +72,8 @@ export type PluginInfo = {
   description?: string;
   remote: boolean;
 };
+export const ExtensionCatalog = createContext<PluginInfo[]>([]);
+export const useContributions = () => useContext(ExtensionCatalog).filter(p => p.enabled && p.bmad);
 export const ExtensionContext = createContext<Partial<Panels>>({});
 export const useExtensions = () => useContext(ExtensionContext);
 

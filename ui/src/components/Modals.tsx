@@ -17,6 +17,7 @@ import { sshWindow } from '../ssh';
 import { api, isTauriEnv, setRemoteToken } from '../api';
 import { hardwareRole, suggestedHardwareRole } from '../engineeringRoles';
 import { useExtensions } from '../extensions';
+import { ExtensionSkills } from './ExtensionSkills';
 import { getDemoScene } from '../demoData';
 import { ModelInput } from './ModelInput';
 import { FeishuBindings } from './FeishuBindings';
@@ -556,7 +557,7 @@ export const AgentModal: React.FC<{
 
         <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2">
           <div className="flex justify-between items-center text-slate-300 font-medium">
-            <span>{t.skillsLabel} ({skillIds.length})</span>
+            <span>{t.skillsLabel} ({skillIds.filter(id => !id.includes(':')).length})</span>
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input type="checkbox" checked={boundOnly} onChange={e => setBoundOnly(e.target.checked)} />
               {t.boundSkills}
@@ -629,8 +630,10 @@ export const AgentModal: React.FC<{
               })}
             </div>
           )}
+          <ExtensionSkills lang={lang} ids={skillIds} query={query} boundOnly={boundOnly}
+            onChange={ids => patchDraft({ skill_ids: ids })} />
           {skillIds
-            .filter((id) => !availableSkills.some((skill) => skill.id === id))
+            .filter((id) => !id.includes(':') && !availableSkills.some((skill) => skill.id === id))
             .map((id) => (
               <label key={id} className="flex items-center gap-2 text-[11px] text-amber-300">
                 <input

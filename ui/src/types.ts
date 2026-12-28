@@ -578,7 +578,37 @@ export type BmadFlow = 'feature' | 'fix' | 'review';
 export type ExtraStage = 'business' | 'product' | 'ui_design' | 'breakdown';
 export type BmadStage = ExtraStage | 'analyze' | 'design' | 'build' | 'test' | 'review';
 export type BmadStep = BmadStage | { specialist: number };
+export interface BmadLink {
+  plugin: string;
+  path: string;
+  revision: string;
+  inputs: string;
+  checks: string[];
+  propose: boolean;
+  planning_access: boolean;
+}
+export interface BmadRecord {
+  task_revision: number;
+  round: number;
+  stage: BmadStep;
+  member: string;
+  plugin: string;
+  version: string;
+  path: string;
+  revision: string;
+  checks: string[];
+  outcome: 'clear' | 'findings' | 'incomplete' | 'unavailable' | 'published';
+  result: {
+    project?: string;
+    revision?: string;
+    checkedAt?: string;
+    contextId?: string;
+    checks?: [string, string, number?][];
+    rows?: unknown[][];
+  };
+}
 export interface BmadSpec {
+  extension?: BmadLink;
   specialist_roles?: string[];
   specialist_positions?: number[];
   extras?: ExtraStage[];
@@ -594,6 +624,13 @@ export interface BmadSpec {
 }
 export type BmadTestWait = 'serial_access' | 'serial_not_opened' | 'serial_error' | 'device_evidence' | 'repeated';
 export interface BmadTask {
+  extension_state?: {
+    revision: string;
+    path: string;
+    round: number;
+    pending?: { plan: object; preview?: { id: string; generation: string } };
+  };
+  extension_records?: BmadRecord[];
   id: string;
   room_id: string;
   spec: BmadSpec;

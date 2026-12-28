@@ -1,4 +1,4 @@
-import { ExtensionContext, useExtensionState } from './extensions';
+import { ExtensionCatalog, ExtensionContext, useExtensionState } from './extensions';
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   api,
@@ -1549,6 +1549,7 @@ export const App: React.FC = () => {
   };
 
   return (
+    <ExtensionCatalog.Provider value={extensions.items}>
     <ExtensionContext.Provider value={extensions.loaded}>
     <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden relative">
       {sshWindow && (
@@ -1896,5 +1897,6 @@ export const App: React.FC = () => {
       </div>
     </div>
     </ExtensionContext.Provider>
+    </ExtensionCatalog.Provider>
   );
 };
