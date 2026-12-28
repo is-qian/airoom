@@ -39,6 +39,8 @@ Open a new folder and choose **General → BMAD → Feature**. Use the default M
 
 **Other starting points.** Choose **Quick fix** to go straight to implementation, independent testing and review. Use **Review** for a report on the current workspace. In a DM, right-click a message or highlighted text and choose **Hand off to group**. Check the destination, goal and criteria before creating the task. The workflow uses task data and handoffs, so include any essential context in the goal.
 
+[Link a KiCad design to BMAD](bmad-hardware.md) to match specialists, require independent checks and approve design copies.
+
 ## Connect your models
 
 Install and sign in to each CLI on the machine that will run the project. Open global settings to configure providers, then use the gear beside an agent to select its provider, model, skills and permissions. Choose a model available to your account. Reasoning levels vary by provider and model.

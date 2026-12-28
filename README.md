@@ -45,6 +45,8 @@ Open **Extensions** on the right to install **Terminal**, **Serial tools** or **
 
 Install online or import a signed archive offline. Each extension updates independently. Official plugins run on Linux x86_64 hosts. Hardware design also requires separate KiCad and CAD runtimes. [Installation guide](docs/guide.md#install) · [Plugin source and examples](https://github.com/is-qian/airoom-plugins)
 
+[Link a KiCad design to BMAD](docs/bmad-hardware.md) to match specialists, require independent checks and approve design copies.
+
 ## How a change moves through the room
 
 **Start with a conversation.** Ask Alice to check an assumption in private. Highlight the key part of her reply and turn it into a group task. For a quick discussion, agents can hand off with `@mentions`, respond only when called, or take turns in order.
