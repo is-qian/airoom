@@ -4,12 +4,12 @@ import { api, isTauriEnv } from '../api';
 import { useContributions } from '../extensions';
 import { getT, type Lang } from '../i18n';
 import { libraryItems, newDocument, skillBindings, type LibraryItem } from '../skillLibrary';
-import type { SkillDefinition, SkillFile, SkillLibrary, SkillRequest } from '../types';
+import type { SkillBinding, SkillDefinition, SkillFile, SkillLibrary, SkillRequest } from '../types';
 
 interface Props {
   lang: Lang;
   onClose: () => void;
-  onChange: (skills: SkillDefinition[]) => void;
+  onChange: (skills: SkillDefinition[], deletedId?: string) => void;
   DirectoryPicker: ComponentType<{
     lang: Lang; title: string; selectLabel: string; includeHidden: boolean; onClose: () => void; onSelectPath: (path: string) => Promise<void>;
   }>;
@@ -20,6 +20,7 @@ type Confirmation = {
   text: string;
   detail?: string;
   action?: string;
+  unbind?: SkillBinding[];
   run: () => void;
 };
 type Editor = { item: LibraryItem; file?: SkillFile } | 'new';
@@ -81,9 +82,9 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
     else onClose();
   }
 
-  function apply(next: SkillLibrary) {
+  function apply(next: SkillLibrary, deletedId?: string) {
     setLibrary(next);
-    onChange(next.skills);
+    onChange(next.skills, deletedId);
   }
 
   useEffect(() => {
@@ -105,18 +106,29 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
   }
 
   function requestDelete(previous: SkillFile) {
-    setConfirm({
-      text: tr(`删除技能「${previous.id}」？`, `Delete “${previous.id}”?`),
-      detail: tr('整个技能文件夹将移至回收目录。', 'The entire skill folder will move to trash.'),
-      action: t.delete,
-      run: () => void update({ action: 'delete', previous }),
+    void run(async () => {
+      const next = await api.manageSkills({ action: 'prepare_delete', previous });
+      apply(next);
+      const unbind = skillBindings(next, previous.id);
+      const current = libraryItems(next, []).find(skill => skill.id === previous.id);
+      if (!current || current.source !== 'global') throw new Error(tr('技能已变化，请返回列表刷新。', 'Skill changed. Refresh the list.'));
+      setEditor({ item: current, file: previous });
+      setConfirm({
+        text: tr(`删除技能「${previous.id}」？`, `Delete “${previous.id}”?`),
+        detail: unbind.length
+          ? tr('请勾选所有绑定的员工。确认后将解除这些绑定，并将技能文件夹移至回收目录。', 'Select all members to unbind them and move the skill folder to trash.')
+          : tr('整个技能文件夹将移至回收目录。', 'The entire skill folder will move to trash.'),
+        unbind,
+        action: unbind.length ? tr('解绑并删除', 'Unbind and delete') : t.delete,
+        run: () => void update({ action: 'delete', previous, unbind }),
+      });
     });
   }
 
   function update(request: SkillRequest) {
     return run(async () => {
       const next = await api.manageSkills(request);
-      apply(next);
+      apply(next, request.action === 'delete' ? request.previous.id : undefined);
       if (request.action === 'export') {
         setNotice(tr('已导出', 'Exported') + ' · ' + request.id);
         return;
@@ -251,7 +263,7 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
             </>}
           </div>
           <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-800 p-3">
-            {file && editable && <button className={button + ' mr-auto text-rose-300'} disabled={busy || dirty || !!item?.members.length}
+            {file && editable && <button className={button + ' mr-auto text-rose-300'} disabled={busy || dirty}
               onClick={() => requestDelete(file)}><Trash2 size={14} />{t.delete}</button>}
             {file && !item?.error && <button disabled={busy || dirty} className={button} onClick={() => choose('export')}>
               <Download size={14} />{tr('导出文件夹', 'Export folder')}</button>}
@@ -271,15 +283,36 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
 
 function ConfirmSkillAction({ lang, confirm, close }: { lang: Lang; confirm: Confirmation; close: () => void }) {
   const tr = (zh: string, en: string) => lang.startsWith('zh') ? zh : en;
+  const members = confirm.unbind ?? [];
+  const [checked, setChecked] = useState<Set<SkillBinding>>(new Set());
+  const all = checked.size === members.length;
   return (
     <div className="absolute inset-0 flex items-center justify-center bg-black/70 p-4">
       <div role="alertdialog" aria-modal="true" aria-labelledby="skill-confirm-title"
         className="flex max-h-full w-full max-w-md flex-col gap-4 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-4">
         <h3 id="skill-confirm-title" className="break-all text-sm font-semibold">{confirm.text}</h3>
         {confirm.detail && <p className="leading-relaxed text-slate-300">{confirm.detail}</p>}
+        {members.length > 0 && <div className="min-h-24 overflow-y-auto rounded-lg border border-slate-700 bg-slate-950">
+          <label className="sticky top-0 flex cursor-pointer items-center gap-2 bg-slate-800 p-3">
+            <input type="checkbox" checked={all} ref={el => { if (el) el.indeterminate = !all && checked.size > 0; }}
+              onChange={() => setChecked(new Set(all ? [] : members))} />
+            {tr('全选', 'Select all')}
+            <span className="ml-auto text-slate-300">{checked.size} / {members.length}</span>
+          </label>
+          {members.map(member => <label key={JSON.stringify([member.workspace_id, member.agent_id])}
+            className="flex cursor-pointer items-center gap-2 border-t border-slate-800 p-3 hover:bg-slate-800/60">
+            <input type="checkbox" checked={checked.has(member)} onChange={() => {
+              const next = new Set(checked);
+              if (!next.delete(member)) next.add(member);
+              setChecked(next);
+            }} />
+            <span className="min-w-0 break-all">{member.agent_name}</span>
+            <span className="ml-auto min-w-0 break-all text-right text-slate-400">{member.workspace_name}</span>
+          </label>)}
+        </div>}
         <div className="flex justify-end gap-2">
           <button autoFocus className={button} onClick={close}>{getT(lang).cancel}</button>
-          <button className={button + ' text-rose-300'} onClick={() => { close(); confirm.run(); }}>
+          <button disabled={!all} className={button + ' text-rose-300'} onClick={() => { close(); confirm.run(); }}>
             {confirm.action ?? tr('确认', 'Confirm')}
           </button>
         </div>

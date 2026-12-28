@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { libraryItems, newDocument } from '../src/skillLibrary.ts';
+import { libraryItems, newDocument, skillBindings } from '../src/skillLibrary.ts';
 
 test('skill metadata is quoted without changing Markdown', () => {
   const description = 'Review: "draft" #1\n---';
@@ -24,4 +24,12 @@ test('custom, external and extension skills show only their direct bindings', ()
   assert.deepEqual(items.map(s => [s.source, s.members]), [
     ['global', []], ['external', []], ['built_in', ['A · Member']], ['plugin', ['B · Member']],
   ]);
+});
+
+test('confirmation retains distinct identities even when names match', () => {
+  const first = { workspace_id: '1', agent_id: 'a', workspace_name: 'A', agent_name: 'Member' };
+  const second = { ...first, workspace_id: '2' };
+  const library = { bindings: { custom: [first, second] } };
+  assert.deepEqual(skillBindings(library, 'custom'), [first, second]);
+  assert.deepEqual(skillBindings(library, 'constructor'), []);
 });

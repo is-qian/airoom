@@ -3,7 +3,7 @@ use crate::config::ConfigStore;
 use crate::error::{AiRoomError, AiRoomError::InvalidInput, Result};
 use crate::models::WorkspaceInfo;
 use crate::runtime::AppRuntime;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde::Serialize;
 use std::io::{self, Read, Write};
 
@@ -18,8 +18,13 @@ pub enum SkillRequest {
         raw: String,
         previous: Option<SkillFile>,
     },
+    PrepareDelete {
+        previous: SkillFile,
+    },
     Delete {
         previous: SkillFile,
+        #[serde(default)]
+        unbind: Vec<SkillBinding>,
     },
     Import {
         path: PathBuf,
@@ -216,6 +221,89 @@ fn workspace_bindings(
     Ok(agents)
 }
 
+fn bindings_changed() -> AiRoomError {
+    InvalidInput("员工绑定已变化，请重新点击删除并勾选全部员工 / Bindings changed. Click delete again and select all members.".into())
+}
+
+fn unbind_and_trash(
+    global: &Path,
+    workspaces: &[WorkspaceInfo],
+    previous: &SkillFile,
+    unbind: Vec<SkillBinding>,
+) -> Result<()> {
+    validate_skill_id(&previous.id).map_err(InvalidInput)?;
+    let mut expected: HashSet<_> = unbind.into_iter().collect();
+    // Lock projects in a stable order so an employee cannot be added between validation and removal.
+    let mut workspaces = workspaces.iter().collect::<Vec<_>>();
+    workspaces.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut databases = workspaces
+        .iter()
+        .map(|ws| {
+            Connection::open_with_flags(
+                ConfigStore::workspace_db_path(&ws.path),
+                OpenFlags::SQLITE_OPEN_READ_WRITE,
+            )
+            .map_err(|_| {
+                InvalidInput(format!(
+                    "无法检查员工绑定 / Cannot check bindings: {}",
+                    ws.name
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut pending = Vec::new();
+    for (ws, db) in workspaces.iter().zip(&mut databases) {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut changes = Vec::new();
+        for (member, mut ids) in workspace_bindings(&tx, ws)? {
+            if !ids.contains(&previous.id) {
+                continue;
+            }
+            if !expected.remove(&member) {
+                return Err(bindings_changed());
+            }
+            let original = serde_json::to_string(&ids)?;
+            ids.retain(|id| id != &previous.id);
+            let updated = serde_json::to_string(&ids)?;
+            if tx.execute(
+                "UPDATE agents SET skill_ids_json = ?1 WHERE id = ?2",
+                params![updated, member.agent_id],
+            )? != 1
+            {
+                return Err(bindings_changed());
+            }
+            changes.push((member.agent_id, original, updated));
+        }
+        pending.push((tx, changes));
+    }
+    if !expected.is_empty() {
+        return Err(bindings_changed());
+    }
+    let dir = check_file(&global.join("skills"), previous)?;
+    let trash = trash_path(global, &previous.id)?;
+    fs::rename(&dir, &trash)?;
+    // Separate SQLite files can commit independently. Restore prior commits on a later failure.
+    let mut committed = Vec::new();
+    let result = pending.into_iter().try_for_each(|(tx, changes)| {
+        tx.commit()?;
+        committed.push(changes);
+        Ok::<_, rusqlite::Error>(())
+    });
+    if let Err(error) = result {
+        fs::rename(trash, dir)?;
+        for (db, changes) in databases.iter().zip(committed) {
+            for (agent, original, updated) in changes {
+                db.execute(
+                    "UPDATE agents SET skill_ids_json = ?1 WHERE id = ?2 AND skill_ids_json = ?3",
+                    params![original, agent, updated],
+                )?;
+            }
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 fn check_file(root: &Path, previous: &SkillFile) -> Result<PathBuf> {
     validate_skill_id(&previous.id).map_err(InvalidInput)?;
     directory(root)?;
@@ -280,6 +368,13 @@ impl AppRuntime {
         }
         let mut paths = roots(global)?;
         let workspaces = self.list_workspaces()?;
+        let request = match request {
+            SkillRequest::Delete { previous, unbind } => {
+                unbind_and_trash(global, &workspaces, &previous, unbind)?;
+                SkillRequest::List
+            }
+            request => request,
+        };
         let mut catalog = SkillCatalog::load(global);
         let mut bindings: HashMap<String, Vec<SkillBinding>> = HashMap::new();
         let mut warnings = Vec::new();
@@ -313,17 +408,14 @@ impl AppRuntime {
         let mut changed = true;
         match request {
             SkillRequest::List => changed = false,
-            SkillRequest::Read { .. } => unreachable!(),
-            SkillRequest::Delete { previous } => {
+            SkillRequest::PrepareDelete { previous } => {
+                check_file(&root, &previous)?;
                 if !warnings.is_empty() {
                     return Err(InvalidInput(warnings.join(" / ")));
                 }
-                if bindings.contains_key(&previous.id) {
-                    return Err(InvalidInput("请先解除员工绑定 / Unbind this skill before deleting it".into()));
-                }
-                let dir = check_file(&root, &previous)?;
-                fs::rename(dir, trash_path(global, &previous.id)?)?;
+                changed = false;
             }
+            SkillRequest::Read { .. } | SkillRequest::Delete { .. } => unreachable!(),
             SkillRequest::Save { raw, previous } => {
                 check_size(&raw)?;
                 let id = parse_raw(&raw).map_err(InvalidInput)?.0.name;
@@ -488,6 +580,7 @@ mod tests {
             .is_err());
         assert!(rt
             .skill_request(Delete {
+                unbind: vec![],
                 previous: file("example")
             })
             .is_err());
@@ -533,6 +626,7 @@ mod tests {
             "notes"
         );
         rt.skill_request(Delete {
+            unbind: vec![],
             previous: file("renamed"),
         })
         .unwrap();
@@ -573,6 +667,7 @@ mod tests {
         assert_eq!(warnings.len(), 2);
         assert!(rt
             .skill_request(Delete {
+                unbind: vec![],
                 previous: file("shared")
             })
             .is_err());
@@ -596,6 +691,110 @@ mod tests {
             .any(|s| s.id == "shared"));
     }
 
+    fn bound_workspace(rt: &AppRuntime, name: &str) -> Connection {
+        let store = ConfigStore::with_global_dir(rt.global_dir().to_owned()).unwrap();
+        let path = rt.global_dir().parent().unwrap().join(name);
+        fs::create_dir(&path).unwrap();
+        let ws = store.register_or_open_workspace(&path).unwrap();
+        let db = Connection::open(ConfigStore::workspace_db_path(&ws.path)).unwrap();
+        db.execute_batch(
+            "CREATE TABLE agents(id TEXT PRIMARY KEY, name TEXT, skill_ids_json TEXT)",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO agents VALUES ('a', 'Reviewer', ?1)",
+            [r#"["example","code-review","example","!plugin:extra"]"#],
+        )
+        .unwrap();
+        db
+    }
+
+    fn bound_members(rt: &AppRuntime) -> Vec<SkillBinding> {
+        let SkillResponse::Library { mut bindings, .. } = rt
+            .skill_request(PrepareDelete {
+                previous: file("example"),
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        bindings.remove("example").unwrap()
+    }
+
+    #[test]
+    fn delete_requires_current_bindings_and_preserves_other_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = app(&tmp);
+        rt.skill_request(create("example")).unwrap();
+        let a = bound_workspace(&rt, "first");
+        let b = bound_workspace(&rt, "second");
+        let delete = |unbind| {
+            rt.skill_request(Delete {
+                previous: file("example"),
+                unbind,
+            })
+        };
+        let members = bound_members(&rt);
+        assert_eq!(members.len(), 2);
+        assert_ne!(members[0].workspace_id, members[1].workspace_id);
+        assert!(rt
+            .skill_request(Save {
+                raw: raw("renamed"),
+                previous: Some(file("example"))
+            })
+            .is_err());
+        assert!(delete(vec![]).is_err());
+        assert!(delete(vec![members[0].clone()]).is_err());
+        assert!(delete(vec![members[1].clone()]).is_err());
+        b.execute("UPDATE agents SET id = 'changed'", []).unwrap();
+        assert!(delete(members).is_err());
+        assert_eq!(bound_members(&rt).len(), 2);
+        let SkillResponse::Library { bindings, .. } = delete(bound_members(&rt)).unwrap() else {
+            panic!()
+        };
+        assert!(!bindings.contains_key("example"));
+        assert!(!rt.global_dir().join("skills/example").exists());
+        for db in [a, b] {
+            let ids: String = db
+                .query_row("SELECT skill_ids_json FROM agents", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(ids, r#"["code-review","!plugin:extra"]"#);
+        }
+    }
+
+    #[test]
+    fn delete_aborts_on_incomplete_scan_or_failed_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = app(&tmp);
+        rt.skill_request(create("example")).unwrap();
+        let db = bound_workspace(&rt, "project");
+        let unbind = bound_members(&rt);
+        fs::write(rt.global_dir().join("skills-trash"), "blocked").unwrap();
+        assert!(rt
+            .skill_request(Delete {
+                previous: file("example"),
+                unbind: unbind.clone()
+            })
+            .is_err());
+        assert_eq!(bound_members(&rt), unbind);
+        db.execute("DROP TABLE agents", []).unwrap();
+        assert!(rt
+            .skill_request(PrepareDelete {
+                previous: file("example")
+            })
+            .is_err());
+        assert!(rt
+            .skill_request(Delete {
+                previous: file("example"),
+                unbind: vec![]
+            })
+            .is_err());
+        assert_eq!(
+            document(&rt.global_dir().join("skills/example")).unwrap(),
+            raw("example")
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn links_are_never_imported_or_edited() {
@@ -616,6 +815,7 @@ mod tests {
         rt.skill_request(create("example")).unwrap();
         rt.skill_request(Delete {
             previous: file("example"),
+            unbind: vec![],
         })
         .unwrap();
         symlink(&src, dest).unwrap();
@@ -627,6 +827,7 @@ mod tests {
             .is_err());
         assert!(rt
             .skill_request(Delete {
+                unbind: vec![],
                 previous: file("example")
             })
             .is_err());

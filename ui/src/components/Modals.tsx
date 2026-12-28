@@ -980,7 +980,7 @@ export const SettingsModal: React.FC<{
   workspaces?: WorkspaceInfo[];
   activeWorkspaceId?: string | null;
   activeRooms?: Room[];
-  onSkillsChange: (skills: SkillDefinition[]) => void;
+  onSkillsChange: (skills: SkillDefinition[], deletedId?: string) => void;
   onClose: () => void;
   onSave: (config: GlobalConfig) => Promise<void>;
 }> = ({

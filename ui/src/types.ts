@@ -51,7 +51,8 @@ export interface SkillBinding {
 export type SkillRequest =
   | { action: 'list' }
   | { action: 'save'; raw: string; previous?: SkillFile }
-  | { action: 'delete'; previous: SkillFile }
+  | { action: 'prepare_delete'; previous: SkillFile }
+  | { action: 'delete'; previous: SkillFile; unbind: SkillBinding[] }
   | { action: 'import'; path: string }
   | { action: 'add_root' | 'remove_root'; path: string }
   | { action: 'export'; id: string; path: string };
