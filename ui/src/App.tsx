@@ -1863,6 +1863,13 @@ export const App: React.FC = () => {
           workspaces={workspaces}
           activeWorkspaceId={activeWorkspaceId}
           activeRooms={snapshot?.rooms ?? []}
+          onSkillsChange={(skills, deletedId) => setSnapshot(prev => prev ? {
+            ...prev,
+            available_skills: skills,
+            agents: deletedId ? prev.agents.map(agent => ({
+              ...agent, skill_ids: agent.skill_ids.filter(id => id !== deletedId),
+            })) : prev.agents,
+          } : prev)}
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}
         />

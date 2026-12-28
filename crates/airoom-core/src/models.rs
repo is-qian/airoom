@@ -327,6 +327,7 @@ pub(crate) fn legacy_chinese_agent_templates() -> Vec<AgentTemplate> {
 pub enum SkillSource {
     BuiltIn,
     Global,
+    External,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -434,6 +434,8 @@ export interface TranslationMessages {
   skillsLabel: string;
   skillSourceBuiltIn: string;
   skillSourceGlobal: string;
+  skillSourceExternal: string;
+  skillManager: string;
   skillLoadError: string;
   skillMissing: string;
   noSkillsAvailable: string;

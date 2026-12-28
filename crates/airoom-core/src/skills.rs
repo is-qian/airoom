@@ -3,7 +3,10 @@ use crate::plugins::contributions::Contribution;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+mod manager;
+pub use manager::{SkillRequest, SkillResponse};
 
 const MAX_SKILL_BYTES: u64 = 256 * 1024;
 
@@ -163,6 +166,8 @@ const BUILTIN_SKILLS: &[(&str, &str)] = &[
 pub struct SkillCatalog {
     skills: Vec<SkillDefinition>,
     documents: HashMap<String, String>,
+    external: HashMap<String, PathBuf>,
+    warnings: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -178,73 +183,65 @@ impl SkillCatalog {
             catalog.insert_document(id, raw, SkillSource::BuiltIn);
         }
 
-        let root = global_dir.join("skills");
-        match fs::symlink_metadata(&root) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-                catalog.insert_error(
-                    "skills",
-                    "全局技能目录必须是普通目录，不能使用符号链接".into(),
-                );
-                return catalog.finish();
+        catalog.scan(&global_dir.join("skills"), SkillSource::Global);
+        match manager::roots(global_dir) {
+            Ok(roots) => {
+                for root in roots {
+                    catalog.scan(&root, SkillSource::External);
+                }
             }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return catalog.finish(),
-            Err(error) => {
-                catalog.insert_error("skills", format!("无法读取全局技能目录：{error}"));
-                return catalog.finish();
-            }
+            Err(error) => catalog.warnings.push(error.to_string()),
         }
-        let entries = match fs::read_dir(&root) {
+        catalog.finish()
+    }
+
+    fn scan(&mut self, root: &Path, source: SkillSource) {
+        let external = source == SkillSource::External;
+        let entries = match manager::directory(root).and_then(|_| fs::read_dir(root)) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return catalog.finish(),
+            Err(error) if !external && error.kind() == std::io::ErrorKind::NotFound => return,
             Err(error) => {
-                catalog.insert_error("skills", format!("无法读取全局技能目录：{error}"));
-                return catalog.finish();
+                let message = format!(
+                    "无法读取技能目录 / Cannot read skill directory {}: {error}",
+                    root.display()
+                );
+                if !external {
+                    self.insert_error("skills", message.clone());
+                }
+                self.warnings.push(message);
+                return;
             }
         };
-
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    catalog.insert_error("skills", format!("无法读取技能目录项：{error}"));
+                    self.warnings.push(error.to_string());
                     continue;
                 }
             };
-            let id = entry.file_name().to_string_lossy().to_string();
-            let file_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(error) => {
-                    catalog.insert_error(&id, format!("无法读取技能类型：{error}"));
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if id.starts_with('.') || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            if external {
+                if !entry.path().join("SKILL.md").exists() {
                     continue;
                 }
-            };
-            if file_type.is_symlink() || !file_type.is_dir() {
-                continue;
-            }
-
-            let path = entry.path().join("SKILL.md");
-            let metadata = match fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    catalog.insert_error(&id, format!("无法读取 SKILL.md：{error}"));
+                if self.skills.iter().any(|s| s.id == id) {
+                    self.warnings.push(format!(
+                        "同名技能已跳过 / Duplicate skipped: {}",
+                        entry.path().display()
+                    ));
                     continue;
                 }
-            };
-            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-                catalog.insert_error(&id, "SKILL.md 必须是普通文件，不能使用符号链接".into());
-                continue;
+                self.external.insert(id.clone(), root.to_owned());
             }
-            if metadata.len() > MAX_SKILL_BYTES {
-                catalog.insert_error(&id, "SKILL.md 超过 256 KB 限制".into());
-                continue;
-            }
-            match fs::read_to_string(path) {
-                Ok(raw) => catalog.insert_document(&id, &raw, SkillSource::Global),
-                Err(error) => catalog.insert_error(&id, format!("无法读取 SKILL.md：{error}")),
+            match manager::document(&entry.path()) {
+                Ok(raw) => self.insert_document(&id, &raw, source.clone()),
+                Err(error) => self.insert_error(&id, error.to_string()),
             }
         }
-        catalog.finish()
     }
 
     pub fn skills(&self) -> &[SkillDefinition] {
@@ -334,7 +331,7 @@ impl SkillCatalog {
                         && self
                             .skills
                             .iter()
-                            .any(|s| s.id == rule.id && s.source == SkillSource::Global))
+                            .any(|s| s.id == rule.id && s.source != SkillSource::BuiltIn))
                 {
                     continue;
                 }
@@ -376,7 +373,11 @@ impl SkillCatalog {
         self.upsert(SkillDefinition {
             id: id.to_string(),
             description: String::new(),
-            source: SkillSource::Global,
+            source: if self.external.contains_key(id) {
+                SkillSource::External
+            } else {
+                SkillSource::Global
+            },
             error: Some(error),
         });
     }
@@ -417,29 +418,34 @@ fn parse_document(
     expected_id: &str,
     raw: &str,
 ) -> std::result::Result<(SkillMetadata, String), String> {
+    let (metadata, body) = parse_raw(raw)?;
+    if metadata.name != expected_id {
+        return Err(format!(
+            "技能名称 {} 与目录名 {} 不一致 / Skill name must match the directory",
+            metadata.name, expected_id
+        ));
+    }
+    Ok((metadata, body))
+}
+
+fn parse_raw(raw: &str) -> std::result::Result<(SkillMetadata, String), String> {
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let normalized = raw.replace("\r\n", "\n");
     let content = normalized
         .strip_prefix("---\n")
-        .ok_or_else(|| "SKILL.md 必须以 --- 开头".to_string())?;
+        .ok_or_else(|| "SKILL.md 必须以 --- 开头 / SKILL.md must start with ---".to_string())?;
     let (frontmatter, body) = content
         .split_once("\n---\n")
-        .ok_or_else(|| "缺少有效的 YAML Front Matter 或结束标记".to_string())?;
+        .ok_or_else(|| "缺少有效的 YAML Front Matter 或结束标记 / Missing YAML header or closing delimiter".to_string())?;
     let body = body.trim();
     let metadata: SkillMetadata =
         serde_yaml::from_str(frontmatter).map_err(|error| format!("Front Matter 无效：{error}"))?;
     validate_skill_id(&metadata.name)?;
-    if metadata.name != expected_id {
-        return Err(format!(
-            "技能名称 {} 与目录名 {} 不一致",
-            metadata.name, expected_id
-        ));
-    }
     if metadata.description.trim().is_empty() {
-        return Err("技能描述不能为空".into());
+        return Err("技能描述不能为空 / Description is required".into());
     }
     if body.is_empty() {
-        return Err("技能正文不能为空".into());
+        return Err("技能正文不能为空 / Body is required".into());
     }
     Ok((metadata, body.to_string()))
 }
@@ -456,7 +462,7 @@ fn validate_skill_id(id: &str) -> std::result::Result<(), String> {
     if valid {
         Ok(())
     } else {
-        Err("技能名称只能包含小写字母、数字和单个连字符，最长 64 字符".into())
+        Err("技能名称只能包含小写字母、数字和单个连字符，最长 64 字符 / Invalid skill name".into())
     }
 }
 

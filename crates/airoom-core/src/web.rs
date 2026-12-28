@@ -734,6 +734,10 @@ async fn dispatch_api(
             let models = runtime.list_provider_models(provider_id).await?;
             Ok((200, serde_json::to_value(models)?))
         }
+        ("POST", [a, b]) if a == "api" && b == "skills" => {
+            let result = runtime.manage_skills(parse_json_body(body)?).await?;
+            Ok((200, serde_json::to_value(result)?))
+        }
         ("GET", [a, b]) if a == "api" && b == "config" => {
             let cfg = runtime.get_global_config()?;
             Ok((200, serde_json::to_value(cfg)?))
@@ -1248,7 +1252,7 @@ async fn dispatch_api(
                     if let Ok(ft) = entry.file_type() {
                         if ft.is_dir() {
                             let name = entry.file_name().to_string_lossy().to_string();
-                            if !name.starts_with('.') {
+                            if !name.starts_with('.') || query.get("hidden").is_some_and(|v| v == "1") {
                                 dirs_out.push(name);
                             }
                         }
