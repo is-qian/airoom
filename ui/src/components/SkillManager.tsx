@@ -129,6 +129,20 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
     return run(async () => {
       const next = await api.manageSkills(request);
       apply(next, request.action === 'delete' ? request.previous.id : undefined);
+      const previous = next.conflict;
+      if (previous && (request.action === 'save' || request.action === 'import')) {
+        const count = skillBindings(next, previous.id).length;
+        setConfirm({
+          text: tr(`替换同名技能「${previous.id}」？`, `Replace existing skill “${previous.id}”?`),
+          detail: (request.action === 'import'
+            ? tr('将替换整个文件夹，旧文件夹移至回收目录。', 'The entire folder will be replaced. The old folder will move to trash. ')
+            : tr('仅替换 SKILL.md，保留脚本和其他文件。', 'Only SKILL.md will be replaced. Scripts and other files will stay in place. '))
+            + tr(`保留现有员工绑定（${count}），新内容从下一轮对话生效。`, `Member bindings (${count}) will stay in place. Changes apply next turn.`),
+          action: tr('确认替换', 'Replace'),
+          run: () => void update(request.action === 'import' ? { ...request, replace: previous } : { ...request, previous }),
+        });
+        return;
+      }
       if (request.action === 'export') {
         setNotice(tr('已导出', 'Exported') + ' · ' + request.id);
         return;

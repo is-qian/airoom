@@ -28,6 +28,7 @@ pub enum SkillRequest {
     },
     Import {
         path: PathBuf,
+        replace: Option<SkillFile>,
     },
     Export {
         id: String,
@@ -64,6 +65,7 @@ pub enum SkillResponse {
         roots: Vec<PathBuf>,
         external: HashMap<String, PathBuf>,
         bindings: HashMap<String, Vec<SkillBinding>>,
+        conflict: Option<SkillFile>,
         warnings: Vec<String>,
         selected: Option<String>,
     },
@@ -177,9 +179,16 @@ fn install(
     id: &str,
     raw: &str,
     source: Option<&Path>,
+    backup: Option<PathBuf>,
 ) -> Result<()> {
     let dest = parent.join(id);
-    require_free(&dest)?;
+    if backup.is_none() {
+        require_free(&dest)?;
+    } else if source.is_some_and(|dir| dir.starts_with(&dest)) {
+        return Err(InvalidInput(
+            "不能用自身或其子目录替换技能 / Choose a folder outside the existing skill".into(),
+        ));
+    }
     if source.is_some_and(|dir| parent.starts_with(dir)) {
         return Err(InvalidInput(
             "目标不能位于源目录内 / Cannot copy into the source folder".into(),
@@ -194,7 +203,15 @@ fn install(
     } else {
         fs::write(stage.path().join("SKILL.md"), raw)?;
     }
-    fs::rename(stage.path(), &dest)?;
+    if let Some(path) = &backup {
+        fs::rename(&dest, path)?;
+    }
+    if let Err(err) = fs::rename(stage.path(), &dest) {
+        if let Some(path) = backup {
+            fs::rename(path, dest)?;
+        }
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -332,6 +349,19 @@ impl SkillCatalog {
         Ok((document(&dir)?, Some(dir.canonicalize()?)))
     }
 
+    fn conflict(&self, root: &Path, id: &str) -> Result<Option<SkillFile>> {
+        if self
+            .skills()
+            .iter()
+            .any(|s| s.id == id && s.source == SkillSource::Global)
+        {
+            let (raw, _) = self.file(root, id)?;
+            return Ok(Some(SkillFile { id: id.into(), raw }));
+        }
+        self.check_new(id)?;
+        Ok(None)
+    }
+
     fn check_new(&self, id: &str) -> Result<()> {
         if self.skills().iter().any(|s| s.id == id) {
             return Err(InvalidInput(format!(
@@ -405,6 +435,7 @@ impl AppRuntime {
             selected_dir(&root)
         };
         let mut selected = None;
+        let mut conflict = None;
         let mut changed = true;
         match request {
             SkillRequest::List => changed = false,
@@ -441,18 +472,31 @@ impl AppRuntime {
                         return Err(err);
                     }
                 } else {
-                    catalog.check_new(&id)?;
-                    install(&ensure_root()?, &id, &raw, None)?;
+                    conflict = catalog.conflict(&root, &id)?;
+                    if conflict.is_none() {
+                        install(&ensure_root()?, &id, &raw, None, None)?;
+                    }
                 }
-                selected = Some(id);
+                selected = conflict.is_none().then_some(id);
             }
-            SkillRequest::Import { path } => {
+            SkillRequest::Import { path, replace } => {
                 let source = selected_dir(&path)?;
                 let raw = document(&source)?;
                 let id = parse_raw(&raw).map_err(InvalidInput)?.0.name;
-                catalog.check_new(&id)?;
-                install(&ensure_root()?, &id, &raw, Some(&source))?;
-                selected = Some(id);
+                let backup = if let Some(previous) = replace {
+                    if previous.id != id {
+                        return Err(stale());
+                    }
+                    check_file(&root, &previous)?;
+                    Some(trash_path(global, &id)?)
+                } else {
+                    conflict = catalog.conflict(&root, &id)?;
+                    None
+                };
+                if conflict.is_none() {
+                    install(&ensure_root()?, &id, &raw, Some(&source), backup)?;
+                    selected = Some(id);
+                }
             }
             SkillRequest::Export { id, path } => {
                 let target = selected_dir(&path)?;
@@ -465,7 +509,7 @@ impl AppRuntime {
                 }
                 let (raw, source) = catalog.file(&root, &id)?;
                 parse_document(&id, &raw).map_err(InvalidInput)?;
-                install(&target, &id, &raw, source.as_deref())?;
+                install(&target, &id, &raw, source.as_deref(), None)?;
                 changed = false;
             }
             SkillRequest::AddRoot { path } => {
@@ -504,7 +548,7 @@ impl AppRuntime {
                 )?;
             }
         }
-        if changed {
+        if changed && conflict.is_none() {
             catalog = SkillCatalog::load(global);
         }
         warnings.extend(catalog.warnings);
@@ -513,6 +557,7 @@ impl AppRuntime {
             roots: paths,
             external: catalog.external,
             bindings,
+            conflict,
             warnings,
             selected,
         })
@@ -565,7 +610,14 @@ mod tests {
             })
             .is_err());
         rt.skill_request(create("example")).unwrap();
-        assert!(rt.skill_request(create("example")).is_err());
+        assert!(matches!(
+            rt.skill_request(create("example")),
+            Ok(SkillResponse::Library {
+                conflict: Some(_),
+                selected: None,
+                ..
+            })
+        ));
         let updated = raw("example").replace("Original", "Changed");
         rt.skill_request(Save {
             raw: updated.clone(),
@@ -608,6 +660,7 @@ mod tests {
         fs::write(src.join("references/notes.md"), "notes").unwrap();
         rt.skill_request(Import {
             path: src.clone(),
+            replace: None,
         })
         .unwrap();
         rt.skill_request(Save {
@@ -795,6 +848,80 @@ mod tests {
         );
     }
 
+    #[test]
+    fn confirmed_replacements_preserve_bindings_and_guard_against_stale_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = app(&tmp);
+        rt.skill_request(create("example")).unwrap();
+        let _db = bound_workspace(&rt, "project");
+        let members = bound_members(&rt);
+        let dir = rt.global_dir().join("skills/example");
+        fs::write(dir.join("old.txt"), "old").unwrap();
+        let revised = raw("example") + "Revised";
+        let save = |previous| {
+            rt.skill_request(Save {
+                raw: revised.clone(),
+                previous,
+            })
+        };
+        let SkillResponse::Library {
+            conflict: Some(original),
+            ..
+        } = save(None).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(document(&dir).unwrap(), raw("example"));
+        let incoming = tmp.path().join("incoming");
+        fs::create_dir(&incoming).unwrap();
+        let imported = raw("example") + "Imported";
+        fs::write(incoming.join("SKILL.md"), &imported).unwrap();
+        fs::write(incoming.join("new.txt"), "new").unwrap();
+        let import = |replace| {
+            rt.skill_request(Import {
+                path: incoming.clone(),
+                replace,
+            })
+        };
+        let SkillResponse::Library {
+            conflict: Some(stale),
+            ..
+        } = import(None).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(document(&dir).unwrap(), raw("example"));
+        let SkillResponse::Library { bindings, .. } = save(Some(original)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(bindings["example"], members);
+        assert!(dir.join("old.txt").exists());
+        assert!(import(Some(stale)).is_err());
+        assert_eq!(document(&dir).unwrap(), revised);
+        let SkillResponse::Library {
+            conflict: Some(previous),
+            ..
+        } = import(None).unwrap()
+        else {
+            panic!()
+        };
+        let SkillResponse::Library { bindings, .. } = import(Some(previous)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(bindings["example"], members);
+        assert_eq!(document(&dir).unwrap(), imported);
+        assert!(dir.join("new.txt").exists());
+        assert!(!dir.join("old.txt").exists());
+        let trash = fs::read_dir(rt.global_dir().join("skills-trash"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(trash.join("old.txt").exists());
+        assert_eq!(document(&trash).unwrap(), revised);
+    }
+
     #[cfg(unix)]
     #[test]
     fn links_are_never_imported_or_edited() {
@@ -808,11 +935,19 @@ mod tests {
         assert!(rt
             .skill_request(Import {
                 path: src.clone(),
+                replace: None
             })
             .is_err());
         let dest = rt.global_dir().join("skills/example");
         assert!(!dest.exists());
         rt.skill_request(create("example")).unwrap();
+        assert!(rt
+            .skill_request(Import {
+                path: src.clone(),
+                replace: Some(file("example"))
+            })
+            .is_err());
+        assert_eq!(document(&dest).unwrap(), raw("example"));
         rt.skill_request(Delete {
             previous: file("example"),
             unbind: vec![],

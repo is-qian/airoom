@@ -53,7 +53,7 @@ export type SkillRequest =
   | { action: 'save'; raw: string; previous?: SkillFile }
   | { action: 'prepare_delete'; previous: SkillFile }
   | { action: 'delete'; previous: SkillFile; unbind: SkillBinding[] }
-  | { action: 'import'; path: string }
+  | { action: 'import'; path: string; replace?: SkillFile }
   | { action: 'add_root' | 'remove_root'; path: string }
   | { action: 'export'; id: string; path: string };
 
@@ -62,6 +62,7 @@ export interface SkillLibrary {
   roots: string[];
   external: Record<string, string>;
   bindings: Record<string, SkillBinding[]>;
+  conflict: SkillFile | null;
   warnings: string[];
   selected: string | null;
 }

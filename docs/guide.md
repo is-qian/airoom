@@ -64,6 +64,7 @@ Open **Global settings → Skill manager**, create a skill with a name, descript
 - **Import folder** copies the entire folder containing `SKILL.md`, including scripts and references. **Export folder** creates a subfolder named after the skill. Export never overwrites existing folders. Neither operation accepts symbolic links. Only import trusted content and review every file before sharing.
 - **Link directory** loads read-only skills from folders such as `~/.codex/skills` or `~/.claude/skills`. Each skill needs its own subfolder matching the header’s `name`, plus a `description`. Existing skills take precedence over linked duplicates. Unlinking preserves the files.
 - Open a custom skill to edit `SKILL.md` (up to 256 KiB). Change `name` in the header to rename it. Remove member bindings across listed projects before renaming or unlinking.
+- Creating or importing a custom skill with the same name prompts for confirmation. Both keep member bindings. Creating replaces only `SKILL.md`. Importing replaces the entire folder and moves the old folder to trash.
 - Click **Delete** to review bound members across projects. Check each member or use **Select all**, then click **Unbind and delete**. Canceling leaves bindings unchanged. Reimport the folder from `~/.airoom/skills-trash` to restore the files.
 - Built-in and extension skills are read-only. The list shows direct member bindings. Extensions can also match base skills, stages and tool permissions automatically.
 
