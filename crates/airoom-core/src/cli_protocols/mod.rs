@@ -1,6 +1,7 @@
 pub mod agy_acp;
 pub mod claude_stream;
 pub mod codex_app_server;
+mod scoped_mcp;
 
 use crate::error::{AiRoomError, Result};
 use crate::llm::{
@@ -47,6 +48,7 @@ pub enum CliEvent {
 }
 
 pub struct BmadTurn<'a> {
+    pub(crate) extension: Option<crate::orchestrator::ScopedQuery<'a>>,
     pub stage: crate::bmad::Stage,
     pub agent: &'a crate::models::Agent,
     pub workspace_id: &'a str,

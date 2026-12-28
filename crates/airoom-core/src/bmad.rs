@@ -47,6 +47,8 @@ pub enum Status {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Spec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<crate::plugins::workflow::Link>,
     pub goal: String,
     pub criteria: Vec<String>,
     pub flow: Flow,
@@ -132,6 +134,10 @@ fn handoff_text(content: &str) -> String {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Task {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_state: Option<crate::plugins::workflow::Binding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extension_records: Vec<crate::plugins::workflow::Record>,
     pub id: String,
     pub room_id: String,
     pub spec: Spec,
@@ -423,6 +429,16 @@ impl Spec {
             if self.members[build] == self.members[test] {
                 return Err(invalid("开发和测试验收必须由不同成员负责"));
             }
+            if self.extension.is_some()
+                && stages
+                    .iter()
+                    .zip(&self.members)
+                    .any(|(&stage, id)| stage == Review && id == &self.members[build])
+            {
+                return Err(invalid(
+                    "关联任务需要独立审查 / Linked tasks require an independent reviewer",
+                ));
+            }
         }
         Ok(())
     }
@@ -431,6 +447,8 @@ impl Spec {
 impl Task {
     pub fn new(room_id: &str, spec: Spec) -> Self {
         Self {
+            extension_state: None,
+            extension_records: Vec::new(),
             id: Uuid::new_v4().to_string(),
             room_id: room_id.to_string(),
             revision: 1,
@@ -554,6 +572,10 @@ impl Task {
     }
 
     fn return_to_build(&mut self) {
+        if let Some(state) = self.extension_state.as_mut() {
+            state.round += 1;
+            state.pending = None;
+        }
         self.step = self
             .spec
             .stages()
@@ -564,7 +586,7 @@ impl Task {
         self.evidence.fill(String::new());
     }
 
-    fn advance(&mut self) {
+    pub(crate) fn advance(&mut self) {
         let stages = self.spec.stages();
         if self.step + 1 == stages.len() {
             self.status = Status::Acceptance;
@@ -617,6 +639,7 @@ impl Task {
             (_, Action::Edit { spec }) => {
                 self.revision += 1;
                 self.spec = spec;
+                self.extension_state = None;
                 self.evidence = vec![String::new(); self.spec.criteria.len()];
                 self.step = 0;
                 self.retries = 0;
@@ -628,6 +651,16 @@ impl Task {
             (AwaitingUser, Action::Respond { approved, note })
                 if (approved || !note.trim().is_empty()) && note.chars().count() <= 4000 =>
             {
+                if let Some(state) = &mut self.extension_state {
+                    if state.pending.is_some() {
+                        if approved {
+                            return Err(invalid(
+                                "请先预览并单独批准另存 / Preview and approve the copy separately",
+                            ));
+                        }
+                        state.pending = None;
+                    }
+                }
                 self.check_test_response(&note)?;
                 let label = if approved {
                     "用户确认并继续"
@@ -700,13 +733,17 @@ impl Task {
             Stage::Specialist(_) => "以任务数据中的 specialist_role 为本次专业分工，只读分析相关需求与资料，结合已有交接记录，给出具体建议、约束、风险和验证方法，供后续阶段或人工验收参考。不修改文件或执行命令，不代替开发、测试或最终审查。",
             Stage::Business => "分析业务规则、用户流程、例外、范围和验收标准，区分事实与假设，不修改文件。",
             Stage::Product => "交付精简 PRD，明确目标、非目标、版本范围、优先级和可验证指标，不修改文件。",
+            Stage::UiDesign if self.spec.extension.is_some() => "在报告中给出界面预览、设计规范及待确认项，不写文件。完成后写 [BMAD_OK] 等待用户确认。",
             Stage::UiDesign => "制作并交付界面预览、设计规范和素材位置，仅允许产出设计文件，不修改业务代码。列出预览待确认项，完成预览请写 [BMAD_OK]，系统会等待人工确认。仅在绘制前缺少必要信息时写 [BMAD_CONFIRM]。不能制作时说明原因并阻塞。",
             Stage::Breakdown => "根据任务目标和已有交接记录拆分交付项、依赖、优先级和每项验收条件，检查开发准备情况，不创建任务或修改文件。",
             Stage::Analyze => "仅分析需求、范围、风险与验收标准。列出需人类确认的问题，不修改文件。",
             Stage::Design => "仅设计技术方案、任务拆分与测试计划，标明需确认的假设，不修改文件。",
+            Stage::Build if self.spec.extension.is_some() => "按本轮插件授权交付设计分析或修改预演，处理返工意见，列出变更、验证步骤和未验证项。不能完成目标时写 [BMAD_BLOCKED]。",
             Stage::Build if self.spec.legacy() => "按已确认的目标实现并测试，处理返工意见。列出变更文件、实际测试及未验证项。",
             Stage::Build => "负责开发实现、编译和必要自检，处理返工意见。列出变更文件和交给测试人员的验证步骤，不代替独立测试验收。",
             Stage::Test => "独立测试验收。按验收标准逐条实际验证，列出操作、结果、证据和未验证项。不要修改实现。发现需要开发修复的问题时末行写 [BMAD_FIX]。仅缺任务串口权限或用户提供的部署、现场证据时，在末尾单独列出“待补充：串口授权”或“待补充：实机证据”以及所需信息，最后写 [BMAD_CONFIRM]。其他环境故障无法继续验证时，说明恢复条件并写 [BMAD_BLOCKED]。",
+            Stage::Review if self.spec.extension.is_some() && self.spec.flow == Flow::Review => "独立交付只读审查报告，逐条核对必检项和验收标准。保留缺陷、未核实项和复验方法。报告完成时写 [BMAD_OK]，无法检查时写 [BMAD_BLOCKED]。",
+            Stage::Review if self.spec.extension.is_some() => "独立核对交付版本、必检项和测试证据，定位设计问题。需要返工时末行写 [BMAD_FIX]。无法检查时写 [BMAD_BLOCKED]。",
             Stage::Review => "只读审查当前代码及变更，独立核对每条验收标准、异常路径和测试证据，列出问题及文件位置。需要返工时末行写 [BMAD_FIX]。无法检查时写 [BMAD_BLOCKED]。",
         };
         let current = self
@@ -807,6 +844,11 @@ impl Task {
             "禁止操作硬件。先完成软件验证，若还需实机验收，请列出已通过项、所需串口授权或人工验证步骤及证据，末行写 [BMAD_CONFIRM]，不要因此退回开发。"
         } else {
             "禁止操作硬件。"
+        };
+        let hardware = if self.spec.extension.is_some() {
+            hardware.replace("禁止操作硬件", "禁止操作实体设备")
+        } else {
+            hardware.to_string()
         };
         let resume = if self.stage() == Stage::Test
             && current
@@ -969,6 +1011,7 @@ mod tests {
             build_serial: false,
             test_serial: false,
             auto_fix_limit: 0,
+            extension: None,
         };
         Task::new("room", spec)
     }

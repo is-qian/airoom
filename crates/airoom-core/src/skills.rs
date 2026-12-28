@@ -1,4 +1,5 @@
 use crate::models::{SkillDefinition, SkillSource};
+use crate::plugins::contributions::Contribution;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -177,11 +178,6 @@ impl SkillCatalog {
             catalog.insert_document(id, raw, SkillSource::BuiltIn);
         }
 
-        if let Some(skills)=crate::plugins::hardware_skills(global_dir) {
-            for (id,raw) in skills {
-                catalog.insert_document(&id,&raw,SkillSource::BuiltIn);
-            }
-        }
         let root = global_dir.join("skills");
         match fs::symlink_metadata(&root) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
@@ -310,6 +306,56 @@ impl SkillCatalog {
         prompt
     }
 
+    pub(crate) fn render_scoped(
+        &self,
+        ids: &[String],
+        bindings: &[String],
+        contributions: &[(&str, &[Contribution])],
+        stage: Option<&str>,
+        tools: &[&str],
+    ) -> String {
+        let mut base: Vec<_> = ids.iter().filter(|id| !id.contains(':')).cloned().collect();
+        let mut extra = Vec::new();
+        for &(plugin, rules) in contributions {
+            for rule in rules {
+                let key = format!("{plugin}:{}", rule.id);
+                let explicit = bindings.contains(&key);
+                let selected = explicit
+                    || bindings.contains(&rule.id)
+                    || rule.bind.iter().any(|id| bindings.contains(id));
+                if !selected
+                    || bindings.contains(&format!("!{key}"))
+                    || !stage.map_or(rule.chat, |s| rule.stages.iter().any(|v| v == s))
+                    || rule
+                        .tool
+                        .as_ref()
+                        .is_some_and(|t| !tools.contains(&t.as_str()))
+                    || (!explicit
+                        && self
+                            .skills
+                            .iter()
+                            .any(|s| s.id == rule.id && s.source == SkillSource::Global))
+                {
+                    continue;
+                }
+                let Ok((meta, body)) = parse_document(&rule.id, &rule.document) else {
+                    continue;
+                };
+                if stage.is_none() && !explicit && rule.tool.is_some() && rule.bind.is_empty() {
+                    base.retain(|id| id != &rule.id);
+                }
+                extra.push(format!("## {key}\n{}\n\n{body}", meta.description));
+            }
+        }
+        let mut prompt = self.render_for(&base);
+        if !extra.is_empty() {
+            prompt
+                .push_str("\n\n[插件扩展技能] 只使用本轮实际开放的工具，不改变授权和任务格式。\n");
+            prompt.push_str(&extra.join("\n\n"));
+        }
+        prompt
+    }
+
     fn insert_document(&mut self, expected_id: &str, raw: &str, source: SkillSource) {
         match parse_document(expected_id, raw) {
             Ok((metadata, body)) => {
@@ -347,6 +393,24 @@ impl SkillCatalog {
         self.skills.sort_by(|a, b| a.id.cmp(&b.id));
         self
     }
+}
+
+pub(crate) fn contribution_info(plugin: &str, rules: &[Contribution]) -> Vec<serde_json::Value> {
+    rules
+        .iter()
+        .filter_map(|r| {
+            let (meta, _) = parse_document(&r.id, &r.document).ok()?;
+            Some(serde_json::json!({
+                "id": format!("{plugin}:{}", r.id),
+                "description": meta.description,
+                "bind": r.bind,
+                "stages": r.stages,
+                "chat": r.chat,
+                "tool": r.tool,
+                "checks": r.checks,
+            }))
+        })
+        .collect()
 }
 
 fn parse_document(
@@ -399,6 +463,55 @@ fn validate_skill_id(id: &str) -> std::result::Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contributions_match_stages_preferences_and_available_tools() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = SkillCatalog::load(temp.path());
+        let rules = [Contribution {
+            id: "workflow-planning".into(),
+            checks: vec![],
+            bind: vec!["architecture-design".into()],
+            document: "---\nname: workflow-planning\ndescription: System design\n---\nPlan a board"
+                .into(),
+            stages: vec!["design".into()],
+            chat: true,
+            tool: Some("hardware_query".into()),
+        }];
+        let render = |ids: &[&str], stage: Option<&str>, tools: &[&str]| {
+            let ids = ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            catalog.render_scoped(&ids, &ids, &[("hardware", &rules)], stage, tools)
+        };
+        let architect = &["architecture-design"];
+        let tool = &["hardware_query"];
+        let design = Some("design");
+        let auto = render(architect, design, tool);
+        assert!(
+            auto.contains("## hardware:workflow-planning")
+                && auto.contains("## architecture-design")
+        );
+        assert!(render(architect, None, tool).contains("Plan a board"));
+        assert!(!render(architect, Some("test"), tool).contains("Plan a board"));
+        assert!(!render(architect, design, &[]).contains("Plan a board"));
+        assert!(render(&["hardware:workflow-planning"], design, tool).contains("Plan a board"));
+        assert!(render(&["other:workflow-planning"], design, tool).is_empty());
+        assert_eq!(
+            render(
+                &["architecture-design", "!hardware:workflow-planning"],
+                design,
+                tool
+            ),
+            catalog.render_for(&["architecture-design".into()])
+        );
+        let ids = [
+            "architecture-design".into(),
+            "hardware:workflow-planning".into(),
+        ];
+        assert_eq!(
+            catalog.render_scoped(&ids, &ids, &[], design, tool),
+            catalog.render_for(&ids[..1])
+        );
+    }
 
     #[test]
     fn builtins_are_valid_and_have_unique_bindings() {

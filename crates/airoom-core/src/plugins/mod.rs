@@ -1,7 +1,9 @@
 mod catalog;
+pub(crate) mod contributions;
 mod package;
 mod rpc;
 mod services;
+pub mod workflow;
 
 use crate::error::{AiRoomError, Result};
 use crate::models::RuntimeEvent;
@@ -197,14 +199,19 @@ impl PluginHost {
             let meta = latest.or(current.as_ref());
             let upgrade = latest.zip(current.as_ref())
                 .is_some_and(|(a,b)| version(a).unwrap() > version(b).unwrap());
-            json!({
+            let mut row = json!({
                 "id": id, "installed": installed, "enabled": self.enabled(&id),
                 "available": latest.is_some(), "version": current.as_ref().or(latest).map(|v| &v["version"]),
                 "latest": latest.map(|v| &v["version"]), "upgrade": upgrade,
                 "generation": fs::read_to_string(dir.join("generation")).ok(),
                 "title": meta.map(|v| &v["title"]), "description": meta.map(|v| &v["description"]),
                 "remote": remote.is_some(), "incompatible": installed && current.is_none()
-            })
+            });
+            if let Some(p) = self.profile(&id) {
+                row["bmad"] = json!({"checks":p.checks, "team":p.team, "tracks":p.tracks,
+                    "skills":crate::skills::contribution_info(&id, &p.skills)});
+            }
+            row
         });
         Value::Array(rows.collect())
     }

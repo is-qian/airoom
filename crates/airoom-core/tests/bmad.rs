@@ -19,6 +19,7 @@ fn spec(member: &str) -> Spec {
         build_serial: false,
         test_serial: false,
         auto_fix_limit: 0,
+        extension: None,
     }
 }
 

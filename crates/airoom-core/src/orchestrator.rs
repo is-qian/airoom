@@ -1,4 +1,6 @@
 mod bmad_runner;
+mod extensions;
+pub(crate) use extensions::ScopedQuery;
 
 use crate::cli_protocols::{
     run_bidirectional_cli_turn, CliEvent, CliTurnContext, InteractionDecision,
@@ -488,6 +490,51 @@ impl RoomOrchestrator {
         res
     }
 
+    fn chat_hardware(
+        &self,
+        room: &Room,
+        agent: &Agent,
+        provider: &ProviderConfig,
+        task: Option<&crate::bmad::Task>,
+    ) -> bool {
+        if task.is_some()
+            || !agent.can_use_fs
+            || !self.plugins.enabled("hardware")
+            || self.extension_root(room).is_err()
+        {
+            return false;
+        }
+        if matches!(provider.kind, ProviderKind::OpenAiCompatible) {
+            return self.plugins.hardware_tool().is_some();
+        }
+        if !matches!(
+            provider.kind,
+            ProviderKind::CodexCli | ProviderKind::ClaudeCli
+        ) {
+            return false;
+        }
+        if matches!(provider.kind, ProviderKind::ClaudeCli)
+            && crate::cli_protocols::effective_cli_tokens(provider, &agent.extra_cli_args)
+                .iter()
+                .any(|arg| arg.starts_with("--mcp-config") || arg == "--strict-mcp-config")
+        {
+            return false;
+        }
+        agent.skill_ids.iter().any(|id| {
+            id.starts_with("hardware-")
+                || id.starts_with("kicad-")
+                || matches!(
+                    id.as_str(),
+                    "mechanical-design"
+                        | "component-selection"
+                        | "datasheet-review"
+                        | "dfm-review"
+                        | "power-integrity"
+                        | "signal-integrity"
+                )
+        })
+    }
+
     async fn execute_agent_with_tools(
         &self,
         room: &Room,
@@ -532,16 +579,57 @@ impl RoomOrchestrator {
         };
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
         let catalog = SkillCatalog::load(self.config_store.global_dir());
-        // Stage reports have their own required output format.
-        let skill_prompt = if let Some(task) = task {
-            let mut ids = agent.skill_ids.clone();
-            ids.retain(|id| {
-                task.stage().uses_skill(id) && (id != "serial-diagnostics" || agent.can_use_serial && self.plugins.enabled("serial"))
-            });
-            catalog.render_for(&ids)
-        } else {
-            catalog.render_for(&agent.skill_ids)
+        let linked = task.is_some_and(|t| t.spec.extension.is_some());
+        let hardware = self.chat_hardware(room, agent, &provider, task);
+        let profiles = match task {
+            None => self.plugins.profiles(),
+            Some(t) if linked => {
+                let (link, state) = t.binding()?;
+                let profile = self.plugins.active_profile(t)?;
+                if state.generation != profile.generation {
+                    return Err(crate::bmad::invalid("Extension changed. Retry the stage"));
+                }
+                [(link.plugin.clone(), profile)].into()
+            }
+            _ => Default::default(),
         };
+        let scoped = task
+            .filter(|_| {
+                agent.can_use_fs && match provider.kind {
+                    ProviderKind::OpenAiCompatible | ProviderKind::CodexCli => true,
+                    ProviderKind::ClaudeCli => profiles.values().any(|p| p.scoped_mcp),
+                    _ => false,
+                }
+            })
+            .and_then(|t| t.extension_tool());
+        let contributions = profiles
+            .iter()
+            .map(|(id, p)| (id.as_str(), p.skills.as_slice()))
+            .collect::<Vec<_>>();
+        let mut ids = agent.skill_ids.clone();
+        let stage = task.map(|task| {
+            ids.retain(|id| {
+                task.stage().uses_skill(id)
+                    && (id != "serial-diagnostics"
+                        || agent.can_use_serial && self.plugins.enabled("serial"))
+            });
+            serde_json::json!(task.stage())
+                .as_str()
+                .unwrap_or("specialist")
+                .to_string()
+        });
+        let tools = if scoped.is_some() || hardware {
+            &["hardware_query"][..]
+        } else {
+            &[]
+        };
+        let skill_prompt = catalog.render_scoped(
+            &ids,
+            &agent.skill_ids,
+            &contributions,
+            stage.as_deref(),
+            tools,
+        );
         let mut llm_messages = build_llm_messages(
             room,
             agent,
@@ -554,7 +642,7 @@ impl RoomOrchestrator {
         if let Some(task) = task {
             llm_messages.push(LlmMessage {
                 role: "user".into(),
-                content: Some(task.prompt()),
+                content: Some(task.prompt() + &task.extension_context(scoped.is_some())),
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
@@ -581,9 +669,17 @@ impl RoomOrchestrator {
         };
 
         if task.is_some() {
-            tool_defs.retain(|tool| tool["function"]["name"] != "hardware_query");
+            tool_defs.retain(|tool| {
+                let name = tool["function"]["name"].as_str().unwrap_or_default();
+                if linked {
+                    name.starts_with("serial_")
+                } else {
+                    name != "hardware_query"
+                }
+            });
+            tool_defs.extend(scoped);
         }
-        let read_only_files = task.is_some_and(|t| !t.stage().allows_file_write());
+        let read_only_files = linked || task.is_some_and(|t| !t.stage().allows_file_write());
         if read_only_files {
             tool_defs.retain(|tool| tool["function"]["name"] != "write_file");
         }
@@ -1075,16 +1171,29 @@ impl RoomOrchestrator {
                     }
                     "Error: Room or worktree changed".to_string()
                 } else {
-                    match tools::execute_tool(
-                        &self.workspace_id,
-                        &effective_root,
-                        agent,
-                        &self.plugins,
-                        &tc.function.name,
-                        &args,
-                    )
-                    .await
-                    {
+                    let result = match task {
+                        Some(task) if tc.function.name == "hardware_query" => {
+                            ScopedQuery {
+                                host: self,
+                                task,
+                                agent,
+                            }
+                            .query(&args)
+                            .await
+                        }
+                        _ => {
+                            tools::execute_tool(
+                                &self.workspace_id,
+                                &effective_root,
+                                agent,
+                                &self.plugins,
+                                &tc.function.name,
+                                &args,
+                            )
+                            .await
+                        }
+                    };
+                    match result {
                         Ok(out) => {
                             trace_steps.push(make_step(
                                 "tool_call",
@@ -1436,15 +1545,7 @@ impl RoomOrchestrator {
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
         let cli_res = run_bidirectional_cli_turn(CliTurnContext {
             plugins: &self.plugins,
-            hardware_enabled: self.plugins.enabled("hardware") && task.is_none() && agent.can_use_fs
-                && room.worktree_path.as_deref().map_or(true, |path| {
-                    std::path::Path::new(path) == effective_root && effective_root.is_dir()
-                })
-                && agent.skill_ids.iter().any(|id| {
-                id.starts_with("hardware-") || id.starts_with("kicad-") || matches!(id.as_str(),
-                    "mechanical-design" | "component-selection" | "datasheet-review" | "dfm-review" |
-                    "power-integrity" | "signal-integrity")
-            }),
+            hardware_enabled: self.chat_hardware(room, agent, provider, task),
             provider,
             model: &agent.model,
             extra_cli_args: &agent.extra_cli_args,
@@ -1452,6 +1553,11 @@ impl RoomOrchestrator {
             workspace_root: &effective_root,
             messages: llm_messages,
             bmad: task.map(|task| crate::cli_protocols::BmadTurn {
+                extension: task.spec.extension.as_ref().map(|_| ScopedQuery {
+                    host: self,
+                    task,
+                    agent,
+                }),
                 stage: task.stage(),
                 agent,
                 workspace_id: &self.workspace_id,

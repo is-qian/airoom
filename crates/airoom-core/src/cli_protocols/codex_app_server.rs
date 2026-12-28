@@ -109,7 +109,11 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         ctx.provider.base_url.trim()
     };
 
-    let custom_tokens = effective_cli_tokens(ctx.provider, ctx.extra_cli_args);
+    let custom_tokens = if ctx.bmad.as_ref().is_some_and(|turn| turn.extension.is_some()) {
+        Vec::new()
+    } else {
+        effective_cli_tokens(ctx.provider, ctx.extra_cli_args)
+    };
     let model = effective_model(ctx.provider, ctx.model);
 
     let (approval_policy, sandbox_mode) = turn_policies(&custom_tokens, ctx.bmad.as_ref());
@@ -131,7 +135,16 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         "ephemeral": true
     });
     let mut turn_tools = serial_tool_specs(ctx.bmad.as_ref());
-    if ctx.hardware_enabled && ctx.bmad.is_none() {
+    if let Some(query) = ctx.bmad.as_ref().and_then(|t| t.extension.as_ref()) {
+        if let Some(tool) = query
+            .task
+            .extension_tool()
+            .filter(|_| query.agent.can_use_fs)
+        {
+            let f = &tool["function"];
+            turn_tools.push(json!({"type":"function","name":f["name"],"description":f["description"],"inputSchema":f["parameters"]}));
+        }
+    } else if ctx.hardware_enabled && ctx.bmad.is_none() {
         if let Some(tool) = ctx.plugins.hardware_tool() {
             let f=&tool["function"];
             turn_tools.push(json!({"type":"function","name":f["name"],"description":f["description"],"inputSchema":f["parameters"]}));
@@ -270,6 +283,23 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
 
         // ServerRequest (has "id" and expects JSON-RPC response)
         if let Some(req_id) = msg.get("id").cloned() {
+            if ctx.bmad.as_ref().is_some_and(|t| t.extension.is_some())
+                && matches!(
+                    method,
+                    "item/commandExecution/requestApproval"
+                        | "execCommandApproval"
+                        | "item/fileChange/requestApproval"
+                        | "applyPatchApproval"
+                )
+            {
+                write_ndjson(
+                    &mut proc.stdin,
+                    &json!({"jsonrpc":"2.0","id":req_id,
+                    "result":{"decision":"decline"}}),
+                )
+                .await?;
+                continue;
+            }
             match method {
                 "item/tool/call" => {
                     let name = params["tool"].as_str().unwrap_or_default();
@@ -291,6 +321,17 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                                 Ok(text)=>("completed",text),
                                 Err(error)=>("error",error.to_string()),
                             }
+                        }
+                    } else if allowed && name == "hardware_query" {
+                        match ctx.bmad.as_ref().and_then(|turn| turn.extension.as_ref()) {
+                            Some(query) => tokio::select! {
+                                _ = ctx.cancel.cancelled()=>("rejected","Turn canceled".into()),
+                                result=query.query(args)=>match result {
+                                    Ok(text)=>("completed",text),
+                                    Err(error)=>("error",error.to_string()),
+                                }
+                            },
+                            None => ("rejected", "Task extension unavailable".into()),
                         }
                     } else {
                         match ctx.bmad.as_ref().filter(|_| allowed) {
@@ -778,7 +819,8 @@ fn turn_policies(
 ) -> (&'static str, &'static str) {
     let configured = map_codex_policies(tokens);
     let Some(turn) = bmad else { return configured };
-    if !turn.agent.can_use_fs
+    if turn.extension.is_some()
+        || !turn.agent.can_use_fs
         || configured.1 == "read-only"
         || tokens.iter().any(|s| s == "--sandbox=read-only")
         || tokens
@@ -964,6 +1006,7 @@ mod tests {
         let serial = crate::plugins::PluginHost::new(std::path::Path::new("."),tokio::sync::broadcast::channel(1).0);
         let policies = |agent: &crate::models::Agent, stage, args: &str| {
             let turn = super::super::BmadTurn {
+                extension: None,
                 agent,
                 stage,
                 workspace_id: "workspace",

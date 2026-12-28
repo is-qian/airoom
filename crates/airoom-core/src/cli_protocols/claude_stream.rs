@@ -1,3 +1,4 @@
+use super::scoped_mcp::Relay;
 use super::{
     ask_user_interaction, build_cli_prompt, collect_prompt_images, default_cli_usage,
     effective_cli_tokens, effective_model, send_trace_step, spawn_ndjson_cli,
@@ -80,20 +81,30 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     };
 
     let effective_m = effective_model(ctx.provider, ctx.model);
+    let linked = ctx.bmad.as_ref().is_some_and(|t| t.extension.is_some());
+    let mut provider = ctx.provider.clone();
+    if linked {
+        provider.cli_args.clear();
+    }
     let mut args = build_claude_stream_args_with_effort(
-        ctx.provider,
+        &provider,
         ctx.model,
-        ctx.extra_cli_args,
+        if linked { "" } else { ctx.extra_cli_args },
         ctx.reasoning_effort,
     );
     let cli_command = format!("{raw_bin} {}", args.join(" "));
+    let relay = Relay::configure(&ctx, &mut args)?;
     if ctx.hardware_enabled
         && ctx.bmad.is_none()
         && !args
             .iter()
             .any(|a| a.starts_with("--mcp-config") || a == "--strict-mcp-config")
     {
-        if let Some(bin) = ctx.plugins.hardware_mcp().filter(|_| ctx.workspace_root.is_absolute()) {
+        if let Some(bin) = ctx
+            .plugins
+            .hardware_mcp()
+            .filter(|_| ctx.workspace_root.is_absolute())
+        {
             let config = json!({"mcpServers":{"airoom":{"type":"stdio","command":bin,"args":[ctx.workspace_root]}}});
             args.splice(1..1, ["--mcp-config".into(), config.to_string()]);
         }
@@ -134,6 +145,8 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let mut reasoning_buf = String::new();
     let mut final_result_text = String::new();
     let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
+    let mut verified = Vec::new();
+    let mut serve = Box::pin(Relay::serve(relay.as_ref(), &ctx, &mut verified));
     let mut reported_usage: Option<TokenUsage> = None;
     let is_error;
 
@@ -142,6 +155,11 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
             _ = ctx.cancel.cancelled() => {
                 let _ = proc.child.kill().await;
                 return Err(AiRoomError::Other("Claude CLI canceled".into()));
+            }
+            result = &mut serve => {
+                let _ = proc.child.kill().await;
+                result?;
+                return Err(AiRoomError::Other("Task MCP stopped".into()));
             }
             line = proc.stdout_lines.next_line() => line?,
         };
@@ -204,7 +222,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                                         .await;
                                 }
                             }
-                        } else if btype == "tool_use" {
+                        } else if btype == "tool_use" && !linked {
                             let id = b
                                 .get("id")
                                 .and_then(Value::as_str)
@@ -232,7 +250,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     }
                 }
             }
-            "user" => {
+            "user" if !linked => {
                 if let Some(arr) = msg.pointer("/message/content").and_then(Value::as_array) {
                     for block in arr {
                         if block.get("type").and_then(Value::as_str) != Some("tool_result") {
@@ -293,7 +311,23 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     )
                     .await;
 
-                    let response_payload = if tool_name == "AskUserQuestion" {
+                    let response_payload = if linked && tool_name != "AskUserQuestion" {
+                        let allowed = relay.is_some() && tool_name == "mcp__airoom__hardware_query";
+                        send_trace_step(
+                            &ctx,
+                            trace_key,
+                            "approval",
+                            tool_name,
+                            "Task permissions",
+                            if allowed { "completed" } else { "rejected" },
+                        )
+                        .await;
+                        if allowed {
+                            json!({"behavior":"allow","updatedInput":input})
+                        } else {
+                            json!({"behavior":"deny","message":"Tool unavailable in this stage"})
+                        }
+                    } else if tool_name == "AskUserQuestion" {
                         let ans = handle_claude_ask_user(&ctx, &input).await;
                         send_trace_step(
                             &ctx,
@@ -407,6 +441,9 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         }
     }
 
+    drop(serve);
+    drop(relay);
+    tool_calls.extend(verified);
     let _ = proc.child.kill().await;
     let stderr_text = proc.stderr_task.await.unwrap_or_default();
 

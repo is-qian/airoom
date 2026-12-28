@@ -19,7 +19,7 @@ pub(super) fn check_serial_access(agent: &Agent, kind: &ProviderKind) -> Result<
 
 impl RoomOrchestrator {
     // Desktop and standalone servers may have the same workspace open.
-    fn task_lock(&self, task: &Task) -> Result<Option<File>> {
+    pub(super) fn task_lock(&self, task: &Task) -> Result<Option<File>> {
         let id = Uuid::parse_str(&task.id).map_err(|_| invalid("Invalid task ID"))?;
         let path = self
             .workspace_root
@@ -38,7 +38,7 @@ impl RoomOrchestrator {
         }
     }
 
-    fn task_changed(&self, task: &Task) {
+    pub(super) fn task_changed(&self, task: &Task) {
         let _ = self.event_tx.send(RuntimeEvent::BmadChanged {
             update: task.update(&self.workspace_id),
         });
@@ -77,6 +77,7 @@ impl RoomOrchestrator {
             Action::SetTestSerial { enabled: true } => Some(Stage::Test),
             _ => None,
         };
+        let mut guard = None;
         let mut task = match cmd.action {
             Action::Create { .. } if room.kind != RoomKind::Group => {
                 return Err(invalid("请在群聊中创建 BMAD 任务"));
@@ -107,10 +108,28 @@ impl RoomOrchestrator {
                     }
                     return Ok(());
                 }
+                if task.spec.extension.is_some() {
+                    guard = self.task_lock(&task)?;
+                    if guard.is_none() {
+                        return Err(invalid("任务正在执行 / Task busy"));
+                    }
+                }
                 task.apply(action)?;
                 task
             }
         };
+        if task.spec.extension.is_some() {
+            if configuring {
+                self.plugins
+                    .bind_design(&mut task, &self.extension_root(&room)?)?;
+            } else if matches!(task.status, Status::Running | Status::Done) {
+                self.plugins
+                    .check_design(&task, &self.extension_root(&room)?)?;
+                if task.status == Status::Done {
+                    task.verify_delivery()?;
+                }
+            }
+        }
         if (configuring && (task.spec.build_serial || task.spec.test_serial))
             || enabling_serial.is_some()
         {
@@ -179,6 +198,9 @@ impl RoomOrchestrator {
                 .iter()
                 .find(|p| p.id == agent.provider_id)
                 .ok_or_else(|| invalid("请先配置成员的模型提供商"))?;
+            if i >= task.step {
+                self.check_extension_member(&task, stages[i], &agent, &provider.kind)?;
+            }
             if task.spec.serial_enabled(stages[i]) && i >= task.step {
                 check_serial_access(&agent, &provider.kind)?;
             }
@@ -193,9 +215,12 @@ impl RoomOrchestrator {
             return Err(invalid("模型模式已变更，请修改任务后重新开始"));
         }
         task.demo = mocks != 0;
-        let lock = self
-            .task_lock(&task)?
-            .ok_or_else(|| invalid("任务正在执行"))?;
+        let lock = match guard {
+            Some(lock) => lock,
+            None => self
+                .task_lock(&task)?
+                .ok_or_else(|| invalid("任务正在执行"))?,
+        };
         let cancel = Arc::new(CancellationToken::new());
         match self.active_cancels.entry(room_id.to_string()) {
             dashmap::mapref::entry::Entry::Occupied(_) => {
@@ -240,16 +265,18 @@ impl RoomOrchestrator {
                         task.status = Status::Blocked;
                         task.error = "工具操作被拒绝，请检查后再继续。".into();
                     }
-                    Ok(Some(msg)) => {
-                        task.finish_with_tools(msg.sender_name, &msg.content, &msg.tool_calls)
-                    }
+                    Ok(Some(msg)) => self.finish_stage(task, msg),
                     Ok(None) => {
                         task.status = Status::Blocked;
                         task.error = "成员未交付报告或本轮被取消，请检查后重试。".into();
                     }
                     Err(err) => {
                         task.status = Status::Blocked;
-                        task.error = "执行失败，请检查成员配置和执行轨迹后重试。".into();
+                        task.error = if task.spec.extension.is_some() {
+                            err.to_string().chars().take(1000).collect()
+                        } else {
+                            "执行失败，请检查成员配置和执行轨迹后重试。".into()
+                        };
                         let _ = self.event_tx.send(RuntimeEvent::Error {
                             workspace_id: Some(self.workspace_id.clone()),
                             room_id: Some(task.room_id.clone()),
@@ -266,7 +293,11 @@ impl RoomOrchestrator {
         Ok(())
     }
 
-    async fn bmad_turn(&self, task: &Task, cancel: &CancellationToken) -> Result<Option<Message>> {
+    async fn bmad_turn(
+        &self,
+        task: &mut Task,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Message>> {
         let room = self
             .db
             .get_room(&task.room_id)?
@@ -290,11 +321,18 @@ impl RoomOrchestrator {
         } else {
             agent.can_use_serial = false;
         }
-        if !matches!(stage, Stage::Build | Stage::Test) {
+        if task.spec.extension.is_some() || !matches!(stage, Stage::Build | Stage::Test) {
             agent.can_use_shell = false;
             agent.require_approval_for_write = true;
         }
-        self.run_single_agent_turn(&room, &agent, cancel, Some(task))
-            .await
+        self.before_extension_turn(task, &room, &agent).await?;
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let msg = self
+            .run_single_agent_turn(&room, &agent, cancel, Some(task))
+            .await?;
+        self.after_extension_turn(task, &agent).await?;
+        Ok(msg)
     }
 }

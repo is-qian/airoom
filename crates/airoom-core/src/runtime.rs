@@ -296,6 +296,20 @@ impl AppRuntime {
                 }
             }
         }
+        if matches!(
+            request["action"].as_str(),
+            Some("bmad_preview" | "bmad_publish")
+        ) {
+            let room = room_id
+                .ok_or_else(|| AiRoomError::InvalidInput("Group required".into()))?
+                .to_owned();
+            let orchestrator = ws.orchestrator.clone();
+            return tokio::task::spawn_blocking(move || {
+                orchestrator.proposal_action(&room, &request)
+            })
+            .await
+            .map_err(|_| AiRoomError::Other("Check the output before retrying".into()))?;
+        }
         self.plugins.hardware_query(&root, room_id, request).await
     }
 
