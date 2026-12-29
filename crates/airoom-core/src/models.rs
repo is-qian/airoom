@@ -1151,6 +1151,8 @@ pub struct GitFileChange {
     pub old_path: Option<String>,
     pub status: String,
     pub staged: bool,
+    #[serde(default)]
+    pub size_bytes: u64,
     pub additions: usize,
     pub deletions: usize,
 }
@@ -1159,6 +1161,10 @@ pub struct GitFileChange {
 pub struct GitStatusResponse {
     pub repo: GitRepoInfo,
     pub changes: Vec<GitFileChange>,
+    pub branches: Vec<String>,
+    pub remote_branches: Vec<String>,
+    pub upstream: Option<String>,
+    pub detached: bool,
     pub ahead: usize,
     pub behind: usize,
 }

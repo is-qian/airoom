@@ -18,6 +18,7 @@ import type {
   CreateRoomInput,
   FeishuConfig,
   FeishuStatus,
+  GitAction,
   GitDiffFile,
   GitMergeResult,
   GitStatusResponse,
@@ -584,24 +585,22 @@ export const api = {
           },
         ),
 
-  commitRoomChanges: (
-    workspaceId: string,
-    message: string,
-    roomId?: string | null,
-  ) =>
-    isTauriEnv()
-      ? invoke<string>('commit_room_changes', {
-          workspaceId,
-          roomId: roomId ?? null,
-          message,
-        })
-      : apiFetch<{ output: string }>(
-          `/api/workspaces/${encodeURIComponent(workspaceId)}/git/commit`,
-          {
+  gitPanel: (workspaceId: string, roomId: string | null, repo: string) => {
+    const run = <T,>(request: GitAction | { action: 'repositories' | 'status' }
+      | { action: 'diff'; path: string; staged: boolean }) =>
+      isTauriEnv()
+        ? invoke<T>('git_action', { workspaceId, roomId, repo, request })
+        : apiFetch<T>(`/api/workspaces/${encodeURIComponent(workspaceId)}/git/action`, {
             method: 'POST',
-            body: JSON.stringify({ room_id: roomId ?? null, message }),
-          },
-        ).then((res) => res.output),
+            body: JSON.stringify({ room_id: roomId, repo, request }),
+          });
+    return {
+      repositories: () => run<string[]>({ action: 'repositories' }),
+      status: () => run<GitStatusResponse>({ action: 'status' }),
+      diff: (path: string, staged: boolean) => run<GitDiffFile>({ action: 'diff', path, staged }),
+      execute: (request: GitAction) => run<string>(request),
+    };
+  },
 
   getGitStatus: (workspaceId: string, roomId?: string | null) =>
     isTauriEnv()
@@ -611,17 +610,6 @@ export const api = {
         })
       : apiFetch<GitStatusResponse>(
           `/api/workspaces/${encodeURIComponent(workspaceId)}/git/status${qs({ room_id: roomId })}`,
-        ),
-
-  getGitDiff: (workspaceId: string, path: string, roomId?: string | null) =>
-    isTauriEnv()
-      ? invoke<GitDiffFile>('get_git_diff', {
-          workspaceId,
-          roomId: roomId ?? null,
-          path,
-        })
-      : apiFetch<GitDiffFile>(
-          `/api/workspaces/${encodeURIComponent(workspaceId)}/git/diff${qs({ path, room_id: roomId })}`,
         ),
 
   resolveApproval: (workspaceId: string, approvalId: string, approved: boolean) =>

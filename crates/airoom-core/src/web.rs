@@ -985,6 +985,21 @@ async fn dispatch_api(
             let res = runtime.merge_room_worktree(ws_id, room_id, req.commit_message)?;
             Ok((200, serde_json::to_value(res)?))
         }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "git" && e == "action" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                room_id: Option<String>,
+                repo: String,
+                request: crate::git::panel::GitAction,
+            }
+            let req: Body = parse_json_body(body)?;
+            let result = runtime
+                .git_action(ws_id, req.room_id.as_deref(), req.repo, req.request)
+                .await?;
+            Ok((200, serde_json::to_value(result)?))
+        }
         ("GET", [a, b, ws_id, d, e])
             if a == "api" && b == "workspaces" && d == "git" && e == "status" =>
         {

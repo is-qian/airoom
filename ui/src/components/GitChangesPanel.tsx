@@ -1,6 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Minus,
+  Plus,
   Check,
   FileCode2,
   GitBranch,
@@ -19,6 +23,8 @@ import { getT, type Lang } from '../i18n';
 import type {
   Agent,
   DiffAnnotation,
+  GitAction,
+  GitFileChange,
   GitDiffFile,
   GitDiffLine,
   GitMergeResult,
@@ -36,6 +42,12 @@ interface GitChangesPanelProps {
   onRoomUpdated: (room: Room) => void;
   onSendFeedback: (text: string) => Promise<void>;
   onInsertFeedback: (text: string) => void;
+}
+
+const largeStageBytes = 100 * 1024 * 1024;
+
+function formatSize(bytes: number) {
+  return bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GiB' : (bytes / 2 ** 20).toFixed(1) + ' MiB';
 }
 
 function statusBadge(status: string): { label: string; cls: string } {
@@ -72,7 +84,68 @@ function formatAnnotationPayload(
   return `${header}\n\n${blocks.join('\n\n')}`;
 }
 
-export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
+export const GitChangesPanel: React.FC<GitChangesPanelProps> = (props) => (
+  <RepositoryPicker
+    key={JSON.stringify([props.workspaceId, props.room?.id, props.room?.worktree_path])}
+    {...props}
+  />
+);
+
+function RepositoryPicker(props: GitChangesPanelProps) {
+  const { workspaceId, room, lang } = props;
+  const t = getT(lang);
+  const [repositories, setRepositories] = useState<string[]>([]);
+  const [selected, setSelected] = useState('');
+  const [scan, setScan] = useState(0);
+  const [scanning, setScanning] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const repoPath = repositories.includes(selected) ? selected : repositories[0];
+
+  useEffect(() => {
+    let ignore = false;
+    setScanning(true);
+    setError('');
+    api.gitPanel(workspaceId, room?.id ?? null, '.').repositories()
+      .then(paths => { if (!ignore) setRepositories(paths); })
+      .catch(err => { if (!ignore) setError(String(err)); })
+      .finally(() => { if (!ignore) setScanning(false); });
+    return () => { ignore = true; };
+  }, [workspaceId, room?.id, scan]);
+
+  return (
+    <>
+      <div className="flex items-center gap-2 px-2.5 pt-2 text-xs text-slate-300">
+        <span className="shrink-0">{t.gitRepository}</span>
+        <select
+          aria-label={t.gitRepository}
+          className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded px-1 py-1"
+          value={repoPath ?? ''}
+          disabled={busy || scanning || !repoPath}
+          onChange={e => setSelected(e.target.value)}
+        >
+          {repositories.map(path => <option key={path} value={path}>{path === '.' ? t.gitRoot : path}</option>)}
+        </select>
+        <button type="button" title={t.inspectorRefresh} disabled={busy || scanning}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer" onClick={() => setScan(n => n + 1)}>
+          <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+        </button>
+      </div>
+      {error && <div role="alert" className="p-2 text-xs break-all text-rose-300">{error}</div>}
+      {repoPath ? (
+        <RepositoryChanges key={repoPath} {...props} repoPath={repoPath}
+          refreshSignal={props.refreshSignal + scan} onBusy={setBusy} />
+      ) : !scanning && !error && <div className="p-3 text-xs text-slate-400">{t.gitNoRepo}</div>}
+    </>
+  );
+}
+
+const RepositoryChanges: React.FC<GitChangesPanelProps & {
+  repoPath: string;
+  onBusy: (busy: boolean) => void;
+}> = ({
+  repoPath,
+  onBusy,
   lang,
   workspaceId,
   room,
@@ -86,7 +159,9 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
   const t = getT(lang);
   const [statusData, setStatusData] = useState<GitStatusResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const git = useMemo(() => api.gitPanel(workspaceId, room?.id ?? null, repoPath), [workspaceId, room?.id, repoPath]);
+  const [selectedFile, setSelectedFile] = useState<GitFileChange | null>(null);
+  const statusVersion = useRef(0);
   const [diffData, setDiffData] = useState<GitDiffFile | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -97,6 +172,7 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
   const [showEnableWt, setShowEnableWt] = useState(false);
   const [branchInput, setBranchInput] = useState('');
   const [commitMsg, setCommitMsg] = useState('');
+  const [pendingStage, setPendingStage] = useState<{ paths: string[]; bytes: number } | null>(null);
 
   // Inline diff annotations keyed in a flat list per room session
   const [annotations, setAnnotations] = useState<DiffAnnotation[]>([]);
@@ -124,65 +200,49 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
     }
   }, [room?.id, room?.kind, roomMembers, targetAgentId]);
 
-  // Clear per-room transient line composer when room switches
   useEffect(() => {
-    setSelectedFile(null);
-    setDiffData(null);
-    setEditingLine(null);
-    setNoteInput('');
-    setErrorMsg(null);
-    setInfoMsg(null);
-    setShowEnableWt(false);
-    setBranchInput('');
-  }, [workspaceId, room?.id]);
+    onBusy(!!busyAction);
+    return () => onBusy(false);
+  }, [onBusy, busyAction]);
 
   const loadStatus = useCallback(async () => {
-    if (!workspaceId) return;
+    const version = ++statusVersion.current;
+    setPendingStage(null);
     setLoadingStatus(true);
     setErrorMsg(null);
     try {
-      const res = await api.getGitStatus(workspaceId, room?.id ?? null);
+      const res = await git.status();
+      if (version !== statusVersion.current) return;
       setStatusData(res);
-      if (selectedFile && !res.changes.some((c) => c.path === selectedFile)) {
-        setSelectedFile(null);
-        setDiffData(null);
-      }
+      setSelectedFile(prev => prev && (res.changes.find(c => c.path === prev.path && c.staged === prev.staged)
+        ?? res.changes.find(c => c.path === prev.path) ?? null));
     } catch (err) {
+      if (version !== statusVersion.current) return;
+      setStatusData(null);
+      setSelectedFile(null);
       setErrorMsg(String(err));
     } finally {
-      setLoadingStatus(false);
+      if (version === statusVersion.current) setLoadingStatus(false);
     }
-  }, [workspaceId, room?.id, selectedFile]);
-
-  const loadDiff = useCallback(
-    async (filePath: string) => {
-      if (!workspaceId) return;
-      setSelectedFile(filePath);
-      setLoadingDiff(true);
-      setErrorMsg(null);
-      setEditingLine(null);
-      try {
-        const res = await api.getGitDiff(workspaceId, filePath, room?.id ?? null);
-        setDiffData(res);
-      } catch (err) {
-        setErrorMsg(String(err));
-        setDiffData(null);
-      } finally {
-        setLoadingDiff(false);
-      }
-    },
-    [workspaceId, room?.id],
-  );
+  }, [git]);
 
   useEffect(() => {
-    if (!active) return;
-    void loadStatus();
-  }, [active, workspaceId, room?.id, room?.worktree_path, refreshSignal, loadStatus]);
+    if (active) void loadStatus();
+  }, [active, refreshSignal, loadStatus]);
 
   useEffect(() => {
-    if (!active || !selectedFile) return;
-    void loadDiff(selectedFile);
-  }, [refreshSignal]); // eslint-disable-line react-hooks/exhaustive-deps
+    let ignore = false;
+    setDiffData(null);
+    setEditingLine(null);
+    setLoadingDiff(!!selectedFile);
+    if (selectedFile) {
+      git.diff(selectedFile.path, selectedFile.staged)
+        .then(data => { if (!ignore) setDiffData(data); })
+        .catch(err => { if (!ignore) setErrorMsg(String(err)); })
+        .finally(() => { if (!ignore) setLoadingDiff(false); });
+    }
+    return () => { ignore = true; };
+  }, [git, selectedFile]);
 
   const handleBindWorktree = async () => {
     if (!room) return;
@@ -224,24 +284,47 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
     }
   };
 
-  const handleCommit = async () => {
-    if (!commitMsg.trim()) return;
-    setBusyAction('commit');
+  const repo = statusData?.repo;
+  const changes = statusData?.changes ?? [];
+  const staged = changes.filter(c => c.staged);
+  const unstaged = changes.filter(c => !c.staged);
+  const locked = !!busyAction || loadingStatus;
+  const conflicts = changes.some(c => c.status === 'conflicted');
+  const canCommit = !locked && !conflicts && !!commitMsg.trim() && staged.length > 0;
+
+  const runAction = async (request: GitAction) => {
+    if (locked || (request.action === 'commit' && !canCommit)) return;
+    setBusyAction(request.action);
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      const out = await api.commitRoomChanges(workspaceId, commitMsg.trim(), room?.id ?? null);
-      setCommitMsg('');
-      setInfoMsg(out || 'Committed');
-      setSelectedFile(null);
-      setDiffData(null);
+      const out = await git.execute(request);
+      if (request.action === 'commit' || request.action === 'switch') setCommitMsg('');
+      if (request.action === 'switch') {
+        setSelectedFile(null);
+        setAnnotations([]);
+      }
+      if (out) setInfoMsg(out);
       await loadStatus();
     } catch (err) {
+      await loadStatus();
       setErrorMsg(String(err));
     } finally {
       setBusyAction(null);
     }
   };
+
+  const updateIndex = (files: GitFileChange[], unstage: boolean) => {
+    const paths = files.map(file => file.path);
+    const bytes = files.reduce((total, file) => total + file.size_bytes, 0);
+    if (!unstage && bytes >= largeStageBytes) {
+      setPendingStage({ paths, bytes });
+      return;
+    }
+    void runAction({ action: unstage ? 'unstage' : 'stage', paths });
+  };
+
+  const handleCommit = () => runAction({ action: 'commit', message: commitMsg.trim() });
 
   const handleMerge = async () => {
     if (!room) return;
@@ -252,7 +335,7 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
       const res: GitMergeResult = await api.mergeRoomWorktree(
         workspaceId,
         room.id,
-        commitMsg.trim() || null,
+        null,
       );
       if (res.ok) {
         setCommitMsg('');
@@ -290,7 +373,8 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
 
   const buildPayload = () => {
     const target = roomMembers.find((a) => a.id === targetAgentId) ?? null;
-    return formatAnnotationPayload(annotations, target, room?.worktree_branch);
+    const notes = repoPath === '.' ? annotations : annotations.map(a => ({ ...a, filePath: repoPath + '/' + a.filePath }));
+    return formatAnnotationPayload(notes, target, repo?.current_branch);
   };
 
   const handleSendAllFeedback = async () => {
@@ -312,46 +396,69 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
     onInsertFeedback(buildPayload());
   };
 
-  const repo = statusData?.repo;
-  const changes = statusData?.changes ?? [];
+  if (pendingStage) {
+    return (
+      <div role="alert" className="m-2 p-3 rounded-lg border border-amber-500/40 bg-amber-950/40 text-amber-200 text-xs">
+        {t.gitLargeStage(pendingStage.paths.length, formatSize(pendingStage.bytes))}
+        <div className="mt-2 flex justify-end gap-2">
+          <button type="button" onClick={() => setPendingStage(null)}
+            className="px-2 py-1 rounded bg-slate-800 text-slate-200 cursor-pointer">{t.cancel}</button>
+          <button type="button" disabled={locked} onClick={() => {
+            setPendingStage(null);
+            void runAction({ action: 'stage', paths: pendingStage.paths });
+          }} className="px-2 py-1 rounded bg-amber-600 text-white cursor-pointer">{t.gitStage}</button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 min-h-0 flex flex-col border-b border-slate-800/80 overflow-hidden">
-      {/* Worktree / Git Status Header */}
-      <div className="p-2.5 border-b border-slate-800/80 space-y-2 bg-slate-900/50 shrink-0">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <GitBranch className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-            <span className="text-xs font-semibold text-slate-200 truncate">
-              {repo?.current_branch ?? t.worktreeSectionTitle}
-            </span>
-            {repo?.is_worktree && (
-              <span className="px-1.5 py-0.5 rounded text-[10px] bg-violet-500/20 text-violet-300 border border-violet-500/30 shrink-0">
-                Worktree
-                {statusData && (statusData.ahead > 0 || statusData.behind > 0)
-                  ? ` +${statusData.ahead}/-${statusData.behind}`
-                  : ''}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => void loadStatus()}
-            disabled={loadingStatus}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
-            title={t.inspectorRefresh}
+      <div className="p-2.5 border-b border-slate-800/80 space-y-2 bg-slate-900/50 shrink-0 max-h-[55%] overflow-auto">
+        <div className="flex items-center gap-1.5 text-[11px] text-slate-200">
+          <GitBranch className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+          <select
+            aria-label={t.gitBranch}
+            title={repo?.is_worktree ? t.gitBound : t.gitBranch}
+            className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded px-1 py-1"
+            value={repo?.current_branch ? 'local:' + repo.current_branch : ''}
+            disabled={locked || !repo || repo.is_worktree}
+            onChange={e => {
+              const value = e.target.value;
+              void runAction({ action: 'switch', remote: value.startsWith('remote:'), branch: value.slice(value.indexOf(':') + 1) });
+            }}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingStatus ? 'animate-spin' : ''}`} />
-          </button>
+            {repo?.current_branch && !statusData?.branches.includes(repo.current_branch) &&
+              <option value={'local:' + repo.current_branch}>{repo.current_branch}</option>}
+            <optgroup label={t.gitLocal}>
+              {statusData?.branches.map(b => <option key={b} value={'local:' + b}>{b}</option>)}
+            </optgroup>
+            {!!statusData?.remote_branches.length && <optgroup label={t.gitRemote}>
+              {statusData.remote_branches.map(b => <option key={b} value={'remote:' + b}>{b}</option>)}
+            </optgroup>}
+          </select>
+          {(loadingStatus || busyAction) && <LoaderCircle className="w-3.5 h-3.5 shrink-0 animate-spin" />}
         </div>
-
-        {repo && !repo.is_git_repo && (
-          <div className="text-[11px] text-slate-400 bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-2">
-            {t.worktreeNotGitRepo}
+        {repo && statusData && (
+          <div className="flex items-center gap-1 text-[11px] text-slate-300">
+            <span className="flex-1 truncate" title={statusData.upstream ?? undefined}>
+              {repo.is_worktree ? 'Worktree' : statusData.upstream}
+              {(repo.is_worktree || statusData.upstream) && ` ↑${statusData.ahead} ↓${statusData.behind}`}
+            </span>
+            <button type="button" disabled={locked || statusData.detached || !statusData.upstream}
+              onClick={() => void runAction({ action: 'pull' })}
+              className="inline-flex items-center gap-1 rounded px-2 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 cursor-pointer">
+              <ArrowDown className="w-3 h-3" />{t.gitPull}
+            </button>
+            <button type="button" disabled={locked || statusData.detached}
+              title={statusData.upstream ?? t.gitPublish} onClick={() => void runAction({ action: 'push' })}
+              className="inline-flex items-center gap-1 rounded px-2 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 cursor-pointer">
+              <ArrowUp className="w-3 h-3" />{t.gitPush}
+            </button>
           </div>
         )}
 
-        {repo?.is_git_repo && room && !room.worktree_path && (
+        {repoPath === '.' && repo?.is_git_repo && room && !room.worktree_path && (
           <div>
             {!showEnableWt ? (
               <button
@@ -393,7 +500,7 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
           </div>
         )}
 
-        {repo?.is_git_repo && (changes.length > 0 || room?.worktree_path) && (
+        {repo?.is_git_repo && (changes.length > 0 || repo.is_worktree) && (
           <div className="space-y-1.5">
             <div className="flex items-center gap-1">
               <input
@@ -401,27 +508,30 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
                 value={commitMsg}
                 onChange={(e) => setCommitMsg(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && commitMsg.trim()) void handleCommit();
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && canCommit) void handleCommit();
                 }}
-                placeholder={t.worktreeCommitPlaceholder}
+                disabled={!!busyAction}
+                placeholder={staged.length ? t.worktreeCommitPlaceholder : t.gitNeedStage}
                 className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-[11px] text-slate-200 placeholder-slate-500 outline-none"
               />
               <button
                 type="button"
-                disabled={busyAction !== null || !commitMsg.trim() || changes.length === 0}
+                disabled={!canCommit}
                 onClick={() => void handleCommit()}
                 title={t.worktreeCommitBtn}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-[11px] cursor-pointer shrink-0"
               >
                 <GitCommitHorizontal className="w-3 h-3" />
-                <span>{t.worktreeCommitBtn}</span>
+                <span>{t.worktreeCommitBtn} ({staged.length})</span>
               </button>
             </div>
-            {room?.worktree_path && (
+            {conflicts && <div className="text-[11px] text-amber-300">{t.gitConflicts}</div>}
+            {repo.is_worktree && (
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={busyAction !== null}
+                  disabled={locked || changes.length > 0}
+                  title={changes.length ? t.gitCleanMerge : t.worktreeMergeBtn}
                   onClick={() => void handleMerge()}
                   className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/35 text-emerald-200 text-[11px] cursor-pointer disabled:opacity-50"
                 >
@@ -463,7 +573,7 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
 
         {infoMsg && (
           <div className="px-2 py-1.5 rounded bg-emerald-950/50 border border-emerald-500/35 text-[11px] text-emerald-200 flex items-center justify-between gap-2">
-            <span className="truncate">{infoMsg}</span>
+            <span className="truncate" title={infoMsg}>{infoMsg}</span>
             <button
               type="button"
               onClick={() => setInfoMsg(null)}
@@ -475,65 +585,60 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
         )}
       </div>
 
-      {/* Changed Files List */}
       {repo?.is_git_repo && (
-        <div className="border-b border-slate-800/80 max-h-36 overflow-y-auto shrink-0 bg-slate-950/40">
+        <div className={`border-b border-slate-800/80 overflow-y-auto bg-slate-950/40 ${selectedFile ? 'max-h-[35%]' : 'flex-1 min-h-0'}`}>
           {changes.length === 0 ? (
-            <div className="px-3 py-3 text-[11px] text-slate-400 text-center">
-              {t.worktreeCleanState}
-            </div>
-          ) : (
-            <div className="p-1.5 space-y-0.5">
-              <div className="px-1.5 py-0.5 text-[10px] text-slate-400 font-medium">
-                {t.worktreeChangedFiles(changes.length)}
-              </div>
-              {changes.map((c) => {
-                const badge = statusBadge(c.status);
-                const isSelected = selectedFile === c.path;
-                const annCount = annotations.filter((a) => a.filePath === c.path).length;
-                return (
-                  <button
-                    key={c.path}
-                    type="button"
-                    onClick={() => void loadDiff(c.path)}
-                    className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded text-left text-[11px] cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-blue-600/20 text-blue-200 border border-blue-500/30'
-                        : 'text-slate-300 hover:bg-slate-800/70'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5 min-w-0 flex-1">
-                      <span
-                        className={`w-4 h-4 rounded border text-[10px] font-mono font-bold flex items-center justify-center shrink-0 ${badge.cls}`}
-                      >
-                        {badge.label}
-                      </span>
-                      <FileCode2 className="w-3 h-3 text-slate-500 shrink-0" />
-                      <span className="truncate font-mono">{c.path}</span>
-                    </span>
-                    <span className="flex items-center gap-1 text-[10px] font-mono shrink-0">
-                      {annCount > 0 && (
-                        <span className="px-1 rounded bg-amber-500/20 text-amber-300">
-                          {annCount}
-                        </span>
-                      )}
-                      {c.additions > 0 && (
-                        <span className="text-emerald-400">+{c.additions}</span>
-                      )}
-                      {c.deletions > 0 && (
-                        <span className="text-rose-400">-{c.deletions}</span>
-                      )}
-                    </span>
+            <div className="p-3 text-[11px] text-slate-400 text-center">{t.worktreeCleanState}</div>
+          ) : [true, false].map(isStaged => {
+            const files = isStaged ? staged : unstaged;
+            const Icon = isStaged ? Minus : Plus;
+            return (
+              <section key={String(isStaged)} className="text-[11px]">
+                <div className="sticky top-0 z-10 px-2 py-1 flex items-center justify-between bg-slate-900 text-slate-300">
+                  <span className="font-semibold">{isStaged ? t.gitStaged : t.gitUnstaged} ({files.length})</span>
+                  <button type="button" disabled={locked || !files.length}
+                    onClick={() => updateIndex(files, isStaged)}
+                    className="flex items-center gap-1 rounded hover:bg-slate-700 text-sky-300 disabled:opacity-40 cursor-pointer px-1 py-0.5">
+                    <Icon className="w-3 h-3" />{isStaged ? t.gitUnstageAll : t.gitStageAll}
                   </button>
-                );
-              })}
-            </div>
-          )}
+                </div>
+                {files.map(c => {
+                  const badge = statusBadge(c.status);
+                  const isSelected = selectedFile?.path === c.path && selectedFile.staged === c.staged;
+                  const annCount = annotations.filter(a => a.filePath === c.path).length;
+                  const label = isStaged ? t.gitUnstage : t.gitStage;
+                  return (
+                    <div key={c.path} className={`flex items-center px-1 gap-1 ${isSelected
+                      ? 'bg-blue-600/20 text-blue-200' : 'text-slate-300 hover:bg-slate-800/70'}`}>
+                      <button type="button" title={c.old_path ? c.old_path + ' → ' + c.path : c.path}
+                        onClick={() => setSelectedFile(isSelected ? null : c)}
+                        className="flex flex-1 min-w-0 items-center gap-1.5 px-1 py-1 text-left font-mono cursor-pointer">
+                        <span className={`w-4 h-4 rounded border text-[10px] font-bold flex items-center justify-center shrink-0 ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                        <FileCode2 className="w-3 h-3 text-slate-500 shrink-0" />
+                        <span className="truncate flex-1">{c.path}</span>
+                        {annCount > 0 && <span className="px-1 rounded bg-amber-500/20 text-amber-300">{annCount}</span>}
+                        {c.size_bytes >= largeStageBytes && <span className="text-amber-300">{formatSize(c.size_bytes)}</span>}
+                        {c.additions > 0 && <span className="text-emerald-400">+{c.additions}</span>}
+                        {c.deletions > 0 && <span className="text-rose-400">-{c.deletions}</span>}
+                      </button>
+                      <button type="button" title={label} aria-label={label + ' ' + c.path}
+                        disabled={locked} onClick={() => updateIndex([c], isStaged)}
+                        className="p-1 text-sky-300 rounded hover:bg-slate-700 disabled:opacity-40 cursor-pointer">
+                        <Icon className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </section>
+            );
+          })}
         </div>
       )}
 
       {/* Diff Line Viewer */}
-      <div className="flex-1 min-h-0 overflow-auto bg-slate-950/70 font-mono text-[11px]">
+      <div className={`min-h-0 overflow-auto bg-slate-950/70 font-mono text-[11px] ${selectedFile ? 'flex-1' : 'hidden'}`}>
         {loadingDiff ? (
           <div className="p-4 flex items-center justify-center gap-2 text-slate-400 text-xs">
             <LoaderCircle className="w-4 h-4 animate-spin" />
@@ -544,7 +649,7 @@ export const GitChangesPanel: React.FC<GitChangesPanelProps> = ({
           ) : (
             <div className="min-w-max">
               <div className="sticky top-0 z-10 px-2.5 py-1 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between text-[10px] text-slate-400 font-sans">
-                <span className="truncate font-mono text-slate-200">{diffData.path}</span>
+                <span className="truncate font-mono text-slate-200">{selectedFile?.staged ? t.gitStaged : t.gitUnstaged} · {diffData.path}</span>
                 <span>{t.worktreeAddAnnotationTitle}</span>
               </div>
               {diffData.truncated && (

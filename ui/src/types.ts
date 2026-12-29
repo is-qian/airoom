@@ -304,6 +304,12 @@ export interface CreateRoomInput {
   worktree_branch?: string | null;
 }
 
+export type GitAction =
+  | { action: 'stage' | 'unstage'; paths: string[] }
+  | { action: 'commit'; message: string }
+  | { action: 'pull' | 'push' }
+  | { action: 'switch'; branch: string; remote: boolean };
+
 export interface GitRepoInfo {
   is_git_repo: boolean;
   repo_root: string | null;
@@ -320,6 +326,7 @@ export interface GitFileChange {
   old_path: string | null;
   status: string;
   staged: boolean;
+  size_bytes: number;
   additions: number;
   deletions: number;
 }
@@ -327,6 +334,10 @@ export interface GitFileChange {
 export interface GitStatusResponse {
   repo: GitRepoInfo;
   changes: GitFileChange[];
+  branches: string[];
+  remote_branches: string[];
+  upstream: string | null;
+  detached: boolean;
   ahead: number;
   behind: number;
 }

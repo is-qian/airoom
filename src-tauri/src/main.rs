@@ -683,6 +683,21 @@ fn merge_room_worktree(
 }
 
 #[tauri::command]
+async fn git_action(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: Option<String>,
+    repo: String,
+    request: airoom_core::git::panel::GitAction,
+) -> Result<airoom_core::git::panel::GitResult, String> {
+    state
+        .runtime
+        .git_action(&workspace_id, room_id.as_deref(), repo, request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn commit_room_changes(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -1367,6 +1382,7 @@ fn main() {
             bind_room_worktree,
             unbind_room_worktree,
             merge_room_worktree,
+            git_action,
             commit_room_changes,
             get_git_status,
             get_git_diff,

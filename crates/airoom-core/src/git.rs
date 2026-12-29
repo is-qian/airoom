@@ -3,8 +3,12 @@ use crate::models::{
     GitDiffFile, GitDiffLine, GitFileChange, GitMergeResult, GitRepoInfo, GitStatusResponse, Room,
 };
 use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+pub mod panel;
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
 const MAX_DIFF_LINES: usize = 3000;
@@ -28,6 +32,7 @@ pub fn resolve_room_effective_path(workspace_root: &Path, room: Option<&Room>) -
 
 fn run_git(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
     Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -264,9 +269,9 @@ pub fn build_repo_info(workspace_root: &Path, room: Option<&Room>) -> GitRepoInf
 fn parse_numstat_map(dir: &Path, cached: bool) -> HashMap<String, (usize, usize)> {
     let mut map = HashMap::new();
     let args: &[&str] = if cached {
-        &["diff", "--cached", "--numstat"]
+        &["diff", "--cached", "--numstat", "-z"]
     } else {
-        &["diff", "--numstat"]
+        &["diff", "--numstat", "-z"]
     };
     let Ok(out) = run_git(dir, args) else {
         return map;
@@ -274,7 +279,9 @@ fn parse_numstat_map(dir: &Path, cached: bool) -> HashMap<String, (usize, usize)
     if !out.status.success() {
         return map;
     }
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let mut fields = raw.split_terminator('\0');
+    while let Some(line) = fields.next() {
         let mut parts = line.splitn(3, '\t');
         let Some(add_str) = parts.next() else {
             continue;
@@ -285,6 +292,13 @@ fn parse_numstat_map(dir: &Path, cached: bool) -> HashMap<String, (usize, usize)
         let Some(path) = parts.next() else {
             continue;
         };
+        let path = if path.is_empty() {
+            fields.next();
+            let Some(new_path) = fields.next() else { break };
+            new_path
+        } else {
+            path
+        };
         let add = add_str.parse::<usize>().unwrap_or(0);
         let del = del_str.parse::<usize>().unwrap_or(0);
         let entry = map.entry(path.to_string()).or_insert((0, 0));
@@ -294,14 +308,13 @@ fn parse_numstat_map(dir: &Path, cached: bool) -> HashMap<String, (usize, usize)
     map
 }
 
-fn map_porcelain_status(x: char, y: char) -> (String, bool) {
+fn map_porcelain_status(x: char, y: char) -> String {
     if x == '?' && y == '?' {
-        return ("untracked".to_string(), false);
+        return "untracked".into();
     }
     if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
-        return ("conflicted".to_string(), false);
+        return "conflicted".into();
     }
-    let staged = x != ' ' && x != '?';
     let code = if y != ' ' && y != '?' { y } else { x };
     let status = match code {
         'A' => "added",
@@ -311,114 +324,191 @@ fn map_porcelain_status(x: char, y: char) -> (String, bool) {
         'M' | 'T' => "modified",
         _ => "modified",
     };
-    (status.to_string(), staged)
+    status.to_string()
 }
 
-pub fn get_git_status(workspace_root: &Path, room: Option<&Room>) -> Result<GitStatusResponse> {
-    let repo = build_repo_info(workspace_root, room);
-    if !repo.is_git_repo {
-        return Ok(GitStatusResponse {
-            repo,
-            changes: Vec::new(),
-            ahead: 0,
-            behind: 0,
-        });
-    }
+fn read_untracked_prefix(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    // One extra byte detects truncation even if the file grows during the read.
+    File::open(path)?
+        .take(MAX_DIFF_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
 
-    let effective = PathBuf::from(&repo.effective_path);
-    let out = run_git(&effective, &["status", "--porcelain=v1", "-z", "-uall"])?;
+fn looks_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8192).any(|&b| b == 0)
+}
+
+fn untracked_line_count(path: &Path, meta: &fs::Metadata) -> io::Result<usize> {
+    if meta.is_symlink() {
+        return Ok(1);
+    }
+    if !meta.is_file() || meta.len() > MAX_DIFF_BYTES as u64 {
+        return Ok(0);
+    }
+    let bytes = read_untracked_prefix(path)?;
+    if bytes.len() > MAX_DIFF_BYTES || looks_binary(&bytes) {
+        return Ok(0);
+    }
+    Ok(std::str::from_utf8(&bytes).map_or(0, |s| s.lines().count()))
+}
+
+fn file_changes(dir: &Path, include_stats: bool) -> Result<Vec<GitFileChange>> {
+    let out = run_git(dir, &["status", "--porcelain=v1", "-z", "-uall"])?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(AiRoomError::Other(format!("git status failed: {stderr}")));
     }
-
-    let unstaged_stats = parse_numstat_map(&effective, false);
-    let staged_stats = parse_numstat_map(&effective, true);
-
-    let raw = &out.stdout;
-    let tokens: Vec<String> = raw
-        .split(|&b| b == 0)
-        .filter(|s| !s.is_empty())
-        .map(|s| String::from_utf8_lossy(s).to_string())
-        .collect();
-
+    let stats = [false, true].map(|cached| {
+        if include_stats {
+            parse_numstat_map(dir, cached)
+        } else {
+            HashMap::new()
+        }
+    });
+    let mut tokens = out.stdout.split(|b| *b == 0);
     let mut changes = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        let entry = &tokens[i];
+    while let Some(entry) = tokens.next() {
         if entry.len() < 4 {
-            i += 1;
             continue;
         }
-        let mut chars = entry.chars();
-        let x = chars.next().unwrap_or(' ');
-        let y = chars.next().unwrap_or(' ');
-        let path = entry[3..].to_string();
-        let mut old_path = None;
-        if (x == 'R' || x == 'C') && i + 1 < tokens.len() {
-            old_path = Some(tokens[i + 1].clone());
-            i += 1;
-        }
-        let (status, staged) = map_porcelain_status(x, y);
-        let (u_add, u_del) = unstaged_stats.get(&path).copied().unwrap_or((0, 0));
-        let (s_add, s_del) = staged_stats.get(&path).copied().unwrap_or((0, 0));
-        let (additions, deletions) = if status == "untracked" {
-            let line_count = std::fs::read_to_string(effective.join(&path))
-                .map(|s| s.lines().count())
-                .unwrap_or(0);
-            (line_count, 0)
+        let (x, y) = (entry[0] as char, entry[1] as char);
+        let renamed = matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C');
+        let old_path = if renamed {
+            tokens.next().and_then(|p| std::str::from_utf8(p).ok())
         } else {
-            (u_add + s_add, u_del + s_del)
+            None
         };
-
-        changes.push(GitFileChange {
-            path,
-            old_path,
-            status,
-            staged,
-            additions,
-            deletions,
-        });
-        i += 1;
-    }
-
-    let (ahead, behind) = if repo.is_worktree {
-        if let (Some(base), Some(cur)) = (repo.base_branch.as_deref(), repo.current_branch.as_deref()) {
-            if base != cur {
-                let range = format!("{base}...{cur}");
-                if let Some(counts) = git_stdout_trimmed(&effective, &["rev-list", "--left-right", "--count", &range]) {
-                    let mut parts = counts.split_whitespace();
-                    let b = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-                    let a = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-                    (a, b)
-                } else {
-                    (0, 0)
-                }
-            } else {
-                (0, 0)
-            }
-        } else {
-            (0, 0)
+        let Ok(path) = std::str::from_utf8(&entry[3..]) else {
+            continue;
+        };
+        // Untracked nested repositories are separate selections, never gitlinks to add in bulk.
+        if path.ends_with('/') {
+            continue;
         }
-    } else {
-        (0, 0)
-    };
+        let status = map_porcelain_status(x, y);
+        let mut push = |status: String, staged: bool| {
+            let meta = if include_stats && !staged && status != "deleted" {
+                fs::symlink_metadata(dir.join(path)).ok()
+            } else {
+                None
+            };
+            let (additions, deletions) = if status == "untracked" {
+                let lines = meta
+                    .as_ref()
+                    .and_then(|m| untracked_line_count(&dir.join(path), m).ok());
+                (lines.unwrap_or(0), 0)
+            } else {
+                stats[staged as usize]
+                    .get(path)
+                    .copied()
+                    .unwrap_or_default()
+            };
+            let old_path = if status == "renamed" {
+                old_path.map(str::to_owned)
+            } else {
+                None
+            };
+            let size_bytes = meta.filter(|m| m.is_file()).map_or(0, |m| m.len());
+            changes.push(GitFileChange {
+                path: path.into(),
+                old_path,
+                status,
+                staged,
+                size_bytes,
+                additions,
+                deletions,
+            });
+        };
+        if matches!(status.as_str(), "conflicted" | "untracked") {
+            push(status, false);
+        } else {
+            if x != ' ' {
+                push(map_porcelain_status(x, ' '), true);
+            }
+            if y != ' ' {
+                push(map_porcelain_status(' ', y), false);
+            }
+        }
+    }
+    Ok(changes)
+}
 
-    Ok(GitStatusResponse {
+pub fn get_git_status(workspace_root: &Path, room: Option<&Room>) -> Result<GitStatusResponse> {
+    let repo = build_repo_info(workspace_root, room);
+    let mut status = GitStatusResponse {
         repo,
-        changes,
-        ahead,
-        behind,
-    })
+        changes: Vec::new(),
+        branches: Vec::new(),
+        remote_branches: Vec::new(),
+        upstream: None,
+        detached: false,
+        ahead: 0,
+        behind: 0,
+    };
+    let Some(root) = status
+        .repo
+        .repo_root
+        .as_deref()
+        .filter(|_| status.repo.is_git_repo)
+    else {
+        return Ok(status);
+    };
+    let dir = Path::new(root);
+    status.changes = file_changes(dir, true)?;
+    status.detached = git_stdout_trimmed(dir, &["symbolic-ref", "--quiet", "HEAD"]).is_none();
+    let refs = git_stdout_trimmed(
+        dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%09%(symref)%09%(HEAD)%09%(upstream:short)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .unwrap_or_default();
+    for line in refs.lines() {
+        let mut parts = line.split('\t');
+        let name = parts.next().unwrap_or_default();
+        if !parts.next().unwrap_or_default().is_empty() {
+            continue;
+        }
+        if let Some(local) = name.strip_prefix("refs/heads/") {
+            status.branches.push(local.to_string());
+            if parts.next() == Some("*") {
+                status.upstream = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+            }
+        } else if let Some(remote) = name.strip_prefix("refs/remotes/") {
+            status.remote_branches.push(remote.to_string());
+        }
+    }
+    let base = if status.repo.is_worktree {
+        status.repo.base_branch.as_deref()
+    } else {
+        status.upstream.as_deref().map(|_| "@{upstream}")
+    };
+    if let Some(base) = base {
+        let range = format!("{base}...HEAD");
+        if let Some(counts) =
+            git_stdout_trimmed(dir, &["rev-list", "--left-right", "--count", &range])
+        {
+            let mut parts = counts.split_whitespace();
+            status.behind = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            status.ahead = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        }
+    }
+    Ok(status)
 }
 
 fn validate_relative_repo_path(rel_path: &str) -> Result<PathBuf> {
-    let trimmed = rel_path.trim();
-    if trimmed.is_empty() {
-        return Err(AiRoomError::InvalidInput("File path cannot be empty".into()));
+    if rel_path.is_empty() {
+        return Err(AiRoomError::InvalidInput(
+            "File path cannot be empty".into(),
+        ));
     }
     let mut clean = PathBuf::new();
-    for comp in Path::new(trimmed).components() {
+    for comp in Path::new(rel_path).components() {
         match comp {
             Component::Normal(p) => clean.push(p),
             Component::CurDir => {}
@@ -430,7 +520,9 @@ fn validate_relative_repo_path(rel_path: &str) -> Result<PathBuf> {
         }
     }
     if clean.as_os_str().is_empty() {
-        return Err(AiRoomError::InvalidInput("Invalid relative file path".into()));
+        return Err(AiRoomError::InvalidInput(
+            "Invalid relative file path".into(),
+        ));
     }
     Ok(clean)
 }
@@ -532,31 +624,78 @@ fn parse_unified_diff(raw: &str) -> (bool, bool, Vec<GitDiffLine>) {
     (is_binary, truncated, lines)
 }
 
-pub fn get_git_diff(workspace_root: &Path, room: Option<&Room>, file_path: &str) -> Result<GitDiffFile> {
-    let rel = validate_relative_repo_path(file_path)?;
-    let rel_str = rel.to_string_lossy().replace('\\', "/");
+pub fn get_git_diff(
+    workspace_root: &Path,
+    room: Option<&Room>,
+    file_path: &str,
+) -> Result<GitDiffFile> {
     let effective = resolve_room_effective_path(workspace_root, room);
-    if git_repo_root(&effective).is_none() {
-        return Err(AiRoomError::InvalidInput("Not a Git repository".into()));
+    let root = git_repo_root(&effective)
+        .ok_or_else(|| AiRoomError::InvalidInput("Not a Git repository".into()))?;
+    diff_file(&root, file_path, None)
+}
+
+fn read_diff_prefix(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    // Avoid blocking on a full stderr pipe while reading a bounded amount of stdout.
+    let mut errors = tempfile::tempfile()?;
+    let mut child = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(errors.try_clone()?)
+        .spawn()?;
+    let mut bytes = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(MAX_DIFF_BYTES as u64 + 1)
+        .read_to_end(&mut bytes);
+    let truncated = bytes.len() > MAX_DIFF_BYTES;
+    if truncated || read.is_err() {
+        let _ = child.kill();
     }
+    let result = child.wait()?;
+    read?;
+    if !result.success() && !truncated {
+        errors.rewind()?;
+        let mut stderr = Vec::new();
+        errors.take(8192).read_to_end(&mut stderr)?;
+        return Err(AiRoomError::Other(format!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&stderr).trim()
+        )));
+    }
+    Ok(bytes)
+}
 
-    // Determine status for this single file
-    let status_out = run_git(&effective, &["status", "--porcelain=v1", "--", &rel_str])?;
-    let status_text = String::from_utf8_lossy(&status_out.stdout);
-    let status_line = status_text.lines().next().unwrap_or("");
-    let file_status = if status_line.len() >= 2 {
-        let mut chars = status_line.chars();
-        let x = chars.next().unwrap_or(' ');
-        let y = chars.next().unwrap_or(' ');
-        map_porcelain_status(x, y).0
-    } else {
-        "modified".to_string()
-    };
-
+fn diff_file(effective: &Path, file_path: &str, staged: Option<bool>) -> Result<GitDiffFile> {
+    let rel = validate_relative_repo_path(file_path)?;
+    let rel_str = rel
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let entry = file_changes(effective, false)?
+        .into_iter()
+        .find(|c| c.path == rel_str && staged.is_none_or(|v| c.staged == v))
+        .ok_or_else(|| AiRoomError::InvalidInput("File is no longer changed".into()))?;
+    let file_status = entry.status;
     if file_status == "untracked" {
         let abs = effective.join(&rel);
-        let bytes = std::fs::read(&abs)?;
-        if bytes.iter().take(8192).any(|&b| b == 0) {
+        let meta = fs::symlink_metadata(&abs)?;
+        let bytes = if meta.is_symlink() {
+            fs::read_link(&abs)?
+                .to_string_lossy()
+                .into_owned()
+                .into_bytes()
+        } else if meta.is_file() {
+            read_untracked_prefix(&abs)?
+        } else {
+            return Err(AiRoomError::InvalidInput(
+                "Cannot preview this file type".into(),
+            ));
+        };
+        if looks_binary(&bytes) {
             return Ok(GitDiffFile {
                 path: rel_str,
                 status: file_status,
@@ -595,29 +734,21 @@ pub fn get_git_diff(workspace_root: &Path, room: Option<&Room>, file_path: &str)
         });
     }
 
-    let diff_out = if has_head_commit(&effective) {
-        run_git(&effective, &["diff", "-U3", "HEAD", "--", &rel_str])?
-    } else {
-        let staged = run_git(&effective, &["diff", "-U3", "--cached", "--", &rel_str])?;
-        if staged.stdout.is_empty() {
-            run_git(&effective, &["diff", "-U3", "--", &rel_str])?
-        } else {
-            staged
-        }
-    };
-
-    if !diff_out.status.success() {
-        let stderr = String::from_utf8_lossy(&diff_out.stderr).trim().to_string();
-        return Err(AiRoomError::Other(format!("git diff failed: {stderr}")));
+    let mut args = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "-U3"];
+    match staged {
+        Some(true) => args.push("--cached"),
+        Some(false) => {}
+        None if has_head_commit(effective) => args.push("HEAD"),
+        None if entry.staged => args.push("--cached"),
+        None => {}
     }
-
-    let raw_bytes = &diff_out.stdout;
+    args.extend(["--", &rel_str]);
+    if let Some(old) = entry.old_path.as_deref() {
+        args.push(old);
+    }
+    let raw_bytes = read_diff_prefix(effective, &args)?;
     let byte_truncated = raw_bytes.len() > MAX_DIFF_BYTES;
-    let slice = if byte_truncated {
-        &raw_bytes[..MAX_DIFF_BYTES]
-    } else {
-        &raw_bytes[..]
-    };
+    let slice = &raw_bytes[..raw_bytes.len().min(MAX_DIFF_BYTES)];
     let raw_str = String::from_utf8_lossy(slice);
     let (is_binary, line_truncated, lines) = parse_unified_diff(&raw_str);
 
@@ -637,19 +768,20 @@ pub fn commit_room_changes(effective_path: &Path, message: &str) -> Result<Strin
             "Commit message cannot be empty".into(),
         ));
     }
-    let add_out = run_git(effective_path, &["add", "-A"])?;
-    if !add_out.status.success() {
-        let stderr = String::from_utf8_lossy(&add_out.stderr).trim().to_string();
-        return Err(AiRoomError::Other(format!("git add failed: {stderr}")));
-    }
     let commit_out = run_git(effective_path, &["commit", "-m", trimmed])?;
     if !commit_out.status.success() {
-        let stderr = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&commit_out.stderr)
+            .trim()
+            .to_string();
+        let stdout = String::from_utf8_lossy(&commit_out.stdout)
+            .trim()
+            .to_string();
         let detail = if !stderr.is_empty() { stderr } else { stdout };
         return Err(AiRoomError::Other(format!("git commit failed: {detail}")));
     }
-    Ok(String::from_utf8_lossy(&commit_out.stdout).trim().to_string())
+    Ok(String::from_utf8_lossy(&commit_out.stdout)
+        .trim()
+        .to_string())
 }
 
 pub fn merge_room_worktree(
@@ -665,9 +797,13 @@ pub fn merge_room_worktree(
         )));
     }
 
-    let wt_status = run_git(wt, &["status", "--porcelain=v1"])?;
-    let wt_dirty = !String::from_utf8_lossy(&wt_status.stdout).trim().is_empty();
-    if wt_dirty {
+    let changes = file_changes(wt, false)?;
+    if changes.iter().any(|c| !c.staged) {
+        return Err(AiRoomError::InvalidInput(
+            "Worktree has unstaged changes. Stage and commit them before merging".into(),
+        ));
+    }
+    if !changes.is_empty() {
         if let Some(msg) = commit_message.map(str::trim).filter(|s| !s.is_empty()) {
             commit_room_changes(wt, msg)?;
         } else {
@@ -754,6 +890,61 @@ mod tests {
     }
 
     #[test]
+    fn untracked_status_and_preview_bound_large_files() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        init_git_repo(repo);
+        let image = repo.join("disk.raw");
+        File::create(&image)
+            .unwrap()
+            .set_len(4 * MAX_DIFF_BYTES as u64)
+            .unwrap();
+        fs::write(repo.join("small.bin"), b"\0\n").unwrap();
+        fs::write(repo.join("small.txt"), "first\r\nsecond").unwrap();
+        fs::write(repo.join("limit.txt"), vec![b'a'; MAX_DIFF_BYTES]).unwrap();
+        fs::write(repo.join("large.txt"), vec![b'a'; MAX_DIFF_BYTES + 1]).unwrap();
+
+        let status = get_git_status(repo, None).unwrap();
+        let additions = |path: &str| {
+            status
+                .changes
+                .iter()
+                .find(|c| c.path == path)
+                .unwrap()
+                .additions
+        };
+        assert_eq!(additions("disk.raw"), 0);
+        assert_eq!(additions("small.bin"), 0);
+        assert_eq!(additions("small.txt"), 2);
+        assert_eq!(additions("limit.txt"), 1);
+        assert_eq!(additions("large.txt"), 0);
+
+        assert_eq!(
+            read_untracked_prefix(&image).unwrap().len(),
+            MAX_DIFF_BYTES + 1
+        );
+        let binary = get_git_diff(repo, None, "disk.raw").unwrap();
+        assert!(binary.is_binary && binary.lines.is_empty());
+        assert!(!get_git_diff(repo, None, "limit.txt").unwrap().truncated);
+        let text = get_git_diff(repo, None, "large.txt").unwrap();
+        assert!(text.truncated && !text.is_binary);
+        assert_eq!(text.lines[0].content.len(), MAX_DIFF_BYTES);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untracked_symlink_previews_the_link_without_opening_its_target() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        init_git_repo(repo);
+        std::os::unix::fs::symlink("missing.img", repo.join("link")).unwrap();
+        let status = get_git_status(repo, None).unwrap();
+        assert_eq!(status.changes[0].additions, 1);
+        let diff = get_git_diff(repo, None, "link").unwrap();
+        assert_eq!(diff.lines[0].content, "missing.img");
+    }
+
+    #[test]
     fn worktree_lifecycle_diff_and_merge() {
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("repo");
@@ -812,6 +1003,8 @@ mod tests {
         assert!(get_git_diff(&repo, Some(&room), "../escape.txt").is_err());
 
         // Commit & merge back to main workspace
+        assert!(merge_room_worktree(&repo, &wt_path, &branch, Some("feat: auth")).is_err());
+        assert!(run_git(Path::new(&wt_path), &["add", "main.txt", "new_file.txt"]).unwrap().status.success());
         let merge_res = merge_room_worktree(&repo, &wt_path, &branch, Some("feat: auth")).unwrap();
         assert!(merge_res.ok);
         let merged_content = std::fs::read_to_string(repo.join("main.txt")).unwrap();

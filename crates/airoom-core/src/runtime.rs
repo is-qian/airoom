@@ -1261,6 +1261,27 @@ impl AppRuntime {
         )
     }
 
+    pub async fn git_action(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        repo: String,
+        request: git::panel::GitAction,
+    ) -> Result<git::panel::GitResult> {
+        let ws = self.get_or_load_workspace(workspace_id)?;
+        let room = room_id
+            .map(|id| {
+                ws.db.get_room(id)?
+                    .ok_or_else(|| AiRoomError::NotFound(format!("Room {id}")))
+            })
+            .transpose()?;
+        tokio::task::spawn_blocking(move || {
+            git::panel::execute(Path::new(&ws.info.path), room.as_ref(), &repo, request)
+        })
+        .await
+        .map_err(|e| AiRoomError::Other(e.to_string()))?
+    }
+
     pub fn commit_room_changes(
         &self,
         workspace_id: &str,
