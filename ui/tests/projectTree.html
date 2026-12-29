@@ -1,0 +1,123 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Project tree refresh</title>
+<main style="display:flex;width:300px;height:240px"></main>
+<output>Running…</output>
+<script type="module">
+  import { createElement } from 'react';
+  import { flushSync } from 'react-dom';
+  import { createRoot } from 'react-dom/client';
+  import { api } from '../src/api';
+  import { ProjectTree } from '../src/components/ProjectTree';
+  import { getT } from '../src/i18n';
+  import '../src/index.css';
+
+  const host = document.querySelector('main');
+  const root = createRoot(host);
+  const output = document.querySelector('output');
+  const button = name => [...host.querySelectorAll('button')].find(b => b.textContent === name);
+  const refresh = () => host.querySelector(`[title="${getT('en').refreshProjectTree}"]`).click();
+  const jobs = [];
+  api.listProjectDirectory = (_, path) => new Promise((resolve, reject) => {
+    jobs.push({ path, resolve, reject });
+  });
+  const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  function check(ok, message) {
+    if (!ok) throw Error(message);
+  }
+  async function reply(path, names) {
+    const job = jobs.shift();
+    check(job?.path === path, `Expected "${path}", got "${job?.path}"`);
+    job.resolve({ path, entries: names.map(name => ({
+      name, path: path ? path + '/' + name : name, is_dir: !name.includes('.'),
+    })) });
+    await frame();
+  }
+  async function render(worktreeBranch) {
+    flushSync(() => root.render(createElement(ProjectTree, {
+      lang: 'en', workspaceId: 'demo', workspaceName: 'Demo', active: true, worktreeBranch,
+    })));
+    await frame();
+  }
+
+  try {
+    await render('main');
+    await reply('', ['src', 'docs']);
+    button('src').click();
+    await frame();
+    await reply('src', ['lib']);
+    button('lib').click();
+    await frame();
+    const files = Array.from({ length: 40 }, (_, i) => i + '.ts');
+    await reply('src/lib', [...files, 'old.ts']);
+    const list = button('src').parentElement;
+    list.scrollTop = 350;
+    const top = list.scrollTop;
+    check(top > 0, 'Fixture must scroll');
+    refresh();
+    await frame();
+    check(button('old.ts') && list.scrollTop === top, 'Tree disappeared while refreshing');
+    await reply('', ['src', 'docs', 'README.md']);
+    await reply('src', ['lib']);
+    await reply('src/lib', [...files, 'new.ts']);
+    check(button('README.md') && button('new.ts') && !button('old.ts'), 'Missing updated files');
+    check(list.scrollTop === top, 'Lost scroll position');
+
+    button('src').click();
+    await frame();
+    refresh();
+    await frame();
+    await reply('', ['src', 'docs']);
+    check(!button('lib') && !jobs.length, 'Refreshed a collapsed branch');
+    button('src').click();
+    await frame();
+    await reply('src', ['lib']);
+    await reply('src/lib', ['latest.ts']);
+    check(button('latest.ts') && !button('new.ts'), 'Stale subtree after reopening');
+
+    refresh();
+    await frame();
+    const superseded = jobs.shift();
+    refresh();
+    await frame();
+    await reply('', ['src']);
+    superseded.resolve({ path: '', entries: [] });
+    await frame();
+    check(button('latest.ts'), 'Late refresh replaced current data');
+    jobs.shift().reject('Read failed');
+    await frame();
+    check(button('latest.ts') && host.textContent.includes('Read failed'), 'Lost last good listing');
+
+    refresh();
+    await frame();
+    await reply('', ['src']);
+    button('src').click();
+    await frame();
+    await reply('src', ['lib']);
+    check(!button('lib') && !jobs.length, 'Refresh ignored a user collapse');
+    button('src').click();
+    await frame();
+    if (jobs[0]?.path === 'src') await reply('src', ['lib']);
+    await reply('src/lib', ['reopened.ts']);
+    check(button('reopened.ts'), 'Missed nested update after collapse during refresh');
+
+    refresh();
+    await frame();
+    await reply('', ['src']);
+    await reply('src', []);
+    check(!button('lib') && !jobs.length, 'Requested a removed directory');
+
+    refresh();
+    await frame();
+    const late = jobs.shift();
+    await render('feature');
+    await reply('', ['src']);
+    late.resolve({ path: '', entries: [] });
+    await frame();
+    check(button('src') && !jobs.length, 'Previous tree leaked into new worktree');
+    output.textContent = 'PASS';
+  } catch (error) {
+    output.textContent = 'FAIL ' + error;
+    throw error;
+  }
+</script>

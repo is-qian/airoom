@@ -52,10 +52,12 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
   const [loadingPaths, setLoadingPaths] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
-  const [refreshVersion, setRefreshVersion] = useState(0);
   const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const generationRef = useRef(0);
+  const requestedPathsRef = useRef(new Set<string>());
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
   const dropZoneRef = useRef<HTMLDivElement>(null);
   const dropTargetDirRef = useRef<string | null>(null);
   dropTargetDirRef.current = dropTargetDir;
@@ -92,16 +94,30 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
   };
 
   const loadDirectory = useCallback(
-    async (path: string) => {
+    async function loadDirectory(path: string, includeExpanded = true) {
       const generation = generationRef.current;
-      setError(null);
+      const requested = requestedPathsRef.current;
+      requested.add(path);
       setLoadingPaths((previous) => new Set(previous).add(path));
       try {
         const listing = await api.listProjectDirectory(workspaceId, path, roomId);
         if (generation !== generationRef.current) return;
         setListings((previous) => ({ ...previous, [listing.path]: listing.entries }));
+        if (!includeExpanded) return;
+        if (!expandedRef.current.has(path)) {
+          requested.delete(path);
+          return;
+        }
+        for (const entry of listing.entries) {
+          if (entry.is_dir && expandedRef.current.has(entry.path) && !requested.has(entry.path)) {
+            void loadDirectory(entry.path);
+          }
+        }
       } catch (reason) {
-        if (generation === generationRef.current) setError(String(reason));
+        if (generation === generationRef.current) {
+          requested.delete(path);
+          setError(String(reason));
+        }
       } finally {
         if (generation === generationRef.current) {
           setLoadingPaths((previous) => {
@@ -117,6 +133,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
 
   useEffect(() => {
     generationRef.current += 1;
+    requestedPathsRef.current.clear();
     setListings({});
     setExpanded(new Set(['']));
     setLoadingPaths(new Set());
@@ -131,7 +148,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
 
   useEffect(() => {
     if (active) void loadDirectory('');
-  }, [active, loadDirectory, refreshVersion]);
+  }, [active, loadDirectory, worktreeBranch]);
 
   const refreshTargetDirs = useCallback(
     async (targetDir: string) => {
@@ -148,8 +165,9 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
           return next;
         });
       }
-      await loadDirectory('');
-      if (targetDir) {
+      const generation = generationRef.current;
+      await loadDirectory('', false);
+      if (targetDir && generation === generationRef.current) {
         await loadDirectory(targetDir);
       }
     },
@@ -251,11 +269,11 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
 
   const refresh = () => {
     generationRef.current += 1;
-    setListings({});
-    setExpanded(new Set(['']));
+    // Keep the visible rows mounted while each expanded directory is revalidated.
+    requestedPathsRef.current.clear();
     setLoadingPaths(new Set());
     setError(null);
-    setRefreshVersion((version) => version + 1);
+    void loadDirectory('');
   };
 
   const toggleDirectory = (entry: ProjectEntry) => {
@@ -266,7 +284,10 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
       else next.delete(entry.path);
       return next;
     });
-    if (willExpand && listings[entry.path] === undefined) void loadDirectory(entry.path);
+    if (willExpand && !requestedPathsRef.current.has(entry.path)) {
+      setError(null);
+      void loadDirectory(entry.path);
+    }
   };
 
   const openPreview = async (entry: ProjectEntry) => {
@@ -471,6 +492,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
             <button
               type="button"
               data-drop-dir={entry.path}
+              aria-expanded={isExpanded}
               onClick={() => toggleDirectory(entry)}
               onContextMenu={(e) => handleContextMenu(e, entry)}
               title={`${entry.path} (${t.insertRelativePath})`}
@@ -576,7 +598,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
             title={t.refreshProjectTree}
             className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${importing ? 'animate-spin text-blue-400' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${importing || loadingPaths.size ? 'animate-spin text-blue-400' : ''}`} />
           </button>
         </div>
       </div>
