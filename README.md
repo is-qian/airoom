@@ -19,7 +19,7 @@ See the diff beside the conversation and decide what to merge.
 
 ## Try it without an API key
 
-1. [Download airoom](https://github.com/is-qian/airoom/releases/latest). Choose `.deb` or AppImage for Linux x86_64, or the `.dmg` for your Mac (`aarch64` for Apple Silicon, `x86_64` for Intel).
+1. [Download airoom](https://github.com/is-qian/airoom/releases/latest). Choose `.deb` or AppImage for Linux x86_64, or the `macos-aarch64.dmg` for a Mac with Apple Silicon.
 2. Open a fresh folder with the folder **+** button. In **General**, choose **BMAD → Feature**. The default team uses the built-in **Mock** provider.
 3. Enter a goal, add one acceptance criterion per line, then click **Create task → Start**. Approve the plan and follow the handoffs through review.
 
@@ -43,7 +43,7 @@ Open **Extensions** on the right to install **Terminal**, **Serial tools** or **
 
 *Sample conversation with an STM32G431 project. The enclosure view uses simplified component shapes. Check plug dimensions and assembly tolerances before relying on the fit.*
 
-Install online or import a signed archive offline. Each extension updates independently. Official plugins run on Linux x86_64 hosts. Hardware design also requires separate KiCad and CAD runtimes. [Installation guide](docs/guide.md#install) · [Plugin source and examples](https://github.com/is-qian/airoom-plugins)
+Install online or import a signed archive offline. Each extension updates independently. The workspace host selects Linux x86_64 or Apple Silicon packages. On a Mac, use a release that includes `macos-aarch64` archives. [Hardware runtimes](https://github.com/is-qian/airoom-plugins/blob/main/extensions/hardware/docs/hardware-audit.md#installation-and-verification) install separately. The bundled Backplane editor requires macOS 26 or later. [Installation guide](docs/guide.md#install) · [Plugin source and examples](https://github.com/is-qian/airoom-plugins)
 
 [Link a KiCad design to BMAD](docs/bmad-hardware.md) to match specialists, require independent checks and approve design copies.
 

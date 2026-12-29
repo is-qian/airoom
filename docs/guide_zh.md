@@ -6,7 +6,7 @@
 
 ## 安装
 
-在 Linux x86_64 插件版中，串口工具、项目终端和硬件设计默认未安装。通过右侧 **扩展** 按需安装、升级、禁用或卸载。详见[扩展使用与构建说明](extensions_zh.md)。
+在 Linux x86_64 和 Apple Silicon 上，串口工具、项目终端和硬件设计默认未安装。通过右侧 **扩展** 按需安装、升级、禁用或卸载。详见[扩展使用与构建说明](extensions_zh.md)。
 
 在[发布页](https://github.com/is-qian/airoom/releases/latest)展开 **Assets**。下载后可将文件的 SHA256 摘要与同一版本的 `SHA256SUMS.txt` 对照。
 
@@ -14,7 +14,6 @@
 | --- | --- | --- |
 | Linux x86_64 | `.deb`、AppImage 或桌面版 `.tar.gz` | 安装 Debian 包，或给 AppImage 添加执行权限后打开。使用压缩包时，解压后运行 `./install.sh`。 |
 | Apple Silicon Mac | 文件名以 `macos-aarch64.dmg` 结尾 | 打开磁盘映像，把 airoom 拖到「应用程序」。 |
-| Intel Mac | 文件名以 `macos-x86_64.dmg` 结尾 | 打开磁盘映像，把 airoom 拖到「应用程序」。 |
 | 无桌面环境的服务器 | 与系统和架构匹配的 `airoom-server-…tar.gz` | 解压后[启动独立服务端](#浏览器访问)。 |
 
 Linux 桌面压缩包里的安装脚本会创建启动图标，把 `airoom` 安装到 `~/.local/bin`。将该目录加入命令搜索路径后，可以在项目目录里运行 `airoom .`。界面默认使用英文。先在左下角切换为中文，再打开新目录，初始团队和群聊就会使用中文。
@@ -131,11 +130,11 @@ Linux 桌面压缩包里的安装脚本会创建启动图标，把 `airoom` 安�
 - **全局配置**保存在 `~/.airoom/config.json`，包括服务商、模板和集成设置。`~/.airoom/workspaces.json` 记录已添加的项目和配色。
 - **项目数据**包括工作区配置 `.airoom/workspace.json` 及数据库 `.airoom/chat.db`。数据库保存会话、消息、审批和搜索数据。请将 `.airoom/` 排除在版本控制之外。
 - **对外发送**的内容取决于所选模型和集成。模型可能收到上下文、工具返回值和附件。请检查机器人的订阅范围，分享执行记录前先脱敏。
-- **硬件调试**时可在串口面板查看端口占用和带时间戳的收发记录。Linux 支持虚拟串口监控。BMAD 可分别授权开发和测试阶段。使用内置串口工具时，打开端口、发送数据和切换控制线均需逐次审批。
+- **硬件调试**时可在串口面板查看端口占用和带时间戳的收发记录。Linux 和 Apple Silicon 均支持虚拟串口监控。Mac 上优先选择 `cu.*` 设备，在 airoom 设置物理波特率，外部客户端连接面板显示的虚拟串口。BMAD 可分别授权开发和测试阶段。使用内置串口工具时，打开端口、发送数据和切换控制线均需逐次审批。
 
 ## 源码构建
 
-准备稳定版 Rust、Node.js 和 npm。Debian 或 Ubuntu 需要安装 `build-essential pkg-config libudev-dev`。构建桌面端还需 `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf`。独立服务端不依赖 Tauri、GTK 或 WebKit。
+准备稳定版 Rust、Node.js 和 npm。Apple Silicon 需安装 Xcode 命令行工具，确认 `uname -m` 输出 `arm64`。Debian 或 Ubuntu 需要安装 `build-essential pkg-config libudev-dev`。构建桌面端还需 `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf`。独立服务端不依赖 Tauri、GTK 或 WebKit。
 
 在仓库根目录执行以下命令。前端资源会嵌入程序，因此先构建前端。
 

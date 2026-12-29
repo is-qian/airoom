@@ -35,7 +35,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_MODEL: ${{ vars.GITHUB_MODEL || 'openai/gpt-4o-mini' }}
+          GITHUB_MODEL: ${{ vars.RELEASE_NOTES_MODEL || 'openai/gpt-4o-mini' }}
         run: |
           if [ -n "${{ github.event.inputs.tag }}" ]; then
             TAG="${{ github.event.inputs.tag }}"
@@ -139,20 +139,14 @@ jobs:
           path: dist-release/*
 
   build-macos:
-    name: Build macOS (${{ matrix.arch_label }})
+    name: Build macOS (Apple Silicon)
     needs: [prepare, build-linux]
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - rust_target: aarch64-apple-darwin
-            arch_label: aarch64
-            run_tests: true
-          - rust_target: x86_64-apple-darwin
-            arch_label: x86_64
-            run_tests: false
+    runs-on: macos-15
+    env:
+      TARGET: aarch64-apple-darwin
     steps:
+      - name: Require a native Apple Silicon runner
+        run: test "$(uname -m)" = arm64
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -166,12 +160,12 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: ${{ env.TARGET }}
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-${{ matrix.arch_label }}
+          key: macos-aarch64
 
       - name: Install tauri-cli
         uses: taiki-e/install-action@v2
@@ -184,8 +178,7 @@ jobs:
           npm --prefix ui run build
 
       - name: Run Rust core tests
-        if: ${{ matrix.run_tests }}
-        run: cargo test -p airoom-core --target ${{ matrix.rust_target }}
+        run: cargo test --locked -p airoom-core -p airoom-server --target ${{ env.TARGET }} -- --test-threads=1
 
       - name: Get Linux SSH server for the desktop app
         uses: actions/download-artifact@v4
@@ -197,26 +190,27 @@ jobs:
         run: |
           tar -xzf ssh-bundle/airoom-server-*-linux-x86_64.tar.gz -C ssh-bundle airoom-server
           export AIROOM_SSH_SERVER="$PWD/ssh-bundle/airoom-server"
-          cargo build -p airoom-server --release --target ${{ matrix.rust_target }}
-          (cd src-tauri && cargo tauri build --target ${{ matrix.rust_target }} --bundles app --config '{"build":{"beforeBuildCommand":""}}')
+          cargo build -p airoom-server --release --target ${{ env.TARGET }}
+          (cd src-tauri && cargo tauri build --target ${{ env.TARGET }} --bundles app --config '{"build":{"beforeBuildCommand":""}}')
 
       - name: Package macOS .tar.gz & .dmg
         shell: bash
         run: |
           TAG="${{ needs.prepare.outputs.tag }}"
-          TARGET="${{ matrix.rust_target }}"
-          ARCH="${{ matrix.arch_label }}"
           mkdir -p dist-release
           APP_DIR="target/${TARGET}/release/bundle/macos/airoom.app"
-          tar -czf "dist-release/airoom-${TAG}-macos-${ARCH}.tar.gz" -C "target/${TARGET}/release/bundle/macos" airoom.app
-          tar -czf "dist-release/airoom-server-${TAG}-macos-${ARCH}.tar.gz" -C "target/${TARGET}/release" airoom-server
-          hdiutil create -volname "airoom ${TAG}" -srcfolder "${APP_DIR}" -ov -format UDZO "dist-release/airoom-${TAG}-macos-${ARCH}.dmg"
+          export COPYFILE_DISABLE=1
+          lipo "${APP_DIR}/Contents/MacOS/airoom" -verify_arch arm64
+          lipo "target/${TARGET}/release/airoom-server" -verify_arch arm64
+          tar -czf "dist-release/airoom-${TAG}-macos-aarch64.tar.gz" -C "target/${TARGET}/release/bundle/macos" airoom.app
+          tar -czf "dist-release/airoom-server-${TAG}-macos-aarch64.tar.gz" -C "target/${TARGET}/release" airoom-server
+          hdiutil create -volname "airoom ${TAG}" -srcfolder "${APP_DIR}" -ov -format UDZO "dist-release/airoom-${TAG}-macos-aarch64.dmg"
           ls -lh dist-release
 
       - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dist-macos-${{ matrix.arch_label }}
+          name: dist-macos-aarch64
           path: dist-release/*
 
   publish:

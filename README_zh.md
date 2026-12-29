@@ -19,7 +19,7 @@
 
 ## 试用内置演示
 
-1. [下载 airoom](https://github.com/is-qian/airoom/releases/latest)。Linux x86_64 选择 `.deb` 或 AppImage。Mac 选择 `.dmg`，Apple Silicon 对应 `aarch64`，Intel 对应 `x86_64`。
+1. [下载 airoom](https://github.com/is-qian/airoom/releases/latest)。Linux x86_64 选择 `.deb` 或 AppImage。Mac 仅支持 Apple Silicon，选择文件名以 `macos-aarch64.dmg` 结尾的磁盘映像。
 2. 左下角切换为中文，用左侧带 **＋** 的文件夹按钮打开一个新目录。在 **全员大厅** 选择 **BMAD → 功能开发**。默认团队使用 **Mock**，无需 API 密钥。
 3. 填入任务目标和验收标准，每条标准单独一行。点击 **创建任务 → 开始执行**，确认方案后就能看到各阶段的交接报告。
 
@@ -43,7 +43,7 @@
 
 *截图使用示例对话和 STM32G431 工程。结构视图用简化外形表示器件，实际配合仍需核对插头尺寸和装配公差。*
 
-插件支持在线安装、离线导入签名包和独立升级。当前官方插件运行在 Linux x86_64 主机上，硬件设计需另装 KiCad 和 CAD 运行时。[安装与升级说明](docs/extensions_zh.md) · [插件源码与开发示例](https://github.com/is-qian/airoom-plugins)
+插件支持在线安装、离线导入签名包和独立升级。工作区主机按 Linux x86_64 或 Apple Silicon 筛选安装包。Mac 需选择提供 `macos-aarch64` 包的插件版本。硬件运行时单独安装，其中 Backplane 原生编辑引擎要求 macOS 26 或更新版本。[安装与升级说明](docs/extensions_zh.md) · [插件源码与开发示例](https://github.com/is-qian/airoom-plugins)
 
 [在 BMAD 中关联 KiCad 工程](docs/bmad-hardware_zh.md)，按技能推荐专业人员，设置独立复验项目并批准另存。
 

@@ -6,7 +6,7 @@
 
 ## Install
 
-On Linux x86_64 builds with extension packages, open **Extensions** on the right to install Serial, Terminal or Hardware Design. Each is optional. Choose a compatible release or import the original signed archive. Plugin versions update independently of the app. Disabling an extension stops its active sessions and discards unsaved previews.
+On Linux x86_64 or Apple Silicon, open **Extensions** on the right to install Serial, Terminal or Hardware Design. Each is optional. Select a release with packages for the workspace host or import the original signed archive. Local Apple Silicon uses `macos-aarch64`. A Mac connected to a Linux x86_64 workspace uses `linux-x86_64`. The [hardware runtime guide](https://github.com/is-qian/airoom-plugins/blob/main/extensions/hardware/docs/hardware-audit.md#installation-and-verification) covers macOS 26 and the reduced installation on earlier systems. Plugin versions update independently of the app. Disabling an extension stops its active sessions and discards unsaved previews.
 
 Choose a file from the [release assets](https://github.com/is-qian/airoom/releases/latest). Compare its SHA256 digest with the entry in `SHA256SUMS.txt` for the same release.
 
@@ -14,7 +14,6 @@ Choose a file from the [release assets](https://github.com/is-qian/airoom/releas
 | --- | --- | --- |
 | Linux x86_64 | `.deb`, AppImage or desktop `.tar.gz` | Install the Debian package, make the AppImage executable, or extract the archive and run `./install.sh`. |
 | Apple Silicon | `macos-aarch64.dmg` | Open the disk image and copy airoom to Applications. |
-| Intel Mac | `macos-x86_64.dmg` | Open the disk image and copy airoom to Applications. |
 | Headless host | `airoom-server-…tar.gz` for your OS and CPU | Extract the archive and [start the server](#browser-access). |
 
 The Linux installer in the desktop archive creates a launcher and installs `airoom` under `~/.local/bin`. With that directory on your shell’s search path, run `airoom .` inside a project. Select your UI language before opening a new folder to initialize the team and group in that language.
@@ -131,11 +130,11 @@ Images, rich text images and files are stored under `.airoom/attachments/feishu/
 - **Global** — `~/.airoom/config.json` holds providers, templates and integration settings. `~/.airoom/workspaces.json` tracks registered projects and colors.
 - **Project** — `.airoom/workspace.json` stores workspace settings. `.airoom/chat.db` holds rooms, messages, approvals and search data. Keep `.airoom/` out of version control.
 - **Sharing** — Selected providers can receive context, tool results and attachments. Review bot subscriptions and redact execution traces before sharing them.
-- **Hardware** — The serial panel shows port ownership and timestamped traffic. Linux supports virtual port monitoring. BMAD can grant serial access separately for build and test. Opening a port, transmitting or changing control lines requires individual approval through the built-in serial tools.
+- **Hardware** — The serial panel shows port ownership and timestamped traffic. Linux and Apple Silicon support virtual port monitoring. On macOS choose the device’s `cu.*` port and point the other client at the virtual port shown in the panel. Set the physical baud rate in airoom. BMAD can grant serial access separately for build and test. Opening a port, transmitting or changing control lines requires individual approval through the built-in serial tools.
 
 ## Build from source
 
-Use stable Rust and Node.js with npm. On Debian or Ubuntu, install `build-essential pkg-config libudev-dev`. The desktop build also needs `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf`. The standalone server has no Tauri, GTK or WebKit dependency.
+Use stable Rust and Node.js with npm. On Apple Silicon install Xcode Command Line Tools and verify that `uname -m` prints `arm64`. On Debian or Ubuntu, install `build-essential pkg-config libudev-dev`. The desktop build also needs `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf`. The standalone server has no Tauri, GTK or WebKit dependency.
 
 From the repository root, build the UI first so the binaries can embed it.
 

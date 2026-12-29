@@ -8,7 +8,7 @@
 | 终端 | 项目和工作树中的交互式 Shell | 关闭终端。员工原有命令权限独立生效 |
 | 硬件设计 | KiCad 编辑、检查、机械装配、仿真和 MCP | 未保存的提案失效，基础员工和技能保留 |
 
-安装按运行 airoom 的系统账户生效。浏览器和 SSH 窗口管理连接的服务端。当前正式插件面向 Linux x86_64，硬件使用单独安装的 KiCad 和 CAD 运行时。普通插件和三个专用插件均可运行原生代码，面板共享应用上下文。不要给不可信的代码签名。
+安装按运行 airoom 的系统账户生效。浏览器和 SSH 窗口管理连接的服务端。本地 Apple Silicon 选择 `macos-aarch64`，通过 SSH 使用 Linux x86_64 时选择 `linux-x86_64`。插件 v1.2.2 只有 Linux 包，Mac 需使用提供原生包的版本。普通插件和三个专用插件均可运行原生代码，面板共享应用上下文。不要给不可信的代码签名。
 
 ## 从 GitHub 安装和更新
 
@@ -32,7 +32,9 @@
 
 ## 开发与集成
 
-主程序和插件是两个独立 Git 仓库。主仓库忽略 `plugins/`，Cargo 和 npm 构建不读取插件源码。开发时可把 airoom-plugins 克隆到 `plugins/`，也可在其他目录独立工作。插件仓库的 README、`docs/api.md` 和 `docs/release.md` 说明脚手架、面板接口、JSON-RPC、打包和发布。插件仓库的 `extensions/hardware/scripts/install-hardware-linux.sh` 可安装硬件所需的外部运行时。
+主程序和插件是两个独立 Git 仓库。主仓库忽略 `plugins/`，Cargo 和 npm 构建不读取插件源码。开发时可把 airoom-plugins 克隆到 `plugins/`，也可在其他目录独立工作。插件仓库的 README、`docs/api.md` 和 `docs/release.md` 说明脚手架、面板接口、JSON-RPC、打包和发布。插件仓库提供 `extensions/hardware/scripts/install-hardware-linux.sh` 和 `extensions/hardware/scripts/install-hardware-macos.sh`。在实际运行插件的主机安装运行时。
+
+Apple Silicon 使用原生终端，安装 Xcode 命令行工具和 uv。需要提取 PDF 文本时安装 Poppler。在插件仓库执行 `bash extensions/hardware/scripts/install-hardware-macos.sh`。Backplane KiCad bp.17.3 要求 macOS 26 或更高版本。较早系统可加 `--without-backplane` 安装其他依赖，并用标准 KiCad CLI 读取兼容工程。缺少 Backplane 时无法原生编辑、使用其器件库或运行配套仿真。
 
 主仓库构建与验证
 
@@ -46,12 +48,14 @@ AIROOM_SSH_SERVER="$PWD/target/release/airoom-server" cargo build --locked --rel
 
 每个插件在 `extensions/<id>/` 下独立维护。可在插件仓库运行 `./plugin deps desktop-pet` 和 `./plugin pack desktop-pet`，单插件产物保存在 `target/extensions/desktop-pet/dist/`，与全量目录分开。
 
-以下命令针对完整插件目录进行跨仓库联调。脚本也可在 Linux 上使用，通过临时密钥和隔离宿主验证插件，不改动实际信任配置。需要完整硬件运行时、Python 3.11 及以上和 OpenSSL 3。
+在兼容的插件源码中先构建本机包。以下联调用临时密钥和隔离宿主测试安装、升级、串口、终端及 BMAD，无需更改两个仓库的信任配置。测试需要完整硬件运行时、Python 3.11 及以上和 OpenSSL 3。
 
 ```sh
 (cd plugins && npm ci && ./plugin pack --all)
 bash scripts/test-macos-extensions.sh plugins
 ```
+
+提供 `AIROOM_BMAD_FIXTURE` 和 `AIROOM_BMAD_RAIL_FIXTURES` 后可追加工程历史与共享电源参数样板测试。也可以手动运行 [Apple Silicon 工作流](../.github/workflows/apple-silicon.yml)，填写 `plugins_ref` 指向兼容的插件提交。留空时只测试主程序。
 
 宿主的[目录校验与下载](../crates/airoom-core/src/plugins/catalog.rs)、[安装与进程管理](../crates/airoom-core/src/plugins/mod.rs)、[面板验签及扩展中心](../ui/src/extensions.tsx)共享[信任配置](../ui/src/pluginTrust.json)。API 1 的新增通用插件导出 Panel，面板只能通过标准 query 通道调用本插件。员工工具、终端和串口事件由宿主的专用适配器处理。
 

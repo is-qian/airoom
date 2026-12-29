@@ -1,0 +1,69 @@
+name: Apple Silicon
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      plugins_ref:
+        description: Optional airoom-plugins revision for signed extension and BMAD tests
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(uname -m)" = arm64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm --prefix ui ci
+      - run: node --test ui/tests/*.test.mjs
+      - run: npm --prefix ui run build
+      - run: cargo test --locked -p airoom-core -p airoom-server -- --test-threads=1
+      - run: |
+          cargo build --locked -p airoom -p airoom-server
+          lipo target/debug/airoom -verify_arch arm64
+          lipo target/debug/airoom-server -verify_arch arm64
+      - uses: actions/checkout@v4
+        if: inputs.plugins_ref != ''
+        with:
+          repository: ${{ github.repository_owner }}/airoom-plugins
+          ref: ${{ inputs.plugins_ref }}
+          path: plugins
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: inputs.plugins_ref != ''
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+        if: inputs.plugins_ref != ''
+      - name: Prepare native extensions and hardware runtimes
+        if: inputs.plugins_ref != ''
+        working-directory: plugins
+        run: |
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          if [[ -x ./plugin ]]; then
+            npm ci
+            ./plugin pack --all
+            bash extensions/hardware/scripts/install-hardware-macos.sh
+          else
+            npm --prefix ui ci
+            bash scripts/build-plugins.sh
+            python3 scripts/check-packages.py
+            bash scripts/install-hardware-macos.sh
+          fi
+      - name: Verify isolated upgrades, BMAD, serial and terminal
+        if: inputs.plugins_ref != ''
+        run: bash scripts/test-macos-extensions.sh plugins
