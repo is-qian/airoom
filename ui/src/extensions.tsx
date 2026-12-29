@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import * as jsx from 'react/jsx-runtime';
-import { Blocks, Cable, CircuitBoard, TerminalSquare, RefreshCw } from 'lucide-react';
+import { Blocks, Building2, Cat, Cable, CircuitBoard, TerminalSquare, RefreshCw } from 'lucide-react';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { api } from './api';
@@ -8,15 +8,27 @@ import { getDemoScene } from './demoData';
 import { getT } from './i18n';
 import { ed25519 } from '@noble/curves/ed25519';
 import trust from './pluginTrust.json';
+import { storagePrefix } from './ssh';
+import { ExtensionInstaller, useRepositoryUpdates } from './ExtensionInstaller';
+import { compareOffer, sourceIdentity, type Confirmation, type PluginSource } from './pluginSources';
 import type { Message, TerminalStatus } from './types';
 import type { HardwareTarget } from './hardware';
 import type { RightPanelProps } from './components/RightPanel';
+import type { Mood, Teammate } from './roomActivity';
 
 type Id = string;
 type Action = 'install' | 'upgrade' | 'enable' | 'disable' | 'uninstall';
 type PanelModule = {
   panelStyles?: string;
-  Panel?: React.ComponentType<{ lang: string; query: (params: object) => Promise<unknown> }>;
+  Panel?: React.ComponentType<{
+    lang: string;
+    query: (params: object) => Promise<unknown>;
+    team?: Teammate[];
+    openChat?: (id: string) => void;
+    mood?: Mood;
+    active?: boolean;
+    localDesktop?: boolean;
+  }>;
   HardwarePanel?: React.ComponentType<{
     lang: string;
     target?: HardwareTarget;
@@ -53,6 +65,7 @@ export interface SkillContribution {
   tool?: string;
 }
 export type PluginInfo = {
+  source?: PluginSource | null;
   bmad?: {
     checks: string[];
     sharedInputs?: Record<string, string[]>;
@@ -76,21 +89,43 @@ export type PluginInfo = {
   remote: boolean;
 };
 export const ExtensionCatalog = createContext<PluginInfo[]>([]);
-export const useContributions = () => useContext(ExtensionCatalog).filter(p => p.enabled && p.bmad);
+export const useContributions = () => useContext(ExtensionCatalog).filter((p) => p.enabled && p.bmad);
 export const ExtensionContext = createContext<Partial<Panels>>({});
 export const useExtensions = () => useContext(ExtensionContext);
 
+function panelKey(id: string) {
+  return storagePrefix + 'airoom:panel:' + id;
+}
+
+function approved(item: PluginInfo) {
+  if (!item.source) return true;
+  return localStorage.getItem(panelKey(item.id)) === sourceIdentity(item.source);
+}
+
 async function loadPanel(item: PluginInfo): Promise<PanelModule> {
   const id = item.id;
+  if (!approved(item)) throw new Error(id + ' · Confirm panel trust on this client');
   const { code, manifest } = await api.managePlugin<{ code: string; manifest: string }>(id, 'panel');
   const digest = bytesToHex(sha256(new TextEncoder().encode(code)));
   const envelope = JSON.parse(manifest);
   // The desktop may be connected to a different host over SSH.
-  if (envelope.signature) {
-    const bytes = new TextEncoder().encode(envelope.payload);
-    if (!ed25519.verify(envelope.signature, bytes, trust.publicKey, { zip215: false }))
-      throw new Error(id + ' · Invalid signature');
-    const meta = JSON.parse(envelope.payload);
+  if (item.source || envelope.signature) {
+    let meta;
+    if (item.source?.manifestHash) {
+      if (
+        item.source.repository ||
+        item.source.publicKey ||
+        bytesToHex(sha256(new TextEncoder().encode(manifest))) !== item.source.manifestHash
+      )
+        throw new Error(id + ' · Local manifest changed');
+      meta = envelope;
+    } else {
+      const bytes = new TextEncoder().encode(envelope.payload);
+      const key = item.source?.publicKey ?? trust.publicKey;
+      if (!ed25519.verify(envelope.signature, bytes, key, { zip215: false }))
+        throw new Error(id + ' · Invalid signature');
+      meta = JSON.parse(envelope.payload);
+    }
     if (
       meta.id !== id ||
       meta.api !== 1 ||
@@ -150,25 +185,26 @@ export function useExtensionState(ready: boolean) {
       setRefreshing(false);
     }
   };
-  const sync = async (id?: Id, action?: Action, file?: File) => {
+  const sync = async (id?: Id, action?: Action, confirmation?: Confirmation) => {
     if (mutating.current) return;
     mutating.current = !!action;
     const request = ++seq.current;
     setBusy(true);
     setError('');
     try {
-      const data =
-        file &&
-        (await new Promise<string>((resolve, reject) => {
-          if (file.size > 24 * 1024 * 1024) return reject(new Error('Package exceeds 24 MiB'));
-          const reader = new FileReader();
-          reader.onerror = () => reject(reader.error);
-          reader.onload = () => resolve(String(reader.result).split(',')[1]);
-          reader.readAsDataURL(file);
-        }));
       const list =
-        id && action ? await api.managePlugin<PluginInfo[]>(id, action, data) : await api.listPlugins();
+        id && action
+          ? await api.managePlugin<PluginInfo[]>(
+              id,
+              confirmation ? 'confirm-' + action : action,
+              confirmation && JSON.stringify(confirmation),
+            )
+          : await api.listPlugins();
       if (request !== seq.current) return;
+      if (id && action === 'uninstall') localStorage.removeItem(panelKey(id));
+      if (confirmation?.offer.source && id) {
+        localStorage.setItem(panelKey(id), sourceIdentity(confirmation.offer.source));
+      }
       const next: Partial<Panels> = {};
       const errors: string[] = [];
       const nextGenerations: Record<string, string | null> = {};
@@ -177,7 +213,8 @@ export function useExtensionState(ready: boolean) {
         const key = item.id;
         try {
           next[key] =
-            (generations.current[key] === item.generation && current.current[key]) || (await loadPanel(item));
+            (generations.current[key] === item.generation && approved(item) && current.current[key]) ||
+            (await loadPanel(item));
           nextGenerations[key] = item.generation;
         } catch (err) {
           errors.push(String(err));
@@ -189,10 +226,11 @@ export function useExtensionState(ready: boolean) {
       setLoaded(next);
       setItems(list);
       setError(errors.join(' · '));
+      return true;
     } catch (err) {
       if (request === seq.current) setError(String(err));
     } finally {
-      mutating.current = false;
+      if (action) mutating.current = false;
       if (request === seq.current) setBusy(false);
     }
   };
@@ -215,22 +253,35 @@ export type ExtensionState = ReturnType<typeof useExtensionState>;
 export function ExtensionCenter({ lang, state }: { lang: string; state: ExtensionState }) {
   const tr = (zh: string, en: string) => (lang.startsWith('zh') ? zh : en);
   const { items, loaded, busy, error, sync } = state;
-  const [fileError, setFileError] = useState('');
-  const [pending, setPending] = useState<{ id: Id; action: Action; file?: File }>();
+  const [revision, setRevision] = useState(0);
+  const releases = useRepositoryUpdates(items, revision);
+  const [pending, setPending] = useState<{ id: Id; action: Action; confirmation?: Confirmation }>();
   useEffect(() => {
     void state.refresh();
   }, []);
   const names: Record<string, string> = {
+    'pixel-office': tr('像素办公室', 'Pixel Office'),
+    'desktop-pet': tr('独立桌宠', 'Desktop Pet'),
     serial: tr('串口工具', 'Serial tools'),
     terminal: tr('终端', 'Terminal'),
     hardware: tr('硬件设计', 'Hardware design'),
   };
   const icons: Record<string, typeof Blocks> = {
+    'pixel-office': Building2,
+    'desktop-pet': Cat,
     serial: Cable,
     terminal: TerminalSquare,
     hardware: CircuitBoard,
   };
   const desc: Record<string, string> = {
+    'pixel-office': tr(
+      '查看当前房间的工作状态，点选成员进入私聊。',
+      'See team activity and chat with a teammate.',
+    ),
+    'desktop-pet': tr(
+      '在面板里逗猫，或在本机 Linux 桌面打开悬浮窗。',
+      'Play in the panel or on your local Linux desktop.',
+    ),
     serial: tr(
       '连接主机串口、监听数据，供已授权的员工调试。',
       'Connect to serial devices and grant agents access for debugging.',
@@ -258,7 +309,10 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
         <h2 className="font-semibold text-sm">{tr('扩展中心', 'Extensions')}</h2>
         <button
           disabled={busy || state.refreshing}
-          onClick={() => void state.refresh()}
+          onClick={() => {
+            setRevision((v) => v + 1);
+            void state.refresh();
+          }}
           className="p-1 ml-auto cursor-pointer"
           title={tr('刷新', 'Refresh')}
         >
@@ -268,35 +322,7 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
       <p className="text-slate-400 mb-4">
         {tr('扩展对当前主机的所有项目生效。', 'Extensions apply to all projects on this host.')}
       </p>
-      <label className="mb-3 block text-sky-300 cursor-pointer hover:underline">
-        {tr('从插件包安装或升级…', 'Install or upgrade from archive…')}
-        <input
-          className="sr-only"
-          type="file"
-          accept=".tar.gz"
-          disabled={busy}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = '';
-            if (!file) return;
-            const id = file.name.match(
-              /^airoom-([a-z][a-z0-9-]{0,47})-\d+\.\d+\.\d+(?:-linux-x86_64)?\.tar\.gz$/,
-            )?.[1];
-            if (!id)
-              return setFileError(
-                tr('请选择保留原文件名的插件包。', 'Select an archive with its original file name.'),
-              );
-            setFileError('');
-            if (items.some((i) => i.id === id && i.installed)) setPending({ id, action: 'upgrade', file });
-            else void sync(id, 'install', file);
-          }}
-        />
-      </label>
-      {fileError && (
-        <p role="alert" className="mb-3 text-amber-300">
-          {fileError}
-        </p>
-      )}
+      <ExtensionInstaller tr={tr} state={state} />
       {state.refreshing && (
         <p className="mb-3 text-sky-300">{tr('正在检查发布版本…', 'Checking releases…')}</p>
       )}
@@ -313,118 +339,160 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
           {error}
         </p>
       )}
-      {items.map(
-        ({
-          id,
-          installed,
-          enabled,
-          available,
-          version,
-          upgrade,
-          latest,
-          incompatible,
-          title,
-          description,
-        }) => {
-          const Icon = icons[id] ?? Blocks;
-          const options: Action[] = !installed
-            ? ['install']
-            : incompatible
-              ? ['uninstall']
-              : [enabled ? 'disable' : 'enable', 'uninstall'];
-          if (upgrade) options.unshift('upgrade');
-          return (
-            <article
-              key={id}
-              className="mb-3 border border-slate-800 bg-slate-900/70 rounded-xl p-3"
-              data-plugin={id}
-            >
-              <div className="flex flex-wrap gap-2 items-center">
-                <Icon size={16} className="text-sky-300" />
-                <h3 className="font-semibold text-[13px]">{names[id] || title || id}</h3>
-                {version && (
-                  <span className="text-slate-400">
-                    v{version}
-                    {upgrade && ' → ' + latest}
-                  </span>
-                )}
-                <span className={'ml-auto ' + (loaded[id] ? 'text-emerald-400' : 'text-slate-400')}>
-                  {incompatible
-                    ? tr('版本不兼容', 'Incompatible')
-                    : loaded[id]
-                      ? tr('已启用', 'Enabled')
-                      : enabled
-                        ? tr('加载失败', 'Load failed')
-                        : installed
-                          ? tr('已禁用', 'Disabled')
-                          : tr('未安装', 'Not installed')}
+      {items.map((item) => {
+        const { id, installed, enabled, available, version, source, incompatible, title, description } = item;
+        const repo = source?.repository;
+        const release = repo ? releases[repo] : undefined;
+        const offer = release?.offers?.find((candidate) => candidate.id === id);
+        const status = offer && compareOffer(offer, item);
+        const update = status === 'upgrade' ? offer : undefined;
+        const upgrade = item.upgrade || !!update;
+        const latest = update?.version ?? item.latest;
+        const Icon = icons[id] ?? Blocks;
+        const options: Action[] = !installed
+          ? ['install']
+          : incompatible
+            ? ['uninstall']
+            : [enabled ? 'disable' : 'enable', 'uninstall'];
+        if (upgrade && !incompatible) options.unshift('upgrade');
+        return (
+          <article
+            key={id}
+            className="mb-3 border border-slate-800 bg-slate-900/70 rounded-xl p-3"
+            data-plugin={id}
+          >
+            <div className="flex flex-wrap gap-2 items-center">
+              <Icon size={16} className="text-sky-300" />
+              <h3 className="font-semibold text-[13px]">{names[id] || title || id}</h3>
+              {version && (
+                <span className="text-slate-400">
+                  v{version}
+                  {upgrade && ' → ' + latest}
                 </span>
-              </div>
-              <p className="my-2 leading-relaxed text-slate-400">{desc[id] || description || id}</p>
-              {!installed && !available && (
-                <p className="mb-2 text-amber-300">
-                  {tr('暂无可用版本，可从签名包安装。', 'No compatible release. Choose a signed package.')}
+              )}
+              <span className={'ml-auto ' + (loaded[id] ? 'text-emerald-400' : 'text-slate-400')}>
+                {incompatible
+                  ? tr('版本不兼容', 'Incompatible')
+                  : loaded[id]
+                    ? tr('已启用', 'Enabled')
+                    : enabled
+                      ? tr('加载失败', 'Load failed')
+                      : installed
+                        ? tr('已禁用', 'Disabled')
+                        : tr('未安装', 'Not installed')}
+              </span>
+            </div>
+            <p className="my-2 leading-relaxed text-slate-400">{desc[id] || description || id}</p>
+            {!installed && !available && (
+              <p className="mb-2 text-amber-300">
+                {tr('暂无可用版本，可从签名包安装。', 'No compatible release. Choose a signed package.')}
+              </p>
+            )}
+            {source && (
+              <div className="mb-2 space-y-1 break-all">
+                <p className="text-sky-300">
+                  {repo
+                    ? 'GitHub · ' + repo
+                    : source.publicKey
+                      ? tr('本地签名包', 'Local signed package')
+                      : tr('本地开发 · 未签名', 'Local build · unsigned')}
                 </p>
-              )}
-              {!incompatible && !installed && !available && (
-                <label className="inline-block mr-2 px-2.5 py-1 rounded bg-blue-600 cursor-pointer">
-                  {tr('从文件安装', 'Install from file')}
-                  <input
-                    className="sr-only"
-                    type="file"
-                    disabled={busy}
-                    accept=".tar.gz,.tgz"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (file) void sync(id, 'install', file);
-                    }}
-                  />
-                </label>
-              )}
-              {pending?.id === id ? (
-                <>
-                  {pending.file && <p className="mb-2 break-all text-sky-300">{pending.file.name}</p>}
-                  <p className="mb-2 text-amber-300">
+                {source.publicKey && (
+                  <details className="text-slate-400">
+                    <summary className="cursor-pointer">{tr('签名公钥', 'Signing key')}</summary>
+                    {source.publicKey}
+                  </details>
+                )}
+                {repo && !release && <p>{tr('正在检查更新…', 'Checking for updates…')}</p>}
+                {repo && release && !offer && (
+                  <p className="text-amber-300" title={release.error}>
                     {tr(
-                      '将结束此扩展的会话，未保存的工作可能丢失。保留工程文件和员工设置。',
-                      'Active sessions will stop. Unsaved work may be lost. Project files and agent settings are kept.',
+                      '无法获取兼容版本，保留当前版本。',
+                      'No compatible release available. Keeping installed version.',
                     )}
                   </p>
-                  <button
-                    className="px-2 py-1 rounded bg-rose-900 cursor-pointer"
-                    disabled={busy}
-                    onClick={() => {
-                      void sync(id, pending.action, pending.file);
-                      setPending(undefined);
-                    }}
-                  >
-                    {tr('确认', 'Confirm ') + actions[pending.action]}
-                  </button>
-                  <button className="ml-3 cursor-pointer" onClick={() => setPending(undefined)}>
-                    {tr('取消', 'Cancel')}
-                  </button>
-                </>
-              ) : (
-                options
-                  .filter((action) => action !== 'install' || available)
-                  .map((action) => (
+                )}
+                {status === 'conflict' && (
+                  <p className="text-amber-300">
+                    {tr('发布者公钥已变化，已阻止升级。', 'Signing key changed. Update blocked.')}
+                  </p>
+                )}
+                {enabled && !approved(item) && (
+                  <>
+                    <p className="text-amber-300">
+                      {tr(
+                        '面板可访问本客户端的应用数据。请核对公钥或清单摘要。',
+                        'Panels can access app data. Check the key or manifest digest.',
+                      )}
+                    </p>
+                    <code>{source.publicKey || source.manifestHash}</code>
                     <button
-                      key={action}
-                      disabled={busy || (!installed && !available)}
-                      className={`px-2.5 py-1 mr-2 rounded hover:brightness-125 disabled:opacity-50 cursor-pointer ${action === 'upgrade' || action === 'install' ? 'bg-blue-600' : 'bg-slate-800'}`}
-                      onClick={() =>
-                        enabled || action === 'upgrade' ? setPending({ id, action }) : void sync(id, action)
-                      }
+                      disabled={busy}
+                      className="block rounded px-2 py-1 bg-blue-600 cursor-pointer"
+                      onClick={() => {
+                        localStorage.setItem(panelKey(id), sourceIdentity(source));
+                        void sync();
+                      }}
                     >
-                      {actions[action]}
+                      {tr('在此客户端信任面板', 'Trust panel on this client')}
                     </button>
-                  ))
-              )}
-            </article>
-          );
-        },
-      )}
+                  </>
+                )}
+              </div>
+            )}
+            {pending?.id === id ? (
+              <>
+                {pending.confirmation && (
+                  <p className="mb-2 break-all text-sky-300">
+                    {id} · v{pending.confirmation.offer.version} ·{' '}
+                    {pending.confirmation.offer.source?.repository}
+                  </p>
+                )}
+                <p className="mb-2 text-amber-300">
+                  {tr(
+                    '将结束此扩展的会话，未保存的工作可能丢失。保留工程文件和员工设置。',
+                    'Active sessions will stop. Unsaved work may be lost. Project files and agent settings are kept.',
+                  )}
+                </p>
+                <button
+                  className="px-2 py-1 rounded bg-rose-900 cursor-pointer"
+                  disabled={busy}
+                  onClick={() => {
+                    void sync(id, pending.action, pending.confirmation);
+                    setPending(undefined);
+                  }}
+                >
+                  {tr('确认', 'Confirm ') + actions[pending.action]}
+                </button>
+                <button className="ml-3 cursor-pointer" onClick={() => setPending(undefined)}>
+                  {tr('取消', 'Cancel')}
+                </button>
+              </>
+            ) : (
+              options
+                .filter((action) => action !== 'install' || available)
+                .map((action) => (
+                  <button
+                    key={action}
+                    disabled={busy || (!installed && !available)}
+                    className={`px-2.5 py-1 mr-2 rounded hover:brightness-125 disabled:opacity-50 cursor-pointer ${action === 'upgrade' || action === 'install' ? 'bg-blue-600' : 'bg-slate-800'}`}
+                    onClick={() =>
+                      enabled || action === 'upgrade'
+                        ? setPending({
+                            id,
+                            action,
+                            confirmation: action === 'upgrade' && update ? { offer: update } : undefined,
+                          })
+                        : void sync(id, action)
+                    }
+                  >
+                    {actions[action]}
+                  </button>
+                ))
+            )}
+          </article>
+        );
+      })}
     </section>
   );
 }

@@ -2,6 +2,14 @@
 
 [English guide](docs/guide.md) · [中文使用指南](docs/guide_zh.md) · [Releases](https://github.com/is-qian/airoom/releases)
 
+## [v1.1.2] - 2026-12-28
+
+### 更新亮点 / Highlights
+- 在 **全局设置 → 技能管理中心** 新建、编辑、导入和导出自定义技能，也可只读关联 Codex 或 Claude 的技能目录。所有项目共用技能库，修改从下一轮对话生效。
+- 删除自定义技能时，可按项目查看绑定的员工，全选后一次解绑并删除。技能文件夹会移至回收目录，可重新导入。
+- 新建或导入同名自定义技能时，确认替换后保留员工绑定。新建只更新 `SKILL.md`，导入会替换整个文件夹。
+- 启用硬件设计插件后，BMAD 任务可关联 KiCad 工程，按技能推荐成员并指定必检项。预览修改并批准另存后，测试和审查人员分别复验新版本。[查看插件要求与操作步骤](https://github.com/is-qian/airoom/blob/v1.1.2/docs/bmad-hardware_zh.md)
+
 ## [v1.1.1] - 2026-12-25
 
 ### 更新亮点 / Highlights

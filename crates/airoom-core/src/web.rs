@@ -567,6 +567,9 @@ async fn dispatch_api(
     match (method, segs.as_slice()) {
         ("GET",[a,b]) if a=="api" && b=="plugins" => Ok((200,runtime.plugins().list())),
         ("POST",[a,b,id,action]) if a=="api" && b=="plugins" => {
+            if id == "desktop-pet" && action == "query" {
+                return Ok((403, json!({"error":"Desktop pet controls require the local desktop app"})));
+            }
             let (host,id,action)=(runtime.plugins().clone(),id.clone(),action.clone());
             let package=if body.is_empty(){None} else {Some(parse_json_body::<String>(body)?)};
             let value=host.dispatch(id, action, package).await?;

@@ -3,7 +3,7 @@ use ring::signature::{UnparsedPublicKey, ED25519};
 use std::{collections::BTreeMap, io::Write, sync::LazyLock, time::Duration};
 
 pub(super) const MAX_PACKAGE: usize = 24 * 1024 * 1024;
-const MAX_INDEX: usize = 512 * 1024;
+pub(super) const MAX_INDEX: usize = 512 * 1024;
 pub(super) static TRUST: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../../ui/src/pluginTrust.json")).unwrap()
 });
@@ -20,12 +20,16 @@ fn hex<const N: usize>(s: &str) -> Result<[u8; N]> {
 }
 
 pub(super) fn signed(raw: &[u8]) -> Result<Value> {
+    signed_by(raw, TRUST["publicKey"].as_str().unwrap())
+}
+
+pub(super) fn signed_by(raw: &[u8], public_key: &str) -> Result<Value> {
     let doc: Value = serde_json::from_slice(raw)?;
     let text = doc["payload"]
         .as_str()
         .ok_or_else(|| invalid("Unsigned plugin metadata"))?;
     let signature = hex::<64>(doc["signature"].as_str().unwrap_or(""))?;
-    let key = hex::<32>(TRUST["publicKey"].as_str().unwrap())?;
+    let key = hex::<32>(public_key)?;
     UnparsedPublicKey::new(&ED25519, key)
         .verify(text.as_bytes(), &signature)
         .map_err(|_| invalid("Plugin signature verification failed"))?;
@@ -67,7 +71,7 @@ impl Catalog {
         Self::validate(&data)
     }
 
-    fn validate(data: &Value) -> Result<Self> {
+    pub(super) fn validate(data: &Value) -> Result<Self> {
         let tag = data["tag"].as_str().unwrap_or("");
         let tag_version = tag
             .strip_prefix('v')
@@ -120,6 +124,10 @@ async fn download(path: &str, limit: usize) -> Result<Vec<u8>> {
     let repo = crate::models::UpdateConfig::default().repository;
     let base = std::env::var("AIROOM_PLUGIN_RELEASES")
         .unwrap_or_else(|_| format!("https://github.com/{repo}-plugins/releases"));
+    download_from(&base, path, limit).await
+}
+
+pub(super) async fn download_from(base: &str, path: &str, limit: usize) -> Result<Vec<u8>> {
     let url = format!("{}/{path}", base.trim_end_matches('/'));
     let client = reqwest::Client::builder()
         .https_only(!cfg!(debug_assertions) || !base.starts_with("http://localhost:"))
@@ -172,6 +180,14 @@ impl PluginHost {
                 .map_err(|e| e.error)?;
             return Ok(self.list());
         }
+        if matches!(
+            action.as_str(),
+            "github" | "inspect" | "confirm-install" | "confirm-upgrade"
+        ) {
+            return self
+                .source_request(id, action, package.unwrap_or_default())
+                .await;
+        }
         let host = self.clone();
         let mut expected = None;
         let mut archive = None;
@@ -202,7 +218,7 @@ impl PluginHost {
                 .await
                 .map_err(|_| invalid("Extension request failed"))?;
         }
-        tokio::task::spawn_blocking(move || host.apply(&id, &action, archive, expected))
+        tokio::task::spawn_blocking(move || host.apply(&id, &action, archive, expected, None))
             .await
             .map_err(|_| invalid("Extension task failed"))?
     }

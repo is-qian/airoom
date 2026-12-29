@@ -8,6 +8,7 @@ import {
   setRemoteToken,
 } from './api';
 import { BmadSync, bmadStatuses, needsBmadAction, withBmadBadges } from './bmadNotifications';
+import { roomActivity } from './roomActivity';
 import { ActivitySync, applyActivityEvent, summarizeActivity } from './agentActivity';
 import { appendSerialLogs, SerialSync, type SerialEvent } from './serialSession';
 import { ROOM_MESSAGE_LIMIT } from './inputHistory';
@@ -1338,6 +1339,9 @@ export const App: React.FC = () => {
 
   const { agentStatuses, runningRooms } = useMemo(() => summarizeActivity(snapshot), [snapshot]);
 
+  const roomView = useMemo(() => roomActivity(activeRoom, snapshot?.agents ?? [], snapshot),
+    [activeRoom, snapshot]);
+
   const pendingApprovalRoomIds = useMemo(() => {
     const map: Record<string, number> = {};
     for (const app of snapshot?.pending_approvals ?? []) {
@@ -1700,6 +1704,11 @@ export const App: React.FC = () => {
 
       <RightPanel
         extensions={extensions}
+        roomView={roomView}
+        onOpenChat={id => {
+          const member = snapshot?.agents.find(a => a.id === id && activeRoom?.member_ids.includes(id));
+          if (member?.dm_room_id) void handleSelectRoom(member.dm_room_id).catch(e => reportError(String(e)));
+        }}
         messages={activeRoom ? messagesByRoom[activeRoom.id] ?? [] : []}
         lang={lang}
         width={rightPanelWidth}

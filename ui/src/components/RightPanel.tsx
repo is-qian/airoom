@@ -4,6 +4,8 @@ import {
   CircuitBoard,
   Blocks,
   Cpu,
+  Building2,
+  Cat,
   FolderTree,
   GitBranch,
   PanelRightClose,
@@ -21,7 +23,8 @@ import type {
   TerminalStatus,
   WorkspaceInfo,
 } from '../types';
-import { api } from '../api';
+import { api, isTauriEnv } from '../api';
+import type { roomActivity } from '../roomActivity';
 import { ExtensionCenter, type ExtensionState } from '../extensions';
 import { GitChangesPanel } from './GitChangesPanel';
 import { ProjectTree } from './ProjectTree';
@@ -65,7 +68,11 @@ export interface RightPanelProps {
   onSendDiffFeedback: (text: string) => Promise<void>;
 }
 
-export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState }> = (props) => {
+export const RightPanel: React.FC<RightPanelProps & {
+  extensions: ExtensionState;
+  roomView: ReturnType<typeof roomActivity>;
+  onOpenChat: (id: string) => void;
+}> = (props) => {
   const {
     extensions, messages, lang, width, collapsed, onToggleCollapse, hardwareCompleted,
     requestedTab = null, gitRefreshSignal = 0, workspaceId, workspaceName, workspacePath,
@@ -86,7 +93,13 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
   const effectivePath = room?.worktree_path || workspacePath;
   const {loaded} = extensions;
   const customId = panelMode.startsWith('extension:') ? panelMode.slice(10) : '';
-  const CustomPanel=loaded[customId]?.Panel;
+  const CustomPanel = loaded[customId]?.Panel;
+  const Pet = loaded['desktop-pet']?.Panel;
+  const petActive = !collapsed && customId === 'desktop-pet';
+  const petQuery = React.useCallback(
+    (params: object) => api.managePlugin('desktop-pet', 'query', JSON.stringify(params)),
+    [],
+  );
   const {HardwarePanel} = loaded.hardware ?? {};
   const {ProjectTerminal} = loaded.terminal ?? {};
   const {SerialPanel} = loaded.serial ?? {};
@@ -102,20 +115,35 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
     ['terminal', t.terminalTab, TerminalSquare, 'text-sky-400'],
     ['serial', t.serialTool, Cable, 'text-emerald-400'],
     ['hardware', t.hardwareTab, CircuitBoard, 'text-teal-400'],
-    ...extensions.items.filter(item=>loaded[item.id]?.Panel).map(item=>
-      [`extension:${item.id}`,item.title||item.id,Blocks,'text-indigo-400'] as const),
+    ...extensions.items.filter(item => loaded[item.id]?.Panel).map(({ id, title }) => {
+      const office = id === 'pixel-office';
+      const pet = id === 'desktop-pet';
+      const label = lang.startsWith('zh') && (office || pet)
+        ? office ? '像素办公室' : '独立桌宠'
+        : title || id;
+      return [`extension:${id}`, label, office ? Building2 : pet ? Cat : Blocks, 'text-indigo-400'] as const;
+    }),
     ['extensions', lang.startsWith('zh') ? '扩展' : 'Extensions', Blocks, 'text-indigo-400'],
   ] as const;
   const ToggleIcon = collapsed ? PanelRightOpen : PanelRightClose;
   const toggleLabel = collapsed ? t.expandRightPanel : t.collapseRightPanel;
 
-  const content = !collapsed && (
+  const content = (
     <div
-      style={{ width }}
+      style={{ width, display: collapsed ? 'none' : undefined }}
       className={`shrink-0 min-w-0 border-l border-slate-800/80 flex flex-col ${panelMode === 'serial' ? 'overflow-y-auto' : 'overflow-hidden'}`}
     >
-      {CustomPanel ? (
-        <CustomPanel key={customId} lang={lang} query={params=>api.managePlugin(customId,'query',JSON.stringify(params))}/>
+      {Pet && (
+        <Pet lang={lang} query={petQuery} active={petActive}
+          localDesktop={isTauriEnv()} mood={props.roomView.mood} />
+      )}
+      {collapsed || petActive ? null : CustomPanel ? (
+        <CustomPanel
+          key={customId === 'pixel-office' ? JSON.stringify([customId, workspaceId, room?.id]) : customId}
+          lang={lang}
+          query={params => api.managePlugin(customId, 'query', JSON.stringify(params))}
+          {...(customId === 'pixel-office' ? { team: props.roomView.team, openChat: props.onOpenChat } : {})}
+        />
       ) : panelMode === 'hardware' && HardwarePanel && workspaceId ? (
         <HardwarePanel
           completed={hardwareCompleted}
@@ -169,7 +197,7 @@ export const RightPanel: React.FC<RightPanelProps & { extensions: ExtensionState
       ) : null}
 
       {/* Room Member Permissions Overview */}
-      {panelMode !== 'hardware' && panelMode !== 'extensions' && <div className={`p-3 max-h-56 overflow-y-auto space-y-2 ${panelMode === 'serial' ? 'min-h-12' : ''}`}>
+      {!collapsed && !petActive && customId !== 'pixel-office' && panelMode !== 'hardware' && panelMode !== 'extensions' && <div className={`p-3 max-h-56 overflow-y-auto space-y-2 ${panelMode === 'serial' ? 'min-h-12' : ''}`}>
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
           <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
           <span>{t.memberPermissionsTitle}</span>
