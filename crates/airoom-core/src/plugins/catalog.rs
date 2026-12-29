@@ -228,6 +228,24 @@ impl PluginHost {
 mod tests {
     use super::*;
     #[test]
+    fn mixed_catalog_keeps_only_the_workspace_host_package() {
+        let packages = ["linux-x86_64", "macos-aarch64"].map(|platform| {
+            json!({"id":"serial", "api":1, "version":"1.1.1", "platform":platform,
+                "asset":format!("airoom-serial-1.1.1-{platform}.tar.gz"),
+                "size":200, "sha256":"00".repeat(32)})
+        });
+        let data = json!({"schema":1, "tag":"v1.2.3", "plugins":packages});
+        let catalog = Catalog::validate(&data).unwrap();
+        let native = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        if packages.iter().any(|p| p["platform"] == native) {
+            assert_eq!(catalog.items.len(), 1);
+            assert_eq!(catalog.items["serial"]["platform"], native);
+        } else {
+            assert!(catalog.items.is_empty());
+        }
+    }
+
+    #[test]
     fn catalog_filters_and_rejects_unsafe_assets() {
         let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
         let item = json!({"id":"hello","api":1,"platform":platform,"asset":format!("airoom-hello-2.0.0-{platform}.tar.gz"),"size":1,"sha256":"ab".repeat(32),"version":"2.0.0"});

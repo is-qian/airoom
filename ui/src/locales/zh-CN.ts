@@ -270,7 +270,7 @@ export const zhCnMessages: TranslationMessages = {
   serialClearHint: '清空当前窗口的串口显示，保留 AI 可读的日志',
   serialWaiting: '等待串口数据…',
   serialSend: '发送串口数据',
-  monitorUnsupported: '仅 Linux 主机支持串口监听',
+  monitorUnsupported: '串口监听需要 Linux 或 Apple 芯片 Mac 主机',
   virtualPort: '虚拟串口',
   virtualPortCopyFailed: '无法自动复制，请手动复制虚拟串口地址。',
   monitorHint: '监听时 AIRoom 会占用实际串口并设置波特率，请将同一主机上的串口软件改连虚拟串口。',

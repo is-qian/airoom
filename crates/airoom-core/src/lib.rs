@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+compile_error!("airoom requires Apple Silicon on macOS.");
+
 pub mod account_quota;
 pub mod bmad;
 pub mod cli_protocols;

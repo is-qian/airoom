@@ -668,7 +668,7 @@ fn serial_grants_are_independent_and_old_tasks_never_gain_build_access() {
     assert!(Task::new("group", review).apply(enable()).is_err());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 #[ignore = "requires AIROOM_TEST_PLUGIN_DIR with signed extensions"]
 async fn codex_serial_requires_stage_permission_and_each_write_needs_approval() {
@@ -678,7 +678,7 @@ async fn codex_serial_requires_stage_permission_and_each_write_needs_approval() 
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn codex_runtime(temp: &tempfile::TempDir, sandboxed: bool) -> AppRuntime {
     use std::os::unix::fs::PermissionsExt;
     let store = ConfigStore::with_global_dir(temp.path().join("config")).unwrap();
@@ -768,7 +768,7 @@ for line in sys.stdin:
     rt
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 #[ignore = "requires AIROOM_TEST_PLUGIN_DIR with signed extensions"]
 async fn serial_log_failure_cannot_create_a_phantom_approval_or_restart_without_input() {
@@ -847,7 +847,7 @@ async fn serial_log_failure_cannot_create_a_phantom_approval_or_restart_without_
     rt.close_serial_port(ws).await.unwrap();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn check_codex_serial(build: bool, sandboxed: bool) {
     use tokio::io::AsyncReadExt;
     let temp = tempfile::tempdir().unwrap();
@@ -949,7 +949,7 @@ async fn check_codex_serial(build: bool, sandboxed: bool) {
     rt.close_serial_port(ws).await.unwrap();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn approve_turn(
     rt: &AppRuntime,
     ws: &str,
@@ -965,7 +965,7 @@ async fn approve_turn(
         .unwrap();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn next_approval(
     events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
 ) -> airoom_core::models::ApprovalRequest {

@@ -1414,7 +1414,7 @@ impl AppRuntime {
     }
 
     pub fn serial_monitor_supported(&self) -> bool {
-        self.plugins.enabled("serial") && cfg!(target_os = "linux")
+        self.plugins.enabled("serial") && cfg!(any(target_os = "linux", target_os = "macos"))
     }
 
     pub async fn start_serial_monitor(

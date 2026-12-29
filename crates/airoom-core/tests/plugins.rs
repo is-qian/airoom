@@ -120,3 +120,39 @@ async fn empty_host_rejects_invalid_and_unsigned_packages() {
         .is_err());
     assert!(!temp.path().join("plugins/terminal").exists());
 }
+
+#[tokio::test]
+#[ignore = "requires two versions of a signed serial archive in AIROOM_TEST_UPGRADE_DIR"]
+async fn offline_upgrade_is_atomic_preserves_disabled_state_and_rejects_downgrades() {
+    use airoom_core::{config::ConfigStore, media::encode_base64, runtime::AppRuntime};
+    let versions = std::path::PathBuf::from(std::env::var_os("AIROOM_TEST_UPGRADE_DIR").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let store = ConfigStore::with_global_dir(temp.path().into()).unwrap();
+    let rt = AppRuntime::with_config_store(store).unwrap();
+    let host = rt.plugins();
+    let import = |action: &str, data: &[u8]| {
+        host.dispatch("serial".into(), action.into(), Some(encode_base64(data)))
+    };
+    let old = fs::read(versions.join("old.tar.gz")).unwrap();
+    let next = fs::read(versions.join("new.tar.gz")).unwrap();
+    import("install", &old).await.unwrap();
+    assert!(rt.serial_monitor_supported());
+    host.manage("serial", "disable").unwrap();
+    assert!(!rt.serial_monitor_supported());
+    let path = temp.path().join("plugins/serial/generation");
+    let first = fs::read(&path).unwrap();
+    assert!(import("upgrade", &next[..next.len() / 2]).await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), first);
+    import("upgrade", &next).await.unwrap();
+    let second = fs::read(&path).unwrap();
+    assert_ne!(first, second);
+    assert!(!host.enabled("serial"));
+    host.manage("serial", "enable").unwrap();
+    assert!(rt.serial_monitor_supported());
+    let enabled = fs::read(&path).unwrap();
+    for invalid in [&old, &next] {
+        assert!(import("upgrade", invalid).await.is_err());
+        assert_eq!(fs::read(&path).unwrap(), enabled);
+        assert!(host.enabled("serial"));
+    }
+}

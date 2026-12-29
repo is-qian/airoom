@@ -875,6 +875,7 @@ fn resolve_codex_executable_bypasses_codex_js_shim() {
     std::fs::write(&shim_js, "// js wrapper").unwrap();
 
     let (arch_dir, triple) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => ("codex-darwin-arm64", "aarch64-apple-darwin"),
         ("linux", "x86_64") => ("codex-linux-x64", "x86_64-unknown-linux-musl"),
         ("linux", "aarch64") => ("codex-linux-arm64", "aarch64-unknown-linux-musl"),
         _ => return,

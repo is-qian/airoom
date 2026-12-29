@@ -270,7 +270,7 @@ export const enMessages: TranslationMessages = {
   serialClearHint: 'Clear this window’s display and keep logs available to agents',
   serialWaiting: 'Waiting for serial data…',
   serialSend: 'Send serial data',
-  monitorUnsupported: 'Serial monitoring requires a Linux host',
+  monitorUnsupported: 'Serial monitoring requires a Linux or Apple Silicon host',
   virtualPort: 'Virtual port',
   virtualPortCopyFailed: 'Could not copy the virtual port address. Copy it manually.',
   monitorHint: 'Monitoring gives AIRoom exclusive use of the device. Connect your serial client to the virtual port on the same host.',

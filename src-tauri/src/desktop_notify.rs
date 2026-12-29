@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use tauri::image::Image;
 use tauri::{AppHandle, Manager};

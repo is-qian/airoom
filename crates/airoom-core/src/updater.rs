@@ -815,6 +815,26 @@ mod tests {
     }
 
     #[test]
+    fn apple_silicon_updates_use_matching_archives() {
+        let assets = [
+            "airoom-v1.0.0-linux-x86_64.tar.gz",
+            "airoom-v1.0.0-macos-aarch64.dmg",
+            "airoom-server-v1.0.0-macos-aarch64.tar.gz",
+            "airoom-v1.0.0-macos-aarch64.tar.gz",
+        ]
+        .map(|name| GithubAsset {
+            name: name.to_owned(),
+            browser_download_url: String::new(),
+            size: 100,
+        });
+        for (kind, index) in [("airoom", 3), ("airoom-server", 2)] {
+            assert!(select_matching_asset(&assets[..2], kind, "macos-aarch64").is_none());
+            let selected = select_matching_asset(&assets, kind, "macos-aarch64").unwrap();
+            assert_eq!(selected.name, assets[index].name);
+        }
+    }
+
+    #[test]
     fn macos_app_bundle_detection_and_atomic_swap_work() {
         let dir = TempDir::new().unwrap();
         let app_dir = dir.path().join("airoom.app");

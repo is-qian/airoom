@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Read;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn exchange(staged: &Path, current: &Path) -> Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let path = |p: &Path| {
@@ -9,7 +9,8 @@ pub(super) fn exchange(staged: &Path, current: &Path) -> Result<()> {
     };
     let (a, b) = (path(staged)?, path(current)?);
     // Both directories stay intact until the kernel commits the swap.
-    if unsafe {
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
         libc::renameat2(
             libc::AT_FDCWD,
             a.as_ptr(),
@@ -17,16 +18,18 @@ pub(super) fn exchange(staged: &Path, current: &Path) -> Result<()> {
             b.as_ptr(),
             libc::RENAME_EXCHANGE,
         )
-    } != 0
-    {
+    };
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+    if result != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(super) fn exchange(_: &Path, _: &Path) -> Result<()> {
-    Err(invalid("Plugin upgrades require Linux"))
+    Err(invalid("Atomic extension upgrades are unsupported on this platform"))
 }
 
 pub(super) fn extract(id: &str, bytes: &[u8], stage: &Path) -> Result<()> {
@@ -69,4 +72,26 @@ pub(super) fn extract(id: &str, bytes: &[u8], stage: &Path) -> Result<()> {
         return Err(invalid("Unrecognized legacy archive"));
     }
     Ok(())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swap_complete_directories_or_leave_installed_extension_intact() {
+        let base = tempfile::tempdir().unwrap();
+        let current = base.path().join("active");
+        let staged = base.path().join("next");
+        fs::create_dir(&current).unwrap();
+        fs::write(current.join("old"), "unchanged").unwrap();
+        assert!(exchange(&staged, &current).is_err());
+        assert_eq!(fs::read_to_string(current.join("old")).unwrap(), "unchanged");
+        fs::create_dir(&staged).unwrap();
+        fs::write(staged.join("new"), "ready").unwrap();
+        exchange(&staged, &current).unwrap();
+        assert!(staged.join("old").is_file());
+        assert!(!current.join("old").exists());
+        assert_eq!(fs::read_to_string(current.join("new")).unwrap(), "ready");
+    }
 }

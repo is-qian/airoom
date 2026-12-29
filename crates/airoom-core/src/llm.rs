@@ -1232,7 +1232,6 @@ fn find_native_codex_in_pkg(pkg_root: &Path) -> Option<PathBuf> {
     let (pkg_arch_dir, triple) = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => ("codex-linux-x64", "x86_64-unknown-linux-musl"),
         ("linux", "aarch64") => ("codex-linux-arm64", "aarch64-unknown-linux-musl"),
-        ("macos", "x86_64") => ("codex-darwin-x64", "x86_64-apple-darwin"),
         ("macos", "aarch64") => ("codex-darwin-arm64", "aarch64-apple-darwin"),
         ("windows", "x86_64") => ("codex-win32-x64", "x86_64-pc-windows-msvc"),
         ("windows", "aarch64") => ("codex-win32-arm64", "aarch64-pc-windows-msvc"),

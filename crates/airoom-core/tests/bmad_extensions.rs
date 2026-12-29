@@ -466,7 +466,7 @@ async fn preview_requires_a_real_approval_and_two_new_checks() {
     t.step(Action::Accept, Status::Done).await;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn cli_trial(name: &str, code: &str) -> Trial {
     use std::os::unix::fs::PermissionsExt;
     Trial::with_provider(name, |dir, provider| {
@@ -482,7 +482,7 @@ async fn cli_trial(name: &str, code: &str) -> Trial {
     .await
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 #[ignore = "requires signed hardware and Backplane with native example 7"]
 async fn codex_scoped_review_rejects_other_projects_and_unscoped_operations() {
@@ -526,7 +526,7 @@ for line in sys.stdin:
     assert_eq!(completed.extension_records[0].outcome, Outcome::Clear);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 #[ignore = "requires a signed scoped MCP helper and Backplane with native example 7"]
 async fn claude_scoped_mcp_forwards_only_real_previews_for_approval() {
