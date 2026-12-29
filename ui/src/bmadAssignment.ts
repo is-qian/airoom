@@ -243,7 +243,18 @@ export function transferTeam(form: BmadSpec, members: Agent[], agents: Agent[]) 
 }
 
 export function recommendedSpec(form: BmadSpec, recommendations: Recommendation[] | undefined, members: Agent[], agents: Agent[]) {
-  return configureTeam(form, recommendations?.map(item => roleStages[item.role]) ?? [], members, agents);
+  const spec = configureTeam(form, recommendations?.map(item => roleStages[item.role]) ?? [], members, agents);
+  const list = taskStages(spec);
+  const ui = list.indexOf('ui_design'), build = list.indexOf('build');
+  return spec.preview_before_build && build >= 0 && ui > build ? moveAssignment(spec, ui, build) : spec;
+}
+
+export function restorePreview(form: BmadSpec): BmadSpec {
+  const rows = teamRows(form);
+  const build = rows.findIndex(r => r.stage === 'build');
+  if (form.flow !== 'feature' || build < 0 || rows.some(r => r.stage === 'ui_design')) return form;
+  rows.splice(build, 0, { stage: 'ui_design', member: rows[build].member });
+  return saveRows(form, rows);
 }
 
 export function assignment(spec: BmadSpec | undefined, members: Agent[], agents = members) {
@@ -263,7 +274,7 @@ export function assignment(spec: BmadSpec | undefined, members: Agent[], agents 
   const tester = ids[list.indexOf('test')];
   const reviewer = ids[list.indexOf('review')];
   const conflict = !!developer && developer === tester;
-  const latePreview = !!spec?.preview_before_build && list.indexOf('ui_design') > list.indexOf('build');
+  const latePreview = !!spec?.preview_before_build && (!list.includes('ui_design') || list.indexOf('ui_design') >= list.indexOf('build'));
   const roles = spec?.specialist_roles ?? [];
   const incomplete = roles.length > maxSpecialists || roles.some(role =>
     !role.trim() || Array.from(role).length > 80 || /\p{Cc}/u.test(role));
@@ -273,7 +284,7 @@ export function assignment(spec: BmadSpec | undefined, members: Agent[], agents 
   const criteria = spec?.criteria.map(s => s.trim()).filter(Boolean) ?? [];
   const tooLong = !!spec && exceedsBmadLimits({ goal: spec.goal, criteria });
   return {
-    demo: mocks > 0, mixed, criteria, tooLong, duplicate, sameReviewer: !!developer && developer === reviewer,
+    assigned, demo: mocks > 0, mixed, criteria, tooLong, duplicate, sameReviewer: !!developer && developer === reviewer,
     latePreview, valid: !latePreview && !duplicate && !incomplete && !tooLong && !!spec?.goal.trim() && !!criteria.length && !mixed && !conflict
       && assigned.length === list.length && assigned.every(Boolean),
   };

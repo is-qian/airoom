@@ -12,6 +12,7 @@ import type {
   AppUpdateInfo,
   ApplyUpdateResult,
   BmadTask,
+  BmadHistory,
   BmadUpdate,
   BmadAction,
   CreateRoomInput,
@@ -380,6 +381,16 @@ export const api = {
     isTauriEnv()
       ? invoke<BmadTask[]>('bmad_tasks', { workspaceId, roomId })
       : apiFetch<BmadTask[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/bmad`),
+
+  bmadHistory: (workspaceId: string, roomId: string, before: string) =>
+    isTauriEnv()
+      ? invoke<BmadHistory>('bmad_history', { workspaceId, roomId, before })
+      : apiFetch<BmadHistory>(`/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/bmad?before=${encodeURIComponent(before)}`),
+
+  bmadArchivedTask: (workspaceId: string, roomId: string, id: string) =>
+    isTauriEnv()
+      ? invoke<BmadTask>('bmad_archived_task', { workspaceId, roomId, id })
+      : apiFetch<BmadTask>(`/api/workspaces/${encodeURIComponent(workspaceId)}/rooms/${encodeURIComponent(roomId)}/bmad?archived=${encodeURIComponent(id)}`),
 
   bmadCommand: (workspaceId: string, roomId: string, command: BmadAction & { id?: string; version?: number }) =>
     isTauriEnv()

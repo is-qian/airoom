@@ -276,13 +276,20 @@ test('old tasks keep their original analysis until the user edits the team', asy
 });
 
 test('an explicit preview request survives group transfer and checks the chosen order', async () => {
-  const { moveAssignment, transferTeam, recommendedSpec } = await import('../src/bmadAssignment.ts');
+  const { moveAssignment, transferTeam, recommendedSpec, restorePreview, changeRole } = await import('../src/bmadAssignment.ts');
   const form = recommendedSpec({ ...initialSpec(team, 'feature', 'goal'), criteria: ['preview'], preview_before_build: true },
     [{ role: 'ui_designer', reason: 'preview' }], team, team);
   const draft = transferTeam(form, team, team);
-  assert.equal(taskStages(draft).at(-1), 'ui_design');
-  assert.ok(assignment(draft, team).latePreview);
-  assert.ok(!assignment(draft, team).valid);
-  assert.ok(assignment(moveAssignment(draft, 5, 2), team).valid);
-  assert.ok(assignment({ ...draft, preview_before_build: false }, team).valid);
+  assert.equal(taskStages(draft)[2], 'ui_design');
+  assert.ok(assignment(draft, team).valid);
+  const late = moveAssignment(draft, 2, 5);
+  assert.ok(assignment(late, team).latePreview);
+  assert.ok(!assignment(late, team).valid);
+  const removed = changeRole(draft, team, team, 'ui_design');
+  assert.ok(!assignment(removed, team).valid);
+  assert.ok(assignment({ ...removed, preview_before_build: false }, team).valid);
+  const restored = restorePreview(removed);
+  assert.ok(assignment(restored, team).valid);
+  assert.equal(restored.members[2], restored.members[3]);
+  assert.equal(restorePreview(restored), restored);
 });

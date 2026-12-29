@@ -654,6 +654,11 @@ export interface BmadSpec {
   auto_fix_limit: number;
 }
 export type BmadTestWait = 'serial_access' | 'serial_not_opened' | 'serial_error' | 'device_evidence' | 'repeated';
+export interface BmadHistory {
+  entries: { id: string; goal: string; status: 'done' | 'dropped'; demo: boolean }[];
+  more: boolean;
+}
+
 export interface BmadTask {
   extension_state?: {
     revision: string;

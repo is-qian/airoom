@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { useContributions } from '../extensions';
-import { firmwareSnapshot, linkDesign, recommendTeam, reviewRows, validLink } from '../bmadExtensions';
+import { allowedInputs, firmwareSnapshot, linkDesign, recommendTeam, removeInput, reviewRows, unusedInputs, validLink, type ProviderKinds } from '../bmadExtensions';
 import type { Agent, BmadLink, BmadSpec, BmadTask } from '../types';
 import { bmadLabels, button, field } from './BmadFields';
 
@@ -51,7 +51,8 @@ function FirmwareInputs({ lang, inputs, onChange }: {
   </div>;
 }
 
-export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomId }: Scope & {
+export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomId, providerKinds }: Scope & {
+  providerKinds: ProviderKinds;
   form: BmadSpec; setEditing: (next: BmadSpec) => void; members: Agent[];
 }) {
   const { tr } = bmadLabels(lang);
@@ -65,6 +66,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
   const latest = useRef(form);
   latest.current = form;
   const link = form.extension;
+  const accepted = link ? allowedInputs(link, profile) : [];
   const patch = (fields: Partial<BmadLink>) => {
     if (latest.current.extension) setEditing({ ...latest.current, extension: { ...latest.current.extension, ...fields } });
   };
@@ -147,13 +149,22 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
         }} />
       </label>}
       {link.checks.includes('CubeMX') && <FirmwareInputs key={link.path} lang={lang} inputs={link.inputs} onChange={inputs => patch({ inputs })} />}
-      {(profile.checks.some(c => ['Power','I2C','MOSFET','CubeMX','Assembly','Simulation'].includes(c)) || link.inputs) && <label className="block">
+      {(accepted.length > 0 || link.inputs) && <label className="block">
         {tr('审查参数 JSON', 'Review inputs in JSON')}
         <textarea rows={link.inputs ? 5 : 2} className={field + ' font-mono !text-xs'} value={link.inputs}
           placeholder={'{"firmware":{"ref":"U1","ioc":"…","expected":{}}}'}
           onChange={e => patch({ inputs: e.target.value })} />
-        <span className="text-slate-400">{tr('只填写已勾选的 power、i2c、mosfet、firmware、assembly 或 simulation。请勿粘贴凭据。', 'Supply selected power, i2c, mosfet, firmware, assembly or simulation inputs. Omit credentials.')}</span>
+        <span className="text-slate-400">{tr('请勿粘贴凭据。可用参数', 'Omit credentials. Allowed inputs')} · {accepted.join(', ') || '—'}</span>
       </label>}
+      {accepted.includes('power') && !link.checks.includes('Power') && <p className="text-teal-200">
+        {tr('可填写 power 提供电源轨电压，整板 Power 不参与验收。', 'Use power to supply rail voltages without requiring the full Power check.')}
+      </p>}
+      {unusedInputs(link, profile).map(key => <p key={key} className="text-amber-300">
+        {tr('未使用的参数，请恢复检查或移除', 'Unused input. Restore its check or remove it')} · {key}
+        <button type="button" className={action + ' ml-2'} onClick={() => patch({ inputs: removeInput(link.inputs, key) })}>
+          {tr('移除参数', 'Remove input')} {key}
+        </button>
+      </p>)}
       {(form.flow === 'feature' || !!form.specialist_roles?.length) && <label className="flex gap-2">
         <input type="checkbox" checked={link.planning_access} onChange={e => patch({ planning_access: e.target.checked })} />
         {tr('允许需求、方案和专业人员阶段查询工程', 'Allow project queries during analysis, design and specialist stages')}
@@ -162,7 +173,11 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
         <input type="checkbox" checked={link.propose} onChange={e => patch({ propose: e.target.checked })} />
         {tr('允许开发阶段预演原理图或 PCB 修改，人工批准另存后再复验', 'Allow schematic or PCB previews during Build. Verify the copy after manual approval.')}
       </label>}
-      {!validLink(link, profile.checks) && link.path && !working && <p className="text-amber-300">
+      {link.propose && link.checks.includes('Placement') && <p className={profile.regeneratePlacement ? 'text-teal-200' : 'text-amber-300'}>
+        {profile.regeneratePlacement ? tr('生成预览时从修改后的 PCB 重建贴装表，批准后随副本保存。', 'Preview rebuilds placement from the edited PCB. Approval saves it with the copy.')
+          : tr('当前插件无法重建贴装表。请更新插件或单独复验贴装。', 'Update the plugin or verify placement separately.')}
+      </p>}
+      {!validLink(link, profile.checks, profile) && link.path && !working && <p className="text-amber-300">
         {tr('核对版本、必检项和 JSON。CubeMX、装配和仿真需要输入，另存不能沿用原批次。', 'Check the baseline, checks and JSON. CubeMX, assembly and simulation require inputs. A new copy cannot reuse Batch.')}
       </p>}
       <p className="text-slate-400">{form.flow === 'review'
@@ -173,7 +188,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
         <option value="">{tr('综合硬件设计', 'General hardware design')}</option>
         {profile.tracks.map(t => <option key={t.id} value={t.id}>{tr(t.titleZh, t.title)}</option>)}
       </select>}
-      <button type="button" className={action} onClick={() => setEditing(recommendTeam(form, members, {
+      <button type="button" className={action} onClick={() => setEditing(recommendTeam(form, members, providerKinds, profile, {
         ...profile.team, ...profile.tracks?.find(t => t.id === track)?.team,
       }))}>
         {form.flow === 'review' ? tr('按技能推荐审查人', 'Match a reviewer by skills')
@@ -186,6 +201,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
 
 type Preview = {
   proposal: string; project: string;
+  placement?: { regenerated: boolean; sha256: string };
   views: { name: string; before: boolean; svg: string }[];
 };
 
@@ -299,6 +315,9 @@ export function DesignHistory({ task, lang, workspaceId, roomId, reload }: Scope
       <button className={action} disabled={!active || busy} onClick={() => void run(false)}>{tr('生成修改预览', 'Preview changes')}</button>
       {current && <>
         <p>{current.project}</p>
+        {current.placement?.regenerated && <p title={current.placement.sha256} className="text-teal-200">
+          {tr('已重建并核对贴装表', 'Placement regenerated and verified')} · placement.csv · {current.placement.sha256.slice(0, 16)}
+        </p>}
         <PreviewSheets key={current.proposal} views={current.views} lang={lang} />
         <details><summary className="cursor-pointer">{tr('修改差异与检查记录', 'Changes and check results')}</summary>
           <pre className="max-h-72 overflow-auto whitespace-pre-wrap">{JSON.stringify({ ...current, views: undefined }, null, 2)}</pre></details>

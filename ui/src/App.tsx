@@ -1469,6 +1469,7 @@ export const App: React.FC = () => {
         paneCount={paneCount}
         room={paneRoom}
         agents={snapshot?.agents ?? []}
+        providerKinds={Object.fromEntries(globalConfig?.providers.map(p => [p.id, p.kind]) ?? [])}
         serialProviders={!extensions.loaded.serial ? [] : globalConfig?.providers.filter(p => p.kind === 'open_ai_compatible' || p.kind === 'codex_cli').map(p => p.id) ?? []}
         messages={paneMessages}
         pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}

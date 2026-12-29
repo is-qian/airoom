@@ -55,6 +55,9 @@ export interface SkillContribution {
 export type PluginInfo = {
   bmad?: {
     checks: string[];
+    sharedInputs?: Record<string, string[]>;
+    regeneratePlacement?: boolean;
+    scopedMcp?: boolean;
     skills: SkillContribution[];
     team?: Record<string, string[]>;
     tracks?: { id: string; title: string; titleZh: string; team: Record<string, string[]> }[];

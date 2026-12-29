@@ -31,6 +31,7 @@ import { TransferDialog } from './TransferDialog';
 import { BmadTaskCard } from './BmadTaskCard';
 import { parseTaskBrief } from '../taskBrief';
 import { BmadPanel, formatBmadReport } from './BmadPanel';
+import type { ProviderKinds } from '../bmadExtensions';
 import { copyTextToClipboard } from '../clipboard';
 import { api } from '../api';
 import { getT, type Lang } from '../i18n';
@@ -103,6 +104,7 @@ interface ChatAreaProps {
   room: Room | null;
   agents: Agent[];
   serialProviders: string[];
+  providerKinds: ProviderKinds;
   messages: Message[];
   pendingApprovals: ApprovalRequest[];
   roomAgentStats: RoomAgentStats[];
@@ -153,6 +155,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   room,
   agents,
   serialProviders,
+  providerKinds,
   messages,
   pendingApprovals,
   roomAgentStats,
@@ -1096,6 +1099,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
         {workspaceId && (
           <BmadPanel
+            providerKinds={providerKinds}
             key={workspaceId + ':' + room.id}
             lang={lang}
             workspaceId={workspaceId}

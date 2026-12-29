@@ -5,11 +5,11 @@ import { assignment, editableTeam, initialSpec, recommendedSpec, serialSettings,
 import { BmadFields, SerialFields, bmadLabels, button, field } from './BmadFields';
 import { BmadDesign, DesignHistory } from './BmadDesign';
 import { useContributions } from '../extensions';
-import { currentDesign, validLink } from '../bmadExtensions';
+import { currentDesign, eligibleMember, validLink, type ProviderKinds } from '../bmadExtensions';
 import { api } from '../api';
 import { bmadStatuses, needsBmadAction } from '../bmadNotifications';
 import { parseTaskBrief } from '../taskBrief';
-import type { Agent, BmadAction, BmadSpec, BmadTask, Room } from '../types';
+import type { Agent, BmadAction, BmadHistory, BmadSpec, BmadTask, Room } from '../types';
 
 export function formatBmadReport(content: string, lang: string) {
   const zh = lang.startsWith('zh');
@@ -33,6 +33,7 @@ interface Props {
   members: Agent[];
   agents: Agent[];
   serialProviders: string[];
+  providerKinds: ProviderKinds;
   update?: string;
   draft: string;
   toolbar: HTMLDivElement | null;
@@ -41,12 +42,16 @@ interface Props {
   waiting: boolean;
 }
 
-export function BmadPanel({ serialProviders, lang, workspaceId, room, members, agents, update, draft, toolbar, seed, clearSeed, waiting }: Props) {
+export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, room, members, agents, update, draft, toolbar, seed, clearSeed, waiting }: Props) {
   const { tr, flows, labels } = bmadLabels(lang);
   const statuses = bmadStatuses(lang);
   const [tasks, setTasks] = useState<BmadTask[]>([]);
   const [open, setOpen] = useState(false);
   const [historyId, setHistoryId] = useState('');
+  const [older, setOlder] = useState<BmadHistory>({ entries: [], more: true });
+  const [archived, setArchived] = useState<BmadTask>();
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const historyRequest = useRef(0);
   const [editing, setEditing] = useState<BmadSpec | null>(null);
   const [base, setBase] = useState<BmadTask | undefined>();
   const [reasonDraft, setReasonDraft] = useState<string | null>(null);
@@ -57,7 +62,10 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
   const request = useRef(0);
   const active = tasks.find(t => !closed(t));
   const group = room.kind === 'group';
-  const task = tasks.find(t => t.id === historyId) ?? active ?? (group ? undefined : tasks[0]);
+  const task = tasks.find(t => t.id === historyId) ?? (archived?.id === historyId ? archived : undefined)
+    ?? active ?? (group ? undefined : tasks[0]);
+  const recent = tasks.filter(closed);
+  const earlier = older.entries.filter(e => !recent.some(t => t.id === e.id));
   const running = task?.status === 'running';
   const list = task ? taskStages(task.spec) : [];
   const legacy = !!task && task.spec.flow !== 'review' && !list.includes('test');
@@ -82,6 +90,42 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
   }, [workspaceId, room.id]);
 
   useEffect(() => { void load(); }, [load, update, open]);
+  useEffect(() => {
+    if (open) return;
+    historyRequest.current++;
+    setLoadingHistory(false);
+    setOlder({ entries: [], more: true });
+    setArchived(undefined);
+    setHistoryId('');
+  }, [open]);
+
+  async function browseHistory(id?: string) {
+    const requestId = ++historyRequest.current;
+    setError('');
+    setLoadingHistory(true);
+    try {
+      if (id === undefined) {
+        const before = earlier[earlier.length - 1]?.id ?? recent[recent.length - 1]?.id;
+        if (!before) return;
+        const page = await api.bmadHistory(workspaceId, room.id, before);
+        if (requestId !== historyRequest.current) return;
+        if (!Array.isArray(page.entries)) throw new Error(tr('请更新服务端以读取历史任务。', 'Update the server to browse history.'));
+        setOlder(prev => ({ entries: [...prev.entries, ...page.entries], more: page.more }));
+        return;
+      }
+      if (id && !recent.some(t => t.id === id)) {
+        const selected = await api.bmadArchivedTask(workspaceId, room.id, id);
+        if (requestId !== historyRequest.current) return;
+        if (selected.id !== id || !closed(selected)) throw new Error(tr('历史任务不可用', 'Archived task unavailable'));
+        setArchived(selected);
+      }
+      setHistoryId(id);
+    } catch (e) {
+      if (requestId === historyRequest.current) setError(String(e));
+    } finally {
+      if (requestId === historyRequest.current) setLoadingHistory(false);
+    }
+  }
   useEffect(() => {
     if (!running) return;
     const timer = window.setInterval(load, 5000);
@@ -154,7 +198,12 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
   const selected = form ?? task?.spec;
   const profile = useContributions().find(p => p.id === selected?.extension?.plugin)?.bmad;
   const linked = !selected?.extension || !!profile;
-  const { demo, mixed, criteria, sameReviewer, valid, tooLong } = assignment(selected, members, agents);
+  const { assigned, demo, mixed, criteria, sameReviewer, valid, tooLong } = assignment(selected, members, agents);
+  const incompatible = form?.extension ? taskStages(form).flatMap((step, i) => {
+    const agent = assigned[i];
+    return agent && !eligibleMember(agent, step, providerKinds, form.extension!, profile)
+      ? [stepName(form, step, labels) + ' · ' + agent.name] : [];
+  }) : [];
   const done = task?.status === 'done';
   const pending = task?.status === 'acceptance';
   const canRework = task && task.spec.flow !== 'review' && list.slice(0, task.step + 1).includes('build')
@@ -205,16 +254,26 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
             <button className="ml-auto cursor-pointer p-1 hover:text-white" aria-label={tr('收起', 'Close')} onClick={() => setOpen(false)}><X size={19} /></button>
           </header>
           <div key={form ? 'edit' : task?.id} className="flex-1 overflow-y-auto p-5 space-y-4 [overflow-wrap:anywhere]">
-            {!editing && tasks.some(closed) && <select className={field} value={historyId || (!group && !active ? task?.id : '')} onChange={e => { setHistoryId(e.target.value); setError(''); }}>
+            {!editing && recent.length > 0 && <select className={field} disabled={loadingHistory || busy}
+              aria-label={tr('BMAD 历史任务', 'BMAD history')} value={historyId || (!group && !active ? task?.id : '')}
+              onChange={e => void browseHistory(e.target.value)}>
               {(group || active) && <option value="">{active ? tr('当前任务', 'Active task') : newTask}</option>}
-              {tasks.filter(closed).map(t => <option key={t.id} value={t.id}>{t.demo && t.status === 'done' ? tr('演示已完成', 'Demo complete') : statuses[t.status]} · {t.spec.goal.slice(0, 44)}</option>)}
+              {[...recent.map(t => ({ id: t.id, status: t.status, demo: t.demo, goal: t.spec.goal })), ...earlier].map(t =>
+                <option key={t.id} value={t.id}>{t.demo && t.status === 'done' ? tr('演示已完成', 'Demo complete') : statuses[t.status]} · {t.goal.slice(0, 44)} · {t.id.slice(0, 6)}</option>)}
             </select>}
+            {!editing && tasks.length >= 11 && older.more &&
+              <button className={secondary} disabled={loadingHistory || busy} onClick={() => void browseHistory()}>
+                {loadingHistory ? tr('读取中…', 'Loading…') : tr('加载更早的任务', 'Load older tasks')}
+              </button>}
             {waiting && running && <button className={secondary + ' w-full text-amber-200'} onClick={() => setOpen(false)}>
               {tr('等待操作审批，返回聊天处理', 'Return to chat for approval')} →
             </button>}
             {form ? <>
               <BmadFields serialProviders={serialProviders} agents={agents} lang={lang} members={members} form={form} setEditing={setEditing}>
-                <BmadDesign lang={lang} workspaceId={workspaceId} roomId={room.id} members={members} form={form} setEditing={setEditing} />
+                <BmadDesign lang={lang} workspaceId={workspaceId} roomId={room.id} members={members} form={form} setEditing={setEditing} providerKinds={providerKinds} />
+                {!!incompatible.length && <p role="alert" className="text-amber-300">{incompatible.join(', ')} · {tr(
+                  '请使用 API、Codex 或 Claude。开发、测试和审查需要文件权限，Claude 预演需插件支持受控 MCP。',
+                  'Use API, Codex or Claude. Build, test and review need file access. Claude previews require scoped MCP.')}</p>}
               </BmadFields>
               {base && <p className="text-amber-300">{tr('保存后从第一阶段重新开始，返工次数归零，验收记录清空，旧报告保留。', 'Saving restarts the workflow and resets the rework count and evidence. Previous reports remain available.')}</p>}
             </> : task && <>
@@ -313,7 +372,7 @@ export function BmadPanel({ serialProviders, lang, workspaceId, room, members, a
             <fieldset disabled={busy} className="flex flex-wrap gap-2 justify-end">
               {form ? <>
                 {editing && <button className={secondary} onClick={() => { setEditing(null); setBase(undefined); setError(''); }}>{tr('取消', 'Cancel')}</button>}
-                <button className={primary} disabled={!valid || !validLink(form.extension, profile?.checks) || (!!form.extension && (demo || sameReviewer))}
+                <button className={primary} disabled={!valid || !validLink(form.extension, profile?.checks, profile) || (!!form.extension && (demo || sameReviewer || incompatible.length > 0))}
                   onClick={() => act({ action: base ? 'edit' : 'create', spec: { ...form, criteria, ...serialSettings(form, members, serialProviders) } })}>
                   {base ? tr('保存新版本', 'Save revision') : tr('创建任务', 'Create task')}
                 </button>

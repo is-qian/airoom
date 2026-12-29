@@ -1,6 +1,6 @@
 import { useTeamDrag } from './useTeamDrag';
 import { GripVertical, Plus, Trash2 } from 'lucide-react';
-import { assignment, changeRole, maxSpecialists, moveAssignment, serialAccess, serialOptOuts, serialStages, type SerialStage, isExtra, specialists, initialSpec, stages, taskStages } from '../bmadAssignment';
+import { assignment, changeRole, maxSpecialists, moveAssignment, restorePreview, serialAccess, serialOptOuts, serialStages, type SerialStage, isExtra, specialists, initialSpec, stages, taskStages } from '../bmadAssignment';
 import type { Agent, BmadFlow, BmadSpec, ExtraStage } from '../types';
 
 export const field = 'block w-full mt-1.5 rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm text-slate-100 focus:outline-none focus:border-sky-500';
@@ -57,6 +57,8 @@ export function BmadFields({ children, serialProviders, lang, members, agents, f
   return <>
     <div className="grid grid-cols-3 gap-1 bg-slate-950 p-1 rounded-xl">
       {(Object.keys(stages) as BmadFlow[]).map(flow => <button key={flow} type="button"
+        disabled={!!form.preview_before_build && flow !== 'feature'}
+        title={form.preview_before_build && flow !== 'feature' ? tr('此任务卡需要界面预览确认', 'This brief requires UI preview approval') : undefined}
         className={button + (flow === form.flow ? ' bg-slate-700 text-white' : ' text-slate-400')}
         onClick={() => {
           if (form.flow === flow) return;
@@ -154,7 +156,12 @@ export function BmadFields({ children, serialProviders, lang, members, agents, f
       {full && <p className="text-amber-300">{tr('专业人员已达上限。', 'Specialist limit reached.')}</p>}
       {duplicate && <p role="alert" className="text-amber-300">{tr(
         '同一员工不能重复担任同一专业角色。', 'This member already has that specialist role.')}</p>}
-      {latePreview ? <p role="alert" className="text-amber-300">{tr(
+      {latePreview && !extras.includes('ui_design') ? <div role="alert" className="text-amber-300">
+        {tr('任务卡要求先确认预览。请在开发前添加界面设计。', 'Add UI design before Build for preview approval.')}
+        <button type="button" className={button + ' bg-slate-700 ml-1'} onClick={() => setEditing(restorePreview(form))}>
+          {tr('由开发成员先做预览', 'Assign preview to developer')}
+        </button>
+      </div> : latePreview ? <p role="alert" className="text-amber-300">{tr(
         '任务卡要求先确认预览。请将界面设计拖到开发实现之前再保存。',
         'The task requires preview approval first. Move UI design before Build to save.')}</p>
         : extras.includes('ui_design') && <p className="text-sky-300">{list.indexOf('ui_design') < list.indexOf('build')

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { currentDesign, firmwareSnapshot, linkDesign, recommendTeam, reviewRows, setPreference, validLink } from '../src/bmadExtensions.ts';
+import { allowedInputs, eligibleMember, removeInput, unusedInputs, currentDesign, firmwareSnapshot, linkDesign, recommendTeam, reviewRows, setPreference, validLink } from '../src/bmadExtensions.ts';
 import { serialSettings, transferTeam } from '../src/bmadAssignment.ts';
 import { parseTaskBrief } from '../src/taskBrief.ts';
 
@@ -17,7 +17,7 @@ test('opt-in and matching never implicitly authorize a serial port or a proposal
     agent('a', 'architecture-design'), agent('b', 'kicad-schematic'),
     agent('c', 'independent-testing'), agent('d', 'hardware-review'), agent('e','hardware-architecture'),
   ];
-  const next = recommendTeam(linkDesign(form, checks), members);
+  const next = recommendTeam(linkDesign(form, checks), members, { local: 'open_ai_compatible' });
   assert.deepEqual(next.members, ['a','e','b','c','d']);
   assert.deepEqual(serialSettings(next, members, ['local']), { build_serial: false, test_serial: false });
   assert.equal(serialSettings({ ...next, test_serial: undefined }, members, ['local']).test_serial, false);
@@ -80,4 +80,50 @@ test('editing uses the approved copy while preserving the original task and unli
   assert.equal(draft.extension.revision, 'new');
   assert.equal(spec.extension.path, '');
   assert.equal(currentDesign({ spec: form }), form);
+});
+
+test('linked tasks match compatible providers, file access and scoped previews', () => {
+  const spec = linkDesign(form, checks);
+  spec.extension.propose = true;
+  const kinds = { local: 'codex_cli', agy: 'agy_cli', other: 'claude_cli' };
+  const incompatible = { ...agent('x', 'kicad-schematic'), provider_id: 'agy' };
+  const claude = { ...agent('y', 'kicad-schematic'), provider_id: 'other' };
+  const planner = { ...agent('p', 'architecture-design'), can_use_fs: false };
+  const people = [incompatible, claude, planner, agent('b'), agent('c','independent-testing'), agent('d','hardware-review')];
+  assert.equal(recommendTeam(spec, people, kinds).members[2], 'b');
+  assert.equal(recommendTeam(spec, people, kinds, { scopedMcp: true }).members[2], 'y');
+  assert.equal(recommendTeam(spec, [incompatible], kinds).members[2], '');
+  assert.equal(eligibleMember(planner, 'design', kinds, spec.extension), true);
+  assert.equal(eligibleMember(planner, 'review', kinds, spec.extension), false);
+  assert.equal(eligibleMember(claude, 'build', kinds, { ...spec.extension, propose: false }), true);
+  assert.equal(eligibleMember(claude, 'build', {}, spec.extension), false);
+  assert.equal(recommendTeam(form, people, kinds), form);
+});
+
+test('shared supply data is scoped to declared checks and can outlive CubeMX removal', () => {
+  const profile = { sharedInputs: { power: ['I2C', 'MOSFET'] } };
+  const rail = '{"power":{"VDD33":{"volts":3.3}}}';
+  for (const name of ['I2C', 'MOSFET']) {
+    const link = { path: 'test.kicad_pro', revision: 'rev', checks: [name], inputs: rail };
+    assert.equal(validLink(link, [name]), false);
+    assert.equal(validLink(link, [name], profile), true);
+    assert.deepEqual(allowedInputs(link, profile), ['power', name.toLowerCase()]);
+    const inputs = firmwareSnapshot('PA1.Signal=GPIO_Input', rail);
+    assert.deepEqual(unusedInputs({ ...link, inputs }, profile), ['firmware']);
+    assert.deepEqual(JSON.parse(removeInput(inputs, 'firmware')), JSON.parse(rail));
+    assert.equal(validLink({ ...link, checks: ['ERC'] }, checks, profile), false);
+  }
+  assert.equal(removeInput('{"firmware":{"ref":"U1"}}', 'firmware'), '');
+  assert.deepEqual(unusedInputs({ inputs: '{' }, profile), []);
+});
+
+test('only compatible plugins can regenerate placement, and Batch is still incompatible', () => {
+  const link = { path: 'test.kicad_pro', revision: 'rev', checks: ['Placement'], inputs: '' };
+  const available = ['Placement', 'Batch'];
+  assert.equal(validLink(link, available), true);
+  link.propose = true;
+  assert.equal(validLink(link, available), false);
+  assert.equal(validLink(link, available, { regeneratePlacement: true }), true);
+  link.checks.push('Batch');
+  assert.equal(validLink(link, available, { regeneratePlacement: true }), false);
 });

@@ -73,6 +73,12 @@
   check(form.members[2] === 'new:bmad-ux' && host.textContent.includes('界面预览需你确认'), 'Preview gate');
   remove();
   check(JSON.stringify(form.members) === JSON.stringify(base.members), 'Restore default team');
+  check(!assignment(form, members, agents).valid, 'Removing UI design must not skip confirmation');
+  const restore = [...host.querySelectorAll('button')].find(b => b.textContent === '由开发成员先做预览');
+  flushSync(() => restore.click());
+  check(assignment(form, members, agents).valid && form.members[2] === form.members[3], 'Developer previews before Build');
+  remove();
+  flushSync(() => render(base));
   choose('需求分析', 'Bob');
   add();
   choose('选择角色', '业务分析');
