@@ -226,6 +226,7 @@ impl WorkspaceDb {
                 data TEXT NOT NULL
             );
             CREATE UNIQUE INDEX IF NOT EXISTS bmad_active_room ON bmad_tasks(room_id) WHERE closed = 0;
+            CREATE INDEX IF NOT EXISTS bmad_room_history ON bmad_tasks(room_id);
 
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY,
@@ -1041,6 +1042,40 @@ impl WorkspaceDb {
         )?;
         let rows = stmt.query_map([room_id], |row| row.get::<_, String>(0))?;
         rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    pub fn bmad_history(&self, room_id: &str, before: &str) -> Result<crate::bmad::HistoryPage> {
+        use crate::bmad::{HistoryEntry, HistoryPage};
+        // Keep the full reports on disk until a specific closed task is selected.
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, substr(json_extract(data, '$.spec.goal'), 1, 80),
+                    json_extract(data, '$.status'), coalesce(json_extract(data, '$.demo'), 0)
+             FROM bmad_tasks WHERE room_id = ?1 AND closed = 1
+             AND rowid < (SELECT rowid FROM bmad_tasks WHERE room_id = ?1 AND id = ?2)
+             ORDER BY rowid DESC LIMIT 21",
+        )?;
+        let mut entries = stmt.query_map([room_id, before], |row| {
+            Ok(HistoryEntry {
+                id: row.get(0)?,
+                goal: row.get(1)?,
+                status: row.get(2)?,
+                demo: row.get(3)?,
+            })
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let more = entries.len() > 20;
+        entries.truncate(20);
+        Ok(HistoryPage { entries, more })
+    }
+
+    pub fn bmad_archived_task(&self, room_id: &str, id: &str) -> Result<crate::bmad::Task> {
+        let conn = self.conn.lock().unwrap();
+        let data: String = conn.query_row(
+            "SELECT data FROM bmad_tasks WHERE room_id = ? AND id = ? AND closed = 1",
+            [room_id, id],
+            |row| row.get(0),
+        )?;
+        Ok(serde_json::from_str(&data)?)
     }
 
     pub fn save_bmad_task(&self, task: &mut crate::bmad::Task) -> Result<()> {

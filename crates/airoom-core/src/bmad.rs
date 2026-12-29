@@ -152,6 +152,20 @@ pub struct Task {
     retries: usize,
 }
 
+#[derive(Debug, Serialize)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub goal: String,
+    pub status: String,
+    pub demo: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HistoryPage {
+    pub entries: Vec<HistoryEntry>,
+    pub more: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskUpdate {
     pub workspace_id: String,
@@ -390,9 +404,14 @@ impl Spec {
             return Err(invalid("工作流与可选阶段或串口授权不匹配"));
         }
         if self.preview_before_build
-            && stages.iter().position(|s| *s == UiDesign) > stages.iter().position(|s| *s == Build)
+            && !matches!(
+                (stages.iter().position(|s| *s == UiDesign), stages.iter().position(|s| *s == Build)),
+                (Some(ui), Some(build)) if ui < build
+            )
         {
-            return Err(invalid("任务要求先确认预览，请将界面设计移到开发实现之前"));
+            return Err(invalid(
+                "任务要求先确认预览，请在开发实现前安排界面设计 / Schedule UI design before Build",
+            ));
         }
         if self.auto_fix_limit > 3 {
             return Err(invalid("自动返工次数须在 0 到 3 次之间"));
@@ -717,6 +736,11 @@ impl Task {
                 self.evidence = evidence;
             }
             (Acceptance, Action::Accept) if self.evidence.iter().all(|e| !e.trim().is_empty()) => {
+                if self.spec.preview_before_build && !self.preview_approved() {
+                    return Err(invalid(
+                        "缺少本版预览确认，请编辑任务重新执行 / Missing preview approval",
+                    ));
+                }
                 self.status = Done;
             }
             (_, Action::Drop) => self.status = Dropped,
@@ -726,6 +750,16 @@ impl Task {
             self.error.clear();
         }
         Ok(())
+    }
+
+    pub(crate) fn preview_approved(&self) -> bool {
+        self.reports.windows(2).rev().any(|pair| {
+            pair.iter()
+                .all(|r| r.stage == Stage::UiDesign && r.revision == self.revision)
+                && pair[0].decision.is_none()
+                && pair[0].content.trim_end().ends_with("[BMAD_OK]")
+                && pair[1].decision == Some(true)
+        })
     }
 
     pub fn prompt(&self) -> String {
@@ -831,8 +865,6 @@ impl Task {
             .any(|&s| s == Stage::UiDesign)
         {
             "预览由独立 UI 设计阶段完成并由用户确认，开发时遵循已确认设计。"
-        } else if self.spec.preview_before_build {
-            "本任务要求先预览，由开发阶段先交付预览并请求确认，确认后才能实现。"
         } else {
             "用户要求先预览时，由开发阶段先交付预览并请求确认，确认后才能实现。"
         };

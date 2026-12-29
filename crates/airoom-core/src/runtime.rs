@@ -987,6 +987,14 @@ impl AppRuntime {
         self.get_or_load_workspace(workspace_id)?.orchestrator.bmad_tasks(room_id)
     }
 
+    pub fn bmad_history(&self, workspace_id: &str, room_id: &str, before: &str) -> Result<crate::bmad::HistoryPage> {
+        self.get_or_load_workspace(workspace_id)?.db.bmad_history(room_id, before)
+    }
+
+    pub fn bmad_archived_task(&self, workspace_id: &str, room_id: &str, id: &str) -> Result<crate::bmad::Task> {
+        self.get_or_load_workspace(workspace_id)?.db.bmad_archived_task(room_id, id)
+    }
+
     pub fn bmad_command(&self, workspace_id: &str, room_id: &str, command: crate::bmad::Command) -> Result<()> {
         self.get_or_load_workspace(workspace_id)?.orchestrator.bmad_command(room_id, command)
     }

@@ -26,9 +26,7 @@ impl Link {
         let plan: Value = serde_json::from_str(&self.inputs)?;
         if !plan.as_object().is_some_and(|m| {
             m.iter().all(|(k, v)| {
-                INPUTS
-                    .iter()
-                    .any(|(key, name)| k == key && self.checks.iter().any(|c| c == name))
+                INPUTS.iter().any(|(key, _)| k == key)
                     && v.as_object().is_some_and(|o| !o.is_empty())
             })
         }) {
@@ -69,6 +67,29 @@ impl Link {
             ));
         }
         let plan = self.plan()?;
+        if self.propose
+            && self.checks.iter().any(|c| c == "Placement")
+            && !profile.regenerate_placement
+        {
+            return Err(invalid(
+                "另存后复验贴装需要更新插件 / Update the plugin to regenerate placement",
+            ));
+        }
+        for (key, name) in INPUTS {
+            if plan.get(key).is_some()
+                && !self.checks.iter().any(|c| {
+                    c == name
+                        || profile
+                            .shared_inputs
+                            .get(key)
+                            .is_some_and(|allowed| allowed.contains(c))
+                })
+            {
+                return Err(invalid(&format!(
+                    "请移除未使用的输入 / Remove unused input: {key}"
+                )));
+            }
+        }
         for (key, name) in [("assembly", "Assembly"), ("simulation", "Simulation")] {
             if self.checks.iter().any(|s| s == name) && !plan[key].is_object() {
                 return Err(invalid(

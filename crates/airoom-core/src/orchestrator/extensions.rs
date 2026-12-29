@@ -122,6 +122,30 @@ impl RoomOrchestrator {
         Ok(())
     }
 
+    pub(super) fn check_extension_team(&self, task: &Task) -> Result<()> {
+        let cfg = self.config_store.load_global_config()?;
+        let stages = task.spec.stages();
+        for (stage, id) in stages.iter().zip(&task.spec.members) {
+            // New optional members inherit the design lead's provider in save_bmad_team.
+            if id.starts_with("new:") {
+                continue;
+            }
+            let agent = self
+                .db
+                .get_agent(id.strip_prefix("invite:").unwrap_or(id))?
+                .ok_or_else(|| invalid("成员已移除 / Member removed"))?;
+            let provider = cfg
+                .providers
+                .iter()
+                .find(|p| p.id == agent.provider_id)
+                .ok_or_else(|| {
+                    invalid("请先配置成员的模型提供商 / Configure the provider first")
+                })?;
+            self.check_extension_member(task, *stage, &agent, &provider.kind)?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn before_extension_turn(
         &self,
         task: &mut Task,
@@ -260,7 +284,8 @@ impl RoomOrchestrator {
         let task = load()?;
         let _guard = self.task_lock(&task)?.ok_or_else(stale)?;
         let mut task = load()?;
-        let (_, state) = task.binding()?;
+        let (link, state) = task.binding()?;
+        let placement = link.checks.iter().any(|c| c == "Placement");
         let pending = state.pending.as_ref().ok_or_else(stale)?;
         let room = self.db.get_room(room_id)?.ok_or_else(stale)?;
         if room.is_paused {
@@ -272,7 +297,10 @@ impl RoomOrchestrator {
         let scope = format!("bmad:{}:{}:{}", task.id, task.revision, state.round);
         let response = match req["action"].as_str() {
             Some("bmad_preview") => {
-                let request = json!({"action":"native","path":state.path,"revision":state.revision,"plan":pending.plan});
+                let mut request = json!({"action":"native","path":state.path,"revision":state.revision,"plan":pending.plan});
+                if placement {
+                    request["regeneratePlacement"] = json!(true);
+                }
                 let preview: Value = self.plugins.call(
                     "hardware",
                     "query",
@@ -287,10 +315,28 @@ impl RoomOrchestrator {
                 {
                     return Err(stale());
                 }
+                let hash = |v: &Value| {
+                    v.as_str()
+                        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .map(String::from)
+                };
+                let copy_revision = hash(&preview["copyRevision"]);
+                let placement_sha256 = hash(&preview["placement"]["sha256"]);
+                if placement
+                    && (preview["placement"]["regenerated"] != true
+                        || placement_sha256.is_none()
+                        || copy_revision.is_none())
+                {
+                    return Err(invalid(
+                        "缺少新贴装表或副本摘要 / Missing regenerated placement or copy revision",
+                    ));
+                }
                 let info = Preview {
                     id: preview["proposal"].as_str().ok_or_else(stale)?.into(),
                     project: preview["project"].as_str().ok_or_else(stale)?.into(),
                     generation: profile.generation,
+                    copy_revision,
+                    placement_sha256,
                 };
                 task.extension_state
                     .as_mut()
@@ -306,7 +352,11 @@ impl RoomOrchestrator {
                     .preview
                     .clone()
                     .filter(|info| {
-                        req["proposal"] == info.id && info.generation == profile.generation
+                        req["proposal"] == info.id
+                            && info.generation == profile.generation
+                            && (!placement
+                                || (info.placement_sha256.is_some()
+                                    && info.copy_revision.is_some()))
                     })
                     .ok_or_else(stale)?;
                 let request = json!({"action":"publish","proposal":info.id});
@@ -329,8 +379,18 @@ impl RoomOrchestrator {
                     .as_str()
                     .filter(|s| s.len() == 64)
                     .ok_or_else(stale)?;
-                let receipt = json!({"project":info.project,"revision":revision,"proposal":info.id,
+                if info
+                    .copy_revision
+                    .as_deref()
+                    .is_some_and(|expected| expected != revision)
+                {
+                    return Err(invalid("另存副本与预览不一致，请核对后重新关联 / Saved copy differs from preview. Rebind after inspection"));
+                }
+                let mut receipt = json!({"project":info.project,"revision":revision,"proposal":info.id,
                     "call":pending.call,"plan":pending.plan,"approvedAt":Utc::now().to_rfc3339()});
+                if let Some(hash) = info.placement_sha256 {
+                    receipt["placementSha256"] = json!(hash);
+                }
                 let record =
                     self.plugins
                         .record(&task, &profile, Outcome::Published, receipt.clone())?;

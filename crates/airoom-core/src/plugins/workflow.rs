@@ -53,6 +53,10 @@ pub struct Preview {
     pub id: String,
     pub project: String,
     pub generation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

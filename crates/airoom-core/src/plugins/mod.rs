@@ -209,6 +209,7 @@ impl PluginHost {
             });
             if let Some(p) = self.profile(&id) {
                 row["bmad"] = json!({"checks":p.checks, "team":p.team, "tracks":p.tracks,
+                    "sharedInputs":p.shared_inputs,"regeneratePlacement":p.regenerate_placement,"scopedMcp":p.scoped_mcp,
                     "skills":crate::skills::contribution_info(&id, &p.skills)});
             }
             row

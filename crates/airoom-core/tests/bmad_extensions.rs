@@ -348,10 +348,15 @@ async fn preview_requires_a_real_approval_and_two_new_checks() {
     t.query(json!({"action":"publish","proposal":seed["proposal"]}))
         .await;
     let path = &seed["project"];
+    let work = t._temp.path().join("work");
+    let original_csv = work
+        .join(path.as_str().unwrap())
+        .with_file_name("placement.csv");
+    fs::write(&original_csv, "Stale placement").unwrap();
     let before = t.query(json!({"action":"inspect","path":path})).await;
     let assembly = json!({"assembly":{"clearance":0.5,"parts":[{"name":"Foot","at":[3,-8,-4],"features":[
         {"op":"new","kind":"box","at":[0,0,0],"size":[4,4,3]}]}]}});
-    t.create(Flow::Feature,json!({"plugin":"hardware","path":path,"revision":before["revision"],"checks":["ERC","DRC","Assembly"],"inputs":assembly.to_string(),"propose":true}));
+    t.create(Flow::Feature,json!({"plugin":"hardware","path":path,"revision":before["revision"],"checks":["ERC","DRC","Assembly","Placement"],"inputs":assembly.to_string(),"propose":true}));
     t.step(Action::Start, Status::Confirm).await;
     {
         let requests = t.requests.lock().unwrap();
@@ -407,6 +412,23 @@ async fn preview_requires_a_real_approval_and_two_new_checks() {
         .is_err());
     let project = &receipt["result"]["project"];
     assert_ne!(project, path);
+    use sha2::{Digest, Sha256};
+    let csv = fs::read_to_string(
+        work.join(project.as_str().unwrap())
+            .with_file_name("placement.csv"),
+    )
+    .unwrap();
+    assert!(csv
+        .lines()
+        .any(|line| line.contains("R1") && line.contains("470")));
+    assert_eq!(fs::read_to_string(original_csv).unwrap(), "Stale placement");
+    let hash = format!("{:x}", Sha256::digest(csv.as_bytes()));
+    assert_eq!(next["result"]["placement"]["sha256"], hash);
+    assert_eq!(receipt["result"]["placementSha256"], hash);
+    assert_eq!(
+        receipt["result"]["revision"],
+        next["result"]["copyRevision"]
+    );
     assert!(Path::new(project.as_str().unwrap()).is_relative());
     assert_eq!(
         before,
@@ -426,6 +448,12 @@ async fn preview_requires_a_real_approval_and_two_new_checks() {
     for record in &completed.extension_records[1..] {
         assert_eq!(&record.path, project);
         assert_eq!(record.result["assembly"]["status"], "clear");
+        assert_eq!(record.revision, receipt["result"]["revision"]);
+        assert!(record.result["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c[0] == "Placement" && c[1] == "clear"));
         assert_eq!(record.outcome, Outcome::Clear);
     }
     t.step(
@@ -618,4 +646,193 @@ async fn dc_rework_uses_measured_results_even_if_the_model_says_ok() {
         complete.extension_records[3].inputs,
         complete.extension_records[0].inputs
     );
+}
+
+#[tokio::test]
+async fn required_preview_survives_removal_and_needs_its_own_approval() {
+    use airoom_core::bmad::Stage;
+    let t = Trial::setup().await;
+    let mut spec = t.spec(Flow::Feature, Value::Null);
+    spec.preview_before_build = true;
+    assert!(t
+        .command(None, Action::Create { spec: spec.clone() })
+        .is_err());
+    spec.extras.push(Stage::UiDesign);
+    spec.extra_positions.push(2);
+    spec.members.insert(2, t.members[1].clone());
+    t.command(None, Action::Create { spec: spec.clone() })
+        .unwrap();
+    for revision in 1..=2 {
+        t.step(Action::Start, Status::Confirm).await;
+        let preview = t.step(Action::Confirm, Status::AwaitingUser).await;
+        assert_eq!(preview.revision, revision);
+        assert_eq!(preview.stage(), Stage::UiDesign);
+        let again = t
+            .step(
+                Action::Respond {
+                    approved: false,
+                    note: "Revise preview".into(),
+                },
+                Status::AwaitingUser,
+            )
+            .await;
+        assert_eq!(again.stage(), Stage::UiDesign);
+        t.step(
+            Action::Respond {
+                approved: true,
+                note: String::new(),
+            },
+            Status::Acceptance,
+        )
+        .await;
+        if revision == 1 {
+            t.step(Action::Edit { spec: spec.clone() }, Status::Ready)
+                .await;
+        }
+    }
+    t.step(
+        Action::Save {
+            evidence: vec!["Checked".into()],
+        },
+        Status::Acceptance,
+    )
+    .await;
+    t.step(Action::Accept, Status::Done).await;
+}
+
+#[tokio::test]
+async fn history_pages_are_room_bound_and_exclude_active_tasks() {
+    let t = Trial::setup().await;
+    let mut ids = Vec::new();
+    for i in 0..32 {
+        let mut spec = t.spec(Flow::Review, Value::Null);
+        spec.goal = format!("Review {i}");
+        t.command(None, Action::Create { spec }).unwrap();
+        ids.push(t.step(Action::Drop, Status::Dropped).await.id);
+    }
+    let recent = t.rt.bmad_tasks(&t.ws, &t.room).unwrap();
+    assert_eq!(recent.len(), 11);
+    let before = &recent.last().unwrap().id;
+    t.create(Flow::Review, Value::Null);
+    let active = t.current();
+    let page = t.rt.bmad_history(&t.ws, &t.room, before).unwrap();
+    assert_eq!(page.entries.len(), 20);
+    assert!(page.more);
+    assert_eq!(page.entries[0].goal, "Review 20");
+    let last =
+        t.rt.bmad_history(&t.ws, &t.room, &page.entries.last().unwrap().id)
+            .unwrap();
+    assert_eq!(last.entries.len(), 1);
+    assert!(!last.more);
+    assert_eq!(last.entries[0].id, ids[0]);
+    let oldest = t.rt.bmad_archived_task(&t.ws, &t.room, &ids[0]).unwrap();
+    assert_eq!(oldest.spec.goal, "Review 0");
+    assert!(t.rt.bmad_archived_task(&t.ws, &t.room, &active.id).is_err());
+    assert!(t
+        .rt
+        .bmad_history(&t.ws, "other", before)
+        .unwrap()
+        .entries
+        .is_empty());
+    assert!(t.rt.bmad_archived_task(&t.ws, "other", &ids[0]).is_err());
+    assert!(t.command(Some(&oldest), Action::Start).is_err());
+    assert_eq!(t.current().id, active.id);
+}
+
+#[tokio::test]
+async fn incompatible_provider_cannot_create_a_linked_task() {
+    let t = Trial::with_provider("openai", |_, p| {
+        p.kind = airoom_core::models::ProviderKind::AgyCli
+    })
+    .await;
+    let spec = t.spec(Flow::Review, json!({"plugin":"hardware","path":"Board.kicad_pro","revision":"a".repeat(64),"checks":["ERC"]}));
+    let err = t.command(None, Action::Create { spec }).unwrap_err();
+    assert!(
+        err.to_string().contains("Use API, Codex or Claude"),
+        "{err}"
+    );
+    assert!(t.rt.bmad_tasks(&t.ws, &t.room).unwrap().is_empty());
+    t.create(Flow::Review, Value::Null);
+}
+
+#[tokio::test]
+#[ignore = "requires signed hardware with shared rail inputs and AIROOM_BMAD_RAIL_FIXTURES"]
+async fn shared_voltage_is_checked_without_requiring_a_full_power_audit() {
+    let base = std::path::PathBuf::from(std::env::var_os("AIROOM_BMAD_RAIL_FIXTURES").unwrap());
+    for (dir, fixture, key, name) in [
+        ("i2c", "schematic/design", "i2c", "I2C"),
+        ("fet", "work/design", "mosfet", "MOSFET"),
+    ] {
+        let t = Trial::setup().await;
+        support::install(&t.rt, "hardware");
+        let src = base.join(dir);
+        for e in fs::read_dir(src.join(fixture)).unwrap().flatten() {
+            if e.file_type().unwrap().is_file() {
+                fs::copy(e.path(), t._temp.path().join("work").join(e.file_name())).unwrap();
+            }
+        }
+        let path = "G431Control.kicad_pro";
+        let rev = t.query(json!({"action":"inspect","path":path})).await["revision"].clone();
+        let plan: Value =
+            serde_json::from_slice(&fs::read(src.join("plan.json")).unwrap()).unwrap();
+        let inputs = json!({(key):plan[key],"power":plan["power"]});
+        let spec = |data: &Value, checks: Value| {
+            t.spec(Flow::Fix,json!({"plugin":"hardware","path":path,"revision":rev,"checks":checks,"inputs":data.to_string()}))
+        };
+        assert!(t
+            .command(
+                None,
+                Action::Create {
+                    spec: spec(&inputs, json!(["ERC"]))
+                }
+            )
+            .is_err());
+        t.command(
+            None,
+            Action::Create {
+                spec: spec(&json!({(key):plan[key]}), json!([name])),
+            },
+        )
+        .unwrap();
+        t.step(Action::Start, Status::Blocked).await;
+        t.step(
+            Action::Edit {
+                spec: spec(&inputs, json!([name, "Power"])),
+            },
+            Status::Ready,
+        )
+        .await;
+        t.step(Action::Start, Status::Blocked).await;
+        t.step(
+            Action::Edit {
+                spec: spec(&inputs, json!([name])),
+            },
+            Status::Ready,
+        )
+        .await;
+        let ready = t.step(Action::Start, Status::Acceptance).await;
+        let records = ready
+            .extension_records
+            .iter()
+            .filter(|r| r.task_revision == ready.revision)
+            .collect::<Vec<_>>();
+        assert_eq!(records.len(), 2);
+        for r in records {
+            assert_eq!(r.checks, [name]);
+            assert_eq!(r.outcome, Outcome::Clear);
+            assert_eq!(r.input_snapshot, inputs.to_string());
+            assert!(r.result["powerRevision"].is_string());
+        }
+        t.step(
+            Action::Save {
+                evidence: vec!["Reviewed".into()],
+            },
+            Status::Acceptance,
+        )
+        .await;
+        t.step(Action::Accept, Status::Done).await;
+        let saved = t.rt.bmad_archived_task(&t.ws, &t.room, &ready.id).unwrap();
+        assert_eq!(saved.evidence, ["Reviewed"]);
+        assert_eq!(saved.extension_records.len(), ready.extension_records.len());
+    }
 }

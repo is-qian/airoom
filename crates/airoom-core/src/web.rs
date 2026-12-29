@@ -750,6 +750,12 @@ async fn dispatch_api(
         ("GET", [a, b, ws_id, d, room_id, f])
             if a == "api" && b == "workspaces" && d == "rooms" && f == "bmad" =>
         {
+            if let Some(id) = query.get("archived") {
+                return Ok((200, serde_json::to_value(runtime.bmad_archived_task(ws_id, room_id, id)?)?));
+            }
+            if let Some(before) = query.get("before") {
+                return Ok((200, serde_json::to_value(runtime.bmad_history(ws_id, room_id, before)?)?));
+            }
             Ok((200, serde_json::to_value(runtime.bmad_tasks(ws_id, room_id)?)?))
         }
         ("POST", [a, b, ws_id, d, room_id, f])

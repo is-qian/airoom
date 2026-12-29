@@ -423,6 +423,26 @@ fn bmad_tasks(
 }
 
 #[tauri::command]
+fn bmad_history(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: String,
+    before: String,
+) -> Result<airoom_core::bmad::HistoryPage, String> {
+    state.runtime.bmad_history(&workspace_id, &room_id, &before).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn bmad_archived_task(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    room_id: String,
+    id: String,
+) -> Result<airoom_core::bmad::Task, String> {
+    state.runtime.bmad_archived_task(&workspace_id, &room_id, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn bmad_command(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -1327,6 +1347,8 @@ fn main() {
             save_global_config,
             active_bmad_updates,
             bmad_tasks,
+            bmad_history,
+            bmad_archived_task,
             bmad_command,
             list_messages,
             list_input_history,

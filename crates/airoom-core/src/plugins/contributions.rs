@@ -27,6 +27,8 @@ pub(crate) struct Track {
 
 pub(crate) struct Profile {
     pub scoped_mcp: bool,
+    pub regenerate_placement: bool,
+    pub shared_inputs: BTreeMap<String, Vec<String>>,
     pub skills: Vec<Contribution>,
     pub checks: Vec<String>,
     pub team: Team,
@@ -91,6 +93,19 @@ impl PluginHost {
         } else {
             serde_json::from_value(spec["checks"].clone()).ok()?
         };
+        let shared_inputs: BTreeMap<String, Vec<String>> = spec
+            .get("sharedInputs")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .ok()?
+            .unwrap_or_default();
+        if shared_inputs
+            .values()
+            .flatten()
+            .any(|c| !checks.contains(c))
+        {
+            return None;
+        }
         if checks
             .iter()
             .enumerate()
@@ -103,6 +118,8 @@ impl PluginHost {
         }
         Some(Profile {
             scoped_mcp: cfg!(unix) && spec["scopedMcp"] == 1,
+            regenerate_placement: spec["regeneratePlacement"] == true,
+            shared_inputs,
             generation: fs::read_to_string(dir.join("generation")).ok()?,
             version: meta["version"].as_str()?.into(),
             fingerprint: format!("{:x}", Sha256::digest(meta.to_string())),

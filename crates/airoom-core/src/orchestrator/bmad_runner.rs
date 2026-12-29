@@ -120,6 +120,7 @@ impl RoomOrchestrator {
         };
         if task.spec.extension.is_some() {
             if configuring {
+                self.check_extension_team(&task)?;
                 self.plugins
                     .bind_design(&mut task, &self.extension_root(&room)?)?;
             } else if matches!(task.status, Status::Running | Status::Done) {
@@ -311,6 +312,11 @@ impl RoomOrchestrator {
             .get_agent(&task.spec.members[task.step])?
             .ok_or_else(|| invalid("成员已移除"))?;
         let stage = task.stage();
+        if stage == Stage::Build && task.spec.preview_before_build && !task.preview_approved() {
+            return Err(invalid(
+                "请先确认本版界面预览 / Approve the UI preview before Build",
+            ));
+        }
         if task.spec.serial_enabled(stage) {
             if !agent.can_use_serial {
                 return Err(invalid("当前成员没有串口权限"));
