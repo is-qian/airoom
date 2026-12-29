@@ -21,6 +21,8 @@ Expand **Extension skills** in employee settings. Use automatic matching by base
 - Ordinary tasks retain their existing workflows. With the extension off, the new-task form hides the hardware option. Older tasks need no migration. To continue a linked task, restore the plugin and verify the version, or explicitly unlink it in a new task revision.
 - Linked tasks support tool-capable OpenAI-compatible APIs, Codex CLI and Claude CLI. Build, test and review require file access. Mock and Antigravity cannot run linked tasks. These tasks use host-controlled tools and omit extra CLI arguments. Codex uses a read-only sandbox. Claude needs a package with scoped MCP support for direct queries and previews. Older packages only provide the host’s verification summary to Claude.
 
+Team matching excludes providers and file permissions that do not support a stage. The host rechecks assignments on creation, edit and execution. If you deselect a check, restore it or choose **Remove input** beside the unused parameter. Removing `firmware` after deselecting CubeMX keeps shared supply inputs.
+
 ## Preview and save a copy
 
 For Feature and Quick fix, opt into Build previews to propose schematic or PCB changes. With this option off, the assignment is limited to analysis. The developer works on a disposable copy. After approving the approach, choose **Preview changes**, inspect the drawings, plan and checks, then choose **Approve copy and bind new revision** or request changes.
@@ -36,12 +38,14 @@ Design approval, manufacturing export, serial access and physical device operati
 | ERC, DRC, Gerber | Schematic, PCB and the relevant runtimes. Gerber checks a fresh temporary export |
 | Batch, Placement, DFM, MPN | Saved manufacturing batch, placement file, factory configuration or stock snapshot. Batch cannot be combined with saving a new copy |
 | Evidence, G431, USB-C | Component documentation, applicable device and port. Missing evidence remains unverified |
-| Power, I2C, MOSFET | Confirmed `power`, `i2c` and `mosfet` inputs. Supply parameters only for selected checks |
+| Power, I2C, MOSFET | Confirmed `power`, `i2c` and `mosfet` inputs. Hardware v1.2.2 allows I2C and MOSFET to use shared `power` voltages. The full board power audit is required only when Power is selected |
 | CubeMX | A `firmware` reference, pin snapshot and optional expected signal mapping |
 | Simulation | A `simulation` net, voltage limits and a schematic-based DC plan. Every sweep sample must be in range |
 | Assembly | A PCB-linked SolidCraft plan in `assembly`. Check STEP coverage and interference. Sampled motion alone leaves coverage unverified |
 
-The published v1.2.1 hardware package exposes only the three basic checks in the first row. Additional coverage depends on the installed package’s signed declarations and the checks actually returned. API version and call success alone cannot establish coverage.
+**Placement with copy approval.** On a compatible host with Hardware v1.2.2, selecting Placement with Build previews regenerates and verifies `placement.csv` from the edited PCB during preview. Review the file digest before approving. The host checks the saved revision and independently verifies the copy. The source and its placement file stay intact. If the installed package cannot rebuild the file, upgrade or check placement in a separate task.
+
+The v1.2.1 hardware package exposes only the three basic checks in the first row. Additional coverage depends on the installed package’s signed declarations and the checks actually returned. API version and call success alone cannot establish coverage.
 
 Review input JSON is limited to 64 KiB and a full verification report to 512 KiB. The task stores inputs, relative paths, reports and approvals. Selected data is shared with the configured model. Omit credentials and unrelated information. Check actual net names, components and operating conditions before adapting the following example.
 
@@ -74,7 +78,7 @@ In the two-resistor divider fixture, two of the three sweep points fall outside 
 
 Run `cargo test -p airoom-core -p airoom-server` for the base regression suite. The [integration tests](../crates/airoom-core/tests/bmad_extensions.rs) use temporary workspaces and simulated model providers with a real signed plugin.
 
-Set `AIROOM_TEST_PLUGIN_DIR` to a signed catalog directory containing the `hardware` subdirectory, trusted by the test build. Set `AIROOM_BMAD_FIXTURE` to the test project folder with `G431Control.kicad_pro`, schematic, PCB and drill files under `fab`. The full suite requires the updated plugin, KiCad, Backplane, ngspice, SolidCraft and access to the actual STEP library. Use isolated test builds and leave production trust settings intact.
+Set `AIROOM_TEST_PLUGIN_DIR` to a signed catalog directory containing the `hardware` subdirectory, trusted by the test build. Set `AIROOM_BMAD_FIXTURE` to the test project folder with `G431Control.kicad_pro`, schematic, PCB and drill files under `fab`. Set `AIROOM_BMAD_RAIL_FIXTURES` to a directory containing `i2c/schematic/design` and `i2c/plan.json` for the I²C example, plus `fet/work/design` and `fet/plan.json` for the MOSFET example. The full suite requires the updated plugin, KiCad, Backplane, ngspice, SolidCraft and access to the actual STEP library. Use isolated test builds and leave production trust settings intact.
 
 ```sh
 cargo test -p airoom-core --test bmad_extensions -- --ignored

@@ -39,6 +39,10 @@ Open a new folder and choose **General → BMAD → Feature**. Use the default M
 
 **Other starting points.** Choose **Quick fix** to go straight to implementation, independent testing and review. Use **Review** for a report on the current workspace. In a DM, right-click a message or highlighted text and choose **Hand off to group**. Check the destination, goal and criteria before creating the task. The workflow uses task data and handoffs, so include any essential context in the goal.
 
+**Preview approval.** If the brief requires a preview, keep UI design before Build. After removing the designer, choose **Assign preview to developer**. Approve the preview separately from the technical design. For older tasks missing this stage, edit and save a new revision.
+
+**Task history.** Select a completed or stopped task at the top of BMAD. Choose **Load older tasks** to browse earlier entries. Select an entry to read its reports and acceptance evidence. Archived tasks are read-only.
+
 [Link a KiCad design to BMAD](bmad-hardware.md) to match specialists, require independent checks and approve design copies.
 
 ## Connect your models

@@ -21,6 +21,8 @@
 - 普通 BMAD 任务始终使用原流程。插件关闭时不显示新建任务的硬件选项。旧任务无需迁移。已有的硬件任务要继续执行，需恢复插件并核对版本，或编辑为新任务版本并明确取消关联。
 - 关联任务支持兼容 OpenAI 的工具调用 API、Codex CLI 和 Claude CLI。开发、测试和审查人员需要文件权限。Mock 和 Antigravity 不支持关联任务。关联任务采用宿主的受控工具配置，忽略额外 CLI 参数。Codex 使用只读沙箱。Claude 的直接查询和预演需要支持任务转发的新版插件，旧包仅提供宿主汇总的复验证据。
 
+推荐分工时会排除当前阶段不支持的服务商和缺少文件读取权限的成员。手动指定的分工在创建、编辑和执行时都会重新核对。取消某项检查后，可以恢复勾选或点击「移除参数」只清除对应输入。例如取消 CubeMX 后移除 `firmware` 会保留仍在使用的电源参数。
+
 ## 修改预演与另存
 
 功能开发和快速修复可勾选开发阶段预演。未勾选时仅做设计分析。勾选后，开发人员在副本预演原理图或 PCB 修改。用户确认技术方案后，仍需单独点 **生成修改预览**，核对图纸、修改计划及检查结果，再点 **批准另存并绑定新版本**。也可要求修改。
@@ -36,12 +38,14 @@
 | ERC、DRC、Gerber | 原理图、PCB 以及对应检查运行时。Gerber 在临时目录重新导出并核对 |
 | Batch、Placement、DFM、MPN | 已有生产批次、贴装文件、板厂配置或库存快照。Batch 不能与批准另存同时选择 |
 | Evidence、G431、USB-C | 器件资料、适用芯片和接口。缺少依据时保留未核实项 |
-| Power、I2C、MOSFET | 使用已确认的 `power`、`i2c`、`mosfet` 参数。仅在相应必检项已选时填写 |
+| Power、I2C、MOSFET | 使用已确认的 `power`、`i2c`、`mosfet` 参数。硬件插件 v1.2.2 允许 I2C、MOSFET 使用共享的 `power` 电压输入。仅勾选 Power 时才要求通过整板电源检查 |
 | CubeMX | `firmware` 位号、引脚快照和可选的预期功能映射 |
 | Simulation | `simulation` 必须包含网名、电压上下限及基于原理图的直流仿真计划。每个扫描点都要满足范围 |
 | Assembly | `assembly` 使用关联 PCB 的 SolidCraft 计划，复核 STEP 覆盖与干涉。抽样运动的覆盖不足需另行确认 |
 
-正式发布的硬件插件 v1.2.1 只提供前三项基础检查。更多选项取决于安装包的签名能力声明和实际检查结果。仅凭插件 API 版本或调用成功无法确定检查是否执行。
+**贴装复验与另存。** 在支持此功能的宿主与硬件插件 v1.2.2 中，选择 Placement 和修改预演时，插件从修改后的 PCB 生成并核对新的 `placement.csv`。请在批准前核对预览中的贴装表摘要。批准另存后，宿主核对副本版本，再在副本上独立复验。原工程及旧表保持不变。旧插件未声明重建能力时，请升级或把贴装复验拆成独立任务。
+
+硬件插件 v1.2.1 只提供前三项基础检查。更多选项取决于安装包的签名能力声明和实际检查结果。仅凭插件 API 版本或调用成功无法确定检查是否执行。
 
 输入 JSON 上限为 64 KiB，完整复验报告上限为 512 KiB。输入、工程相对路径、检查报告与批准记录会随任务保存，部分内容会交给所选模型。请勿粘贴凭据或无关数据。参数示例仅供演示，使用前须核对实际网络、器件和工况。
 
@@ -74,7 +78,7 @@
 
 `cargo test -p airoom-core -p airoom-server` 运行基础回归。集成用例在 [bmad_extensions.rs](../crates/airoom-core/tests/bmad_extensions.rs)，使用临时工作区和模拟模型服务，实际调用已签名的插件。
 
-准备与测试宿主信任配置匹配的签名插件目录，设置 `AIROOM_TEST_PLUGIN_DIR` 指向包含 `hardware` 子目录的目录。设置 `AIROOM_BMAD_FIXTURE` 指向含 `G431Control.kicad_pro`、原理图、PCB 及 `fab` 钻孔文件的测试工程目录。完整用例需要新版插件、KiCad、Backplane、ngspice、SolidCraft 和实际可访问的 STEP 模型库。使用测试专用构建，不修改正式信任配置。
+准备与测试宿主信任配置匹配的签名插件目录，设置 `AIROOM_TEST_PLUGIN_DIR` 指向包含 `hardware` 子目录的目录。设置 `AIROOM_BMAD_FIXTURE` 指向含 `G431Control.kicad_pro`、原理图、PCB 及 `fab` 钻孔文件的测试工程目录。设置 `AIROOM_BMAD_RAIL_FIXTURES` 指向供电测试样例根目录。在该目录下，I²C 样例需要 `i2c/schematic/design` 和 `i2c/plan.json`，MOSFET 样例需要 `fet/work/design` 和 `fet/plan.json`。完整用例需要新版插件、KiCad、Backplane、ngspice、SolidCraft 和实际可访问的 STEP 模型库。使用测试专用构建，不修改正式信任配置。
 
 ```sh
 cargo test -p airoom-core --test bmad_extensions -- --ignored
