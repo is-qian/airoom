@@ -980,17 +980,7 @@ impl FeishuManager {
             chats,
             notice,
         } = delivery;
-        let label = rt
-            .get_or_load_workspace(&ws_id)
-            .ok()
-            .and_then(|ws| {
-                let room = ws.db.get_room(&room_id).ok()??;
-                let mut label = format!("{} / {}", ws.info.name, room.name);
-                if let Some(branch) = room.worktree_branch {
-                    label.push_str(&format!(" · {branch}"));
-                }
-                Some(label)
-            })
+        let label = Self::room_label(rt, &ws_id, &room_id)
             .unwrap_or_else(|| format!("{ws_id} / {room_id}"));
         for chat_id in chats {
             if !self.refresh_routes(rt) {
@@ -1241,6 +1231,18 @@ impl FeishuManager {
         let extracted = parse_content(msg_type, raw_content, &mut resources);
         let clean_text = strip_feishu_mentions(&extracted, &mentions, bot_open_id.as_deref());
         let trimmed = clean_text.trim();
+        let mut command = trimmed.splitn(2, char::is_whitespace);
+        if let Some(cmd @ ("/rooms" | "/room")) = command.next() {
+            let reply = if resources.is_empty() {
+                Self::handle_rooms_command(rt, command.next().unwrap_or_default().trim())
+            } else {
+                format!("本条消息和附件均未转交。{cmd} 仅支持文本，发送附件请先绑定目标对话。")
+            };
+            for part in split_markdown_chunks(&reply, 4000) {
+                self.reply_text(&chat_id, &message_id, &part).await?;
+            }
+            return Ok(json!({ "ok": true }));
+        }
         if !resources.is_empty() {
             let result = self
                 .receive_attachments(rt, &chat_id, &message_id, trimmed, &resources)
@@ -1273,15 +1275,6 @@ impl FeishuManager {
         if trimmed == "/status" {
             let status_txt = self.format_chat_status_text(rt, &chat_id);
             let _ = self.reply_text(&chat_id, &message_id, &status_txt).await;
-            return Ok(json!({ "ok": true }));
-        }
-        let mut command = trimmed.splitn(2, char::is_whitespace);
-        if command.next() == Some("/rooms") {
-            let project = command.next().unwrap_or_default().trim();
-            let list = Self::format_rooms_list_text(rt, project);
-            for part in split_markdown_chunks(&list, 4000) {
-                self.reply_text(&chat_id, &message_id, &part).await?;
-            }
             return Ok(json!({ "ok": true }));
         }
         if let Some(target) = trimmed.strip_prefix("/bind").map(str::trim) {
@@ -1385,13 +1378,25 @@ impl FeishuManager {
             return Ok(json!({ "ok": true }));
         }
 
-        let forwarded = format!("[飞书] {trimmed}");
-        let ws = rt.get_or_load_workspace(&ws_id)?;
-        let room = ws.db.get_room(&room_id)?
-            .ok_or_else(|| AiRoomError::NotFound("Feishu room".into()))?;
-        ws.orchestrator.create_user_message(&room, &forwarded, vec![], None, Some("feishu".into()))?;
+        let room = Self::forward_text(rt, &ws_id, &room_id, trimmed)?;
         self.notify_if_paused(&room, &chat_id, &message_id).await;
         Ok(json!({ "ok": true }))
+    }
+
+    fn forward_text(rt: &AppRuntime, ws_id: &str, room_id: &str, text: &str) -> Result<Room> {
+        let ws = rt.get_or_load_workspace(ws_id)?;
+        let room = ws
+            .db
+            .get_room(room_id)?
+            .ok_or_else(|| AiRoomError::NotFound("Feishu room".into()))?;
+        ws.orchestrator.create_user_message(
+            &room,
+            &format!("[飞书] {text}"),
+            vec![],
+            None,
+            Some("feishu".into()),
+        )?;
+        Ok(room)
     }
 
     async fn notify_if_paused(&self, room: &Room, chat_id: &str, message_id: &str) {
@@ -1490,19 +1495,61 @@ impl FeishuManager {
         ids.into_iter().collect()
     }
 
-    fn format_help_text(&self, rt: &AppRuntime, chat_id: &str) -> String {
-        let cur = match self.resolve_target_room(rt, chat_id, false) {
-            Some((ws, rm)) => format!("{ws} / {rm}"),
-            None => "未绑定".into(),
+    fn room_label(rt: &AppRuntime, ws_id: &str, room_id: &str) -> Option<String> {
+        // 编号与 /rooms 的当前列表同步，不能随绑定持久化。
+        let (p, ws) = rt
+            .list_workspaces()
+            .ok()?
+            .into_iter()
+            .enumerate()
+            .find(|(_, ws)| ws.id == ws_id)?;
+        let (r, room) = rt
+            .list_rooms(ws_id)
+            .ok()?
+            .into_iter()
+            .enumerate()
+            .find(|(_, room)| room.id == room_id)?;
+        let mut label = format!("{}:{} · {} / {}", p + 1, r + 1, ws.name, room.name);
+        if let Some(branch) = room.worktree_branch {
+            label.push_str(&format!(" · {branch}"));
+        }
+        Some(label)
+    }
+
+    fn binding_mode(&self, chat_id: &str) -> &'static str {
+        let cfg = self.config.read().unwrap();
+        if cfg.bindings.iter().any(|b| b.chat_id == chat_id) {
+            "固定绑定"
+        } else if self.dynamic_bindings.contains_key(chat_id) {
+            "临时绑定，跟随默认房间"
+        } else {
+            "尚未绑定，默认对话"
+        }
+    }
+
+    fn format_current_binding(&self, rt: &AppRuntime, chat_id: &str) -> String {
+        let Some((ws, room)) = self.resolve_target_room(rt, chat_id, false) else {
+            return "尚未绑定对话。发送 /rooms 查看项目，再用 /bind 项目编号:对话编号 固定绑定。".into();
         };
+        let mode = self.binding_mode(chat_id);
+        match Self::room_label(rt, &ws, &room) {
+            Some(label) => format!("{mode}：{label}"),
+            None => format!("{mode}：{ws} / {room} 当前不可用，请用 /rooms 查看可用对话。"),
+        }
+    }
+
+    fn format_help_text(&self, rt: &AppRuntime, chat_id: &str) -> String {
+        let cur = self.format_current_binding(rt, chat_id);
         format!(
             "airoom 飞书机器人指令说明：\n\
              - 直接发送消息（群聊中 @机器人）：路由到当前绑定的 airoom 房间执行\n\
              - 图片和文件保存到绑定项目或指定默认项目的 .airoom/attachments/feishu/ 目录\n\
              - 可用 @AI员工名 点名协作（如 @Alice 请分析这段代码）\n\
              - /status：查看当前绑定的工作区、房间、分支与成员状态\n\
-             - /rooms：列出所有项目\n\
+             - /rooms：列出所有项目（以下所有 /rooms 命令也可用 /room）\n\
              - /rooms <项目编号或名称>：列出该项目的群聊和私聊\n\
+             - /rooms 2:1 消息内容：仅发送这条文本到指定对话，绑定和订阅不变\n\
+             - /bind：查看当前绑定。转发消息中的编号可用于单次发送或绑定\n\
              - /bind <项目编号:对话编号>：绑定对话，例如 /bind 2:1（也支持原有全局编号或房间名）\n\
              - /approve / /reject / /choose <序号>：审批 AI 请求\n\
              - /stop：中断当前房间执行\n\n\
@@ -1536,14 +1583,8 @@ impl FeishuManager {
             .iter()
             .filter(|a| a.room_id == room.id)
             .count();
+        let mode = self.binding_mode(chat_id);
         let cfg = self.config.read().unwrap();
-        let mode = if cfg.bindings.iter().any(|b| b.chat_id == chat_id) {
-            "固定绑定"
-        } else if self.dynamic_bindings.contains_key(chat_id) {
-            "临时绑定，跟随默认房间"
-        } else {
-            "尚未绑定，以下为默认房间。发送普通消息建立临时绑定，或用 /bind 固定房间"
-        };
         let subscriptions = cfg
             .subscriptions
             .iter()
@@ -1576,6 +1617,35 @@ impl FeishuManager {
             if types.is_empty() { "无".into() } else { types.join("、") },
             if subscriptions.is_empty() { "无".into() } else { subscriptions.join("、") },
         )
+    }
+
+    fn handle_rooms_command(rt: &AppRuntime, args: &str) -> String {
+        let mut parts = args.splitn(2, char::is_whitespace);
+        let target = parts.next().unwrap_or_default();
+        let Some((project, room)) = target
+            .split_once([':', '：'])
+            .filter(|(p, _)| p.bytes().all(|b| b.is_ascii_digit()))
+        else {
+            return Self::format_rooms_list_text(rt, args);
+        };
+        let text = parts.next().unwrap_or_default().trim_start();
+        let (Ok(p), Ok(r)) = (project.parse(), room.parse()) else {
+            return "编号格式有误，请使用 /rooms 项目编号:对话编号 消息内容。".into();
+        };
+        if text.is_empty() {
+            return format!("请在编号后加空格和消息内容，例如 /rooms {p}:{r} 请汇报进度。");
+        }
+        let Some((ws, room)) = Self::find_numbered_room(rt, p, r) else {
+            return format!("未找到对话「{p}:{r}」，消息未发送。请用 /rooms 查看项目和对话编号。");
+        };
+        let Ok(room) = Self::forward_text(rt, &ws.id, &room.id, text) else {
+            return "发送失败，请检查目标项目和对话。".into();
+        };
+        let mut reply = format!("已发送到「{} / {}」（{p}:{r}），当前绑定不变。", ws.name, room.name);
+        if room.is_paused {
+            reply.push_str("该对话已暂停，AI 暂未回复。");
+        }
+        reply
     }
 
     fn format_rooms_list_text(rt: &AppRuntime, project: &str) -> String {
@@ -1622,7 +1692,7 @@ impl FeishuManager {
             return format!("项目「{}」暂无对话。", ws.name);
         }
         let mut lines = vec![format!(
-            "「{}」的全部对话（发送对应的 /bind 命令切换）：",
+            "「{}」的全部对话（在 /rooms 编号后加空格和正文即可单次发送，/bind 切换绑定）：",
             ws.name
         )];
         for (i, room) in rooms.iter().enumerate() {
@@ -1638,30 +1708,39 @@ impl FeishuManager {
                 .as_deref()
                 .map(|b| format!(" [worktree: {b}]"))
                 .unwrap_or_default();
-            lines.push(format!(
-                "[{kind}] {name}{branch}  /bind {}:{}",
-                index + 1,
-                i + 1
-            ));
+            let target = format!("{}:{}", index + 1, i + 1);
+            lines.push(format!("[{kind}] {name}{branch}  /rooms {target}  /bind {target}"));
         }
         lines.join("\n")
     }
 
+    fn find_numbered_room(
+        rt: &AppRuntime,
+        project: usize,
+        room: usize,
+    ) -> Option<(WorkspaceInfo, Room)> {
+        let ws = rt
+            .list_workspaces()
+            .ok()?
+            .into_iter()
+            .nth(project.checked_sub(1)?)?;
+        let room = rt
+            .list_rooms(&ws.id)
+            .ok()?
+            .into_iter()
+            .nth(room.checked_sub(1)?)?;
+        Some((ws, room))
+    }
+
     fn find_bind_target(rt: &AppRuntime, target: &str) -> Option<(WorkspaceInfo, Room)> {
-        let workspaces = rt.list_workspaces().ok()?;
-        if let Some((project, room)) = target.split_once(':') {
+        if let Some((project, room)) = target.split_once([':', '：']) {
             if let (Ok(p), Ok(r)) = (project.parse::<usize>(), room.parse::<usize>()) {
-                let ws = workspaces.into_iter().nth(p.checked_sub(1)?)?;
-                let room = rt
-                    .list_rooms(&ws.id)
-                    .ok()?
-                    .into_iter()
-                    .nth(r.checked_sub(1)?)?;
-                return Some((ws, room));
+                return Self::find_numbered_room(rt, p, r);
             }
         }
 
         // 旧版 /bind 的单个数字是跨项目的全局房间编号。
+        let workspaces = rt.list_workspaces().ok()?;
         let number = target.parse::<usize>().ok();
         let lower = target.to_lowercase();
         let mut index = 0;
@@ -1689,7 +1768,7 @@ impl FeishuManager {
 
     fn handle_bind_command(&self, rt: &AppRuntime, chat_id: &str, target: &str) -> String {
         if target.is_empty() {
-            return "请发送 /rooms <项目> 查看对话，再发送对应的绑定命令，例如 /bind 2:1。".into();
+            return self.format_current_binding(rt, chat_id);
         }
         let Some((ws, room)) = Self::find_bind_target(rt, target) else {
             return format!(

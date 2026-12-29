@@ -593,7 +593,7 @@ export const zhCnMessages: TranslationMessages = {
   feishuAllHint: '订阅范围包含群聊和私聊，今后新增的项目或对话也会按所选范围自动同步。',
   feishuChooseRoom: '选择对话',
   feishuLoadFailed: '房间加载失败，请重新选择项目。',
-  feishuBindingHint: '临时会话重启后失效。固定后保留当前房间。额外订阅只接收通知，消息、命令和审批仍使用主房间。',
+  feishuBindingHint: '临时绑定重启后失效，固定绑定会保留。发送 /bind 查看当前绑定。额外订阅只接收通知。可用转发编号单次发送，如 /room 2:9 请汇报进度。普通消息、控制命令和审批仍发往主对话。',
   feishuRoutesChanged: '飞书设置已在其他地方更新，请重新打开设置后再编辑。',
   feishuDefaultChange: '保存后，所有临时会话都会收到新默认房间的消息。',
   feishuForwardApprovals: '主房间审批（支持 /approve、/reject 或卡片点击）',
@@ -603,7 +603,7 @@ export const zhCnMessages: TranslationMessages = {
   feishuTestOk: (name: string) => `连接验证成功，机器人：${name}`,
   feishuWebhookPathHint: 'Webhook 回调路径：POST /api/connectors/feishu/webhook',
   feishuBindingsTitle: (count: number) => `已绑定飞书会话 (${count})`,
-  feishuNoBindings: '暂无会话。可先给机器人发消息，或用 /rooms 查看项目，再用 /rooms <项目> 查看对话，发送对应的 /bind 命令固定绑定。',
+  feishuNoBindings: '暂无绑定。用 /rooms 或 /room 查看项目，/room 2 查看对话。用 /room 2:9 消息内容 单次发送，或用 /bind 2:9 固定绑定。',
   feishuQuickGuide:
     '飞书开放平台开启「机器人」能力，事件订阅选择「使用长连接接收事件」并添加 im.message.receive_v1 即可本地直连。',
   inspectorStopTurn: '停止此轮',
