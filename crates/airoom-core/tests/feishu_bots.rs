@@ -551,6 +551,7 @@ async fn rooms_browses_projects_then_lists_and_binds_their_conversations() {
         cfg.feishu = webhook("a");
         let api = start_mock_bot(&rt, &mut cfg).await;
         let bot = &cfg.feishu;
+        assert!(command_reply(&rt, &api, bot, "/bind").await.contains("尚未绑定"));
         assert!(command_reply(&rt, &api, bot, "/rooms")
             .await
             .contains("暂无项目"));
@@ -563,20 +564,31 @@ async fn rooms_browses_projects_then_lists_and_binds_their_conversations() {
         let first = open("Alpha");
         let second = open("Beta 测试");
         let projects = command_reply(&rt, &api, bot, "/rooms").await;
+        assert_eq!(projects, command_reply(&rt, &api, bot, "/room").await);
         assert_eq!(
             projects.lines().skip(1).collect::<Vec<_>>(),
             ["1. Alpha", "2. Beta 测试"]
         );
         let rooms = command_reply(&rt, &api, bot, "/rooms   beta 测试").await;
         assert_eq!(rooms, command_reply(&rt, &api, bot, "/rooms 2").await);
+        assert_eq!(rooms, command_reply(&rt, &api, bot, "/room 2").await);
+        assert_eq!(rooms, command_reply(&rt, &api, bot, "/room Beta 测试").await);
         assert_eq!(rooms.lines().count(), second.rooms.len() + 1);
         assert!(rooms.contains("[群聊]") && rooms.contains("[私聊]"));
+        assert!(rooms.contains("/rooms 2:1  /bind 2:1"));
         assert!(!rooms.contains("/bind 1:"));
         assert!(command_reply(&rt, &api, bot, "/rooms unknown")
             .await
             .contains("未找到项目"));
+        let current = command_reply(&rt, &api, bot, "/bind").await;
+        assert!(current.contains("尚未绑定") && current.contains("1:1 · Alpha /"));
         assert_eq!(rt.get_feishu_status().active_bindings, 0);
         command_reply(&rt, &api, bot, "/bind 2:1").await;
+        let current = command_reply(&rt, &api, bot, "/bind").await;
+        assert!(current.contains("固定绑定") && current.contains("2:1 · Beta 测试 /"));
+        assert!(current.contains(&second.rooms[0].name));
+        let help = command_reply(&rt, &api, bot, "/help").await;
+        assert!(help.contains(&current) && help.contains("也可用 /room"));
         assert_eq!(
             rt.get_feishu_status().fixed_bindings[0].room_id,
             second.rooms[0].id
@@ -613,6 +625,158 @@ async fn rooms_browses_projects_then_lists_and_binds_their_conversations() {
             rt.get_feishu_status().fixed_bindings[0].room_id,
             first.rooms[0].id
         );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn bind_and_notifications_follow_room_renumbering_without_changing_the_target() {
+    timeout(Duration::from_secs(8), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+        let snap = rt.open_workspace(tmp.path()).unwrap();
+        let ws = &snap.workspace.id;
+        let (index, dm) = snap
+            .rooms
+            .iter()
+            .enumerate()
+            .find(|(_, room)| room.kind == RoomKind::Dm)
+            .unwrap();
+        rt.set_room_paused(ws, &dm.id, true).unwrap();
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("renumber");
+        cfg.feishu.forward_user_messages = true;
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        let bot = &cfg.feishu;
+        command_reply(&rt, &api, bot, &format!("/bind 1:{}", index + 1)).await;
+        rt.create_room(
+            ws,
+            CreateRoomInput {
+                name: "新群".into(),
+                topic: String::new(),
+                member_ids: vec![],
+                routing_mode: RoutingMode::MentionsOnly,
+                max_auto_turns: None,
+                create_worktree: false,
+                worktree_branch: None,
+            },
+        )
+        .unwrap();
+
+        let number = format!("1:{}", index + 2);
+        let current = command_reply(&rt, &api, bot, "/bind").await;
+        assert!(current.contains(&number) && current.contains(&dm.name));
+        assert_eq!(rt.get_feishu_status().fixed_bindings[0].room_id, dm.id);
+        rt.send_message(ws, &dm.id, "check", None).await.unwrap();
+        let (_, body) = receive_notice(&api).await;
+        assert!(body.contains(&format!("[{number} · ")) && body.contains(&dm.name));
+        let reply = command_reply(&rt, &api, bot, &format!("/room {number} reply")).await;
+        assert!(reply.contains(&dm.name));
+        assert!(rt.list_messages(ws, &dm.id, 10).unwrap().iter()
+            .any(|msg| msg.content == "[飞书] reply"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rooms_sends_once_without_creating_or_changing_bindings() {
+    timeout(Duration::from_secs(8), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+        let open = |name: &str| {
+            let path = tmp.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            let snap = rt.open_workspace(&path).unwrap();
+            let mut group = snap.rooms[0].clone();
+            assert_eq!(group.kind, RoomKind::Group);
+            group.member_ids.clear();
+            rt.update_room(&snap.workspace.id, group).unwrap();
+            snap
+        };
+        let first = open("Alpha");
+        let second = open("Beta");
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("once");
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        let bot = &cfg.feishu;
+        let messages = |ws: &str, room: &str| {
+            rt.list_messages(ws, room, 20)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.sender_id.as_deref() == Some("feishu"))
+                .map(|m| m.content)
+                .collect::<Vec<_>>()
+        };
+
+        let ws = &second.workspace.id;
+        let reply = command_reply(&rt, &api, bot, "/rooms  2:1   第一行\n第二行  继续").await;
+        assert!(reply.contains("已发送到「Beta /") && reply.contains("2:1"));
+        assert_eq!(messages(ws, &second.rooms[0].id), ["[飞书] 第一行\n第二行  继续"]);
+        assert_eq!(rt.get_feishu_status().active_bindings, 0);
+
+        command_reply(&rt, &api, bot, "/bind 1:1").await;
+        let dm = second.rooms.iter().position(|r| r.kind == RoomKind::Dm).unwrap();
+        let room = &second.rooms[dm];
+        rt.set_room_paused(ws, &room.id, true).unwrap();
+        let command = format!("/room 2：{}\n/resume", dm + 1);
+        let reply = command_reply(&rt, &api, bot, &command).await;
+        assert!(reply.contains(&room.name) && reply.contains("暂停"));
+        assert_eq!(messages(ws, &room.id), ["[飞书] /resume"]);
+        assert!(command_reply(&rt, &api, bot, "/bind").await.contains("1:1 · Alpha /"));
+        assert_eq!(rt.get_feishu_status().fixed_bindings[0].room_id, first.rooms[0].id);
+        assert!(command_reply(&rt, &api, bot, "继续原对话").await.is_empty());
+        assert_eq!(
+            messages(&first.workspace.id, &first.rooms[0].id),
+            ["[飞书] 继续原对话"]
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rooms_rejects_invalid_messages_without_falling_back_to_the_bound_room() {
+    timeout(Duration::from_secs(8), async {
+        let tmp = TempDir::new().unwrap();
+        let store = ConfigStore::with_global_dir(tmp.path().join("cfg")).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store).unwrap());
+        let snap = rt.open_workspace(tmp.path()).unwrap();
+        let mut cfg = rt.get_global_config().unwrap();
+        cfg.feishu = webhook("invalid");
+        let api = start_mock_bot(&rt, &mut cfg).await;
+        let bot = &cfg.feishu;
+        command_reply(&rt, &api, bot, "/bind 1:1").await;
+        for (command, hint) in [
+            ("/rooms 1:1  ", "消息内容"),
+            ("/room 1:1", "消息内容"),
+            ("/room 1:999 内容", "未找到对话"),
+            ("/rooms 1:abc 内容", "编号格式"),
+            ("/rooms 1:0 内容", "未找到对话"),
+            ("/rooms 0:1 内容", "未找到对话"),
+            ("/rooms 1:999 内容", "未找到对话"),
+            ("/rooms 999:1 内容", "未找到对话"),
+        ] {
+            assert!(command_reply(&rt, &api, bot, command).await.contains(hint));
+        }
+        let post = attachment_event(bot, "direct", "post", json!({"content":[[
+            {"tag":"text","text":"/rooms 1:2 图片"},
+            {"tag":"img","image_key":"img_x"}
+        ]]}));
+        let (result, request) = tokio::join!(
+            rt.handle_feishu_webhook(post),
+            respond(&api, json!({"code":0}))
+        );
+        result.unwrap();
+        assert!(request.contains("均未转交"));
+        assert!(!tmp.path().join(".airoom/attachments/feishu").exists());
+        assert!(rt.list_messages(&snap.workspace.id, &snap.rooms[0].id, 20)
+            .unwrap()
+            .iter()
+            .all(|m| m.sender_kind != SenderKind::User));
     })
     .await
     .unwrap();
@@ -694,6 +858,10 @@ async fn default_switch_retargets_live_chats_without_echoing_or_moving_pinned_ch
         assert_eq!(status.active_bindings, 2);
         assert_eq!(status.temporary_bindings[0].room_id, *new);
         assert_eq!(status.fixed_bindings[0].room_id, old.id);
+        let current = command_reply(&rt, &api, &cfg.feishu, "/bind").await;
+        let index = snap.rooms.iter().position(|r| &r.id == new).unwrap() + 1;
+        assert!(current.contains("临时绑定") && current.contains(&format!("1:{index} · ")));
+        assert_eq!(rt.get_feishu_status().fixed_bindings.len(), 1);
         rt.send_message(ws, new, "new target", None).await.unwrap();
         rt.send_message(ws, &old.id, "original target", None)
             .await
@@ -763,6 +931,8 @@ async fn wildcard_subscriptions_follow_new_workspaces_and_deduplicate_overlaps()
         let (chat, body) = receive_notice(&api).await;
         assert_eq!(chat, "shared");
         assert!(body.contains("new workspace"));
+        let index = snap.rooms.iter().position(|r| &r.id == room).unwrap() + 1;
+        assert!(body.contains(&format!("[2:{index} · {} /", snap.workspace.name)));
         assert!(timeout(Duration::from_millis(150), api.accept())
             .await
             .is_err());
@@ -819,12 +989,22 @@ async fn subscriptions_fan_out_once_and_keep_inbound_messages_in_the_primary_roo
             .unwrap()
             .iter()
             .any(|m| m.content.contains("inbound text")));
-        rt.send_message(ws, other, "hello", None).await.unwrap();
-        for expected in ["开始执行", "本轮执行结束", "markdown"] {
-            let (chat, body) = receive_notice(&api).await;
-            assert_eq!(chat, "shared");
-            assert!(body.contains(expected), "missing {expected}");
-            assert!(body.contains(&snap.agents[0].name));
+        let index = snap.rooms.iter().position(|r| &r.id == other).unwrap() + 1;
+        let direct = event(&cfg.feishu, "direct", &format!("/rooms 1:{index} hello"));
+        let (result, notices) = tokio::join!(rt.handle_feishu_webhook(direct), async {
+            let mut notices = Vec::new();
+            for _ in 0..4 {
+                let (chat, body) = receive_notice(&api).await;
+                assert_eq!(chat, "shared");
+                assert!(body.contains(&snap.agents[0].name));
+                assert!(body.contains(&format!("1:{index}")));
+                notices.push(body);
+            }
+            notices
+        });
+        result.unwrap();
+        for expected in ["已发送到", "开始执行", "本轮执行结束", "markdown"] {
+            assert!(notices.iter().any(|n| n.contains(expected)), "missing {expected}");
         }
         cfg.feishu.forward_agent_replies = false;
         cfg.feishu.forward_user_messages = true;

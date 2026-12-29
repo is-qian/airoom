@@ -596,7 +596,7 @@ export const enMessages: TranslationMessages = {
   feishuAllHint: 'Includes group chats and direct messages. New workspaces and conversations within this scope are included automatically.',
   feishuChooseRoom: 'Select room',
   feishuLoadFailed: 'Could not load rooms. Select the workspace again.',
-  feishuBindingHint: 'Temporary chats expire on restart. Pin a room to keep it. Subscriptions receive notifications only. Messages, commands and approvals use the primary room.',
+  feishuBindingHint: 'Temporary bindings expire on restart. Pinned rooms persist. Send /bind to check the current binding. Subscriptions only receive notifications. Use a forwarded number to send once, e.g. /room 2:9 Share an update. Plain messages, controls and approvals use the primary room.',
   feishuRoutesChanged: 'Feishu settings changed elsewhere. Reopen settings before editing.',
   feishuDefaultChange: 'After saving, all temporary chats will receive messages from the new default room.',
   feishuForwardApprovals: 'Primary room approvals (/approve, /reject)',
@@ -606,7 +606,7 @@ export const enMessages: TranslationMessages = {
   feishuTestOk: (name: string) => `Verified bot: ${name}`,
   feishuWebhookPathHint: 'Webhook endpoint: POST /api/connectors/feishu/webhook',
   feishuBindingsTitle: (count: number) => `Chat Bindings (${count})`,
-  feishuNoBindings: 'Send a message to the bot, or use /rooms to list projects, then /rooms <project> to see conversations and their /bind commands.',
+  feishuNoBindings: 'No bindings yet. Use /rooms or /room to list projects, then /room 2 to see conversations. Send /room 2:9 Hello to post once or /bind 2:9 to pin a conversation.',
   feishuQuickGuide:
     'Tip: In Feishu Open Platform enable Bot capability, subscribe im.message.receive_v1, and choose Long Connection (WebSocket) mode.',
   inspectorStopTurn: 'Stop Turn',
