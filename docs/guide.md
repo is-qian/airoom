@@ -120,7 +120,19 @@ With the desktop app installed, use **Settings → Remote Web Access** or run `a
 
 In global settings, add a bot. For a long connection, enable the bot capability and subscribe to `im.message.receive_v1` in the platform console. Select WebSocket mode and test the connection. You can configure multiple bots.
 
-Send `/rooms` to list projects, then `/rooms <project>` to see conversations and their bind commands. Pin the main room to keep its binding across restarts. Commands and approvals go to the main room. Additional subscriptions are read-only. **All conversations includes DMs and future conversations** within the selected scope. Review the audience and forwarding options before enabling it.
+Forwarded messages and cards show the conversation number. For example, if you see `2:9 · Project B / Testing`, send `/room 2:9 Share an update` to post “Share an update” to Testing without binding first. **You can use `/room` and `/rooms` interchangeably in every command.**
+
+| Command | Action |
+| --- | --- |
+| `/rooms` | List projects and their numbers. |
+| `/rooms 2` or `/room Project B` | List a project's group chats and DMs by project number or name. |
+| `/rooms 2:9 Share an update` | Post the text once to conversation 9 in project 2. Bindings and subscriptions stay unchanged. |
+| `/bind` | Show the current number, project, conversation and binding type (pinned or temporary). If unbound, show the default destination when available without creating a binding. |
+| `/bind 2:9` | Pin the main room across restarts. Subsequent plain messages, control commands and approvals go to that room. |
+
+One-time messages accept text only. The bot confirms the destination. AI replies follow your existing bindings, subscriptions and forwarding settings. Numbers reflect the current lists and can change when projects or conversations are added or removed. Before replying to an older notification, check the numbers with `/rooms` and `/rooms 2`.
+
+Additional subscriptions are read-only. **All conversations includes DMs and future conversations** within the selected scope. Review the audience and forwarding options before enabling it.
 
 Before sending attachments, bind the chat or set the bot’s default project and grant [message resource access](https://open.feishu.cn/document/server-docs/im-v1/message-resource/get). Use `/status` to check the target. When group mentions are required, mention the bot in the same message or send the file in a direct chat.
 

@@ -75,7 +75,7 @@ Install online or import a signed archive offline. Each extension updates indepe
 - **Build a team.** Mix Codex CLI, Claude Code, Antigravity CLI (`agy`), Ollama and OpenAI-compatible APIs. Customize roles, skills, models and reasoning effort per agent where supported.
 - **Find a decision.** Search a chat with `Ctrl+F` or `⌘F`, or search across projects. Open two conversations side by side with separate drafts. Paste screenshots and inspect execution traces in DMs.
 - **Debug a device.** Read timestamped traffic in Serial tools. Grant serial access separately for development and testing in BMAD.
-- **Follow work from Feishu or Lark.** Bind a bot to a room or subscribe to updates across projects. [Set up integrations](docs/guide.md#feishu-and-lark).
+- **Follow work from Feishu or Lark.** Subscribe to updates across projects and use the number in a forwarded message to reply once with `/room 2:9 Share an update`. Send `/bind` to check the current binding. [Set up integrations](docs/guide.md#feishu-and-lark).
 
 [User guide](docs/guide.md) · [Build and test](docs/guide.md#build-from-source) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/is-qian/airoom/issues)
 

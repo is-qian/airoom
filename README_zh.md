@@ -75,7 +75,7 @@
 - **组建团队。** 混用 Codex CLI、Claude Code、Antigravity CLI（`agy`）、Ollama 和兼容 OpenAI 的 API。按成员分配角色、技能和模型，按模型能力设置推理强度。
 - **找回之前的决定。** 用 `Ctrl+F` 或 `⌘F` 搜当前对话，也能跨项目检索。分栏对照两段聊天，各自保留草稿。支持粘贴截图和在私聊里查看执行记录。
 - **联调硬件。** 在串口工具中查看带时间戳的收发记录。BMAD 开发、测试阶段可以分别授权串口。
-- **在飞书跟进进度。** 将机器人绑定到群聊，或只订阅多个项目的更新。[查看飞书配置](docs/guide_zh.md#飞书与-lark)。
+- **在飞书跟进进度。** 订阅多个项目的更新，按转发消息中的编号发送 `/room 2:9 请汇报进度`，即可单次回复对应对话。用 `/bind` 查看当前绑定。[查看飞书配置](docs/guide_zh.md#飞书与-lark)。
 
 [使用指南](docs/guide_zh.md) · [源码构建与测试](docs/guide_zh.md#源码构建) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/is-qian/airoom/issues)
 
