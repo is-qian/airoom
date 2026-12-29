@@ -32,7 +32,7 @@
 
 ## 开发与集成
 
-主程序和插件是两个独立 Git 仓库。主仓库忽略 `plugins/`，Cargo 和 npm 构建不读取插件源码。开发时可把 airoom-plugins 克隆到 `plugins/`，也可在其他目录独立工作。插件仓库的 README、`docs/api.md` 和 `docs/release.md` 说明脚手架、面板接口、JSON-RPC、打包和发布。插件仓库的 `scripts/install-hardware-linux.sh` 可安装硬件所需的外部运行时。
+主程序和插件是两个独立 Git 仓库。主仓库忽略 `plugins/`，Cargo 和 npm 构建不读取插件源码。开发时可把 airoom-plugins 克隆到 `plugins/`，也可在其他目录独立工作。插件仓库的 README、`docs/api.md` 和 `docs/release.md` 说明脚手架、面板接口、JSON-RPC、打包和发布。插件仓库的 `extensions/hardware/scripts/install-hardware-linux.sh` 可安装硬件所需的外部运行时。
 
 主仓库构建与验证
 
@@ -44,10 +44,13 @@ cargo build --locked --release -p airoom-server
 AIROOM_SSH_SERVER="$PWD/target/release/airoom-server" cargo build --locked --release -p airoom
 ```
 
-跨仓库测试需要三种独立签名产物，使用插件仓库生成的 plugin-catalog 目录。
+每个插件在 `extensions/<id>/` 下独立维护。可在插件仓库运行 `./plugin deps desktop-pet` 和 `./plugin pack desktop-pet`，单插件产物保存在 `target/extensions/desktop-pet/dist/`，与全量目录分开。
+
+以下命令针对完整插件目录进行跨仓库联调。脚本也可在 Linux 上使用，通过临时密钥和隔离宿主验证插件，不改动实际信任配置。需要完整硬件运行时、Python 3.11 及以上和 OpenSSL 3。
 
 ```sh
-AIROOM_TEST_PLUGIN_DIR="$PWD/plugins/target/plugin-catalog" cargo test --locked -p airoom-core -p airoom-server -- --include-ignored
+(cd plugins && npm ci && ./plugin pack --all)
+bash scripts/test-macos-extensions.sh plugins
 ```
 
 宿主的[目录校验与下载](../crates/airoom-core/src/plugins/catalog.rs)、[安装与进程管理](../crates/airoom-core/src/plugins/mod.rs)、[面板验签及扩展中心](../ui/src/extensions.tsx)共享[信任配置](../ui/src/pluginTrust.json)。API 1 的新增通用插件导出 Panel，面板只能通过标准 query 通道调用本插件。员工工具、终端和串口事件由宿主的专用适配器处理。
