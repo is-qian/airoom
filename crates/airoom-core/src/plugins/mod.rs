@@ -3,6 +3,8 @@ pub(crate) mod contributions;
 mod package;
 mod rpc;
 mod services;
+mod sources;
+use sources::Source;
 pub mod workflow;
 
 use crate::error::{AiRoomError, Result};
@@ -48,19 +50,30 @@ fn files(id: &str) -> Result<Vec<String>> {
 }
 
 fn manifest(dir: &Path, id: &str) -> Result<Value> {
+    read_manifest(dir, id, Source::read(dir)?.as_ref())
+}
+
+fn read_manifest(dir: &Path, id: &str, source: Option<&Source>) -> Result<Value> {
     let path = dir.join("plugin.json");
     if !path.symlink_metadata()?.is_file() || path.metadata()?.len() > 65536 {
         return Err(invalid("Invalid plugin metadata"));
     }
     let raw = fs::read(path)?;
-    let m: Value =
-        if IDS.contains(&id) && catalog::TRUST[id] == format!("{:x}", Sha256::digest(&raw)) {
-            serde_json::from_slice(&raw)?
-        } else {
-            catalog::signed(&raw)?
-        };
+    let m: Value = if let Some(source) = source {
+        source.verify(id, &raw)?
+    } else if IDS.contains(&id) && catalog::TRUST[id] == format!("{:x}", Sha256::digest(&raw)) {
+        serde_json::from_slice(&raw)?
+    } else {
+        catalog::signed(&raw)?
+    };
     if m["id"] != id || !catalog::compatible(&m) || version(&m).is_err() {
         return Err(invalid("Incompatible extension package"));
+    }
+    if ["title", "description"]
+        .iter()
+        .any(|k| !m[*k].is_null() && !m[*k].is_string())
+    {
+        return Err(invalid("Invalid extension description"));
     }
     Ok(m)
 }
@@ -152,7 +165,7 @@ impl PluginHost {
     }
 
     fn local(&self, id: &str) -> Option<Value> {
-        manifest(&self.0.root.join("plugin-catalog").join(id), id).ok()
+        read_manifest(&self.0.root.join("plugin-catalog").join(id), id, None).ok()
     }
 
     fn remote_candidate(&self, id: &str) -> Option<(String, Value)> {
@@ -193,8 +206,9 @@ impl PluginHost {
             let dir = self.0.root.join("plugins").join(&id);
             let installed = dir.join("plugin.json").exists();
             let current = manifest(&dir, &id).ok();
-            let local = self.local(&id);
-            let remote = catalog.items.get(&id);
+            let source = Source::read(&dir).ok().flatten();
+            let local = self.local(&id).filter(|_| source.is_none());
+            let remote = catalog.items.get(&id).filter(|_| source.is_none());
             let latest = local.iter().chain(remote).max_by_key(|v| version(v).ok());
             let meta = latest.or(current.as_ref());
             let upgrade = latest.zip(current.as_ref())
@@ -205,7 +219,7 @@ impl PluginHost {
                 "latest": latest.map(|v| &v["version"]), "upgrade": upgrade,
                 "generation": fs::read_to_string(dir.join("generation")).ok(),
                 "title": meta.map(|v| &v["title"]), "description": meta.map(|v| &v["description"]),
-                "remote": remote.is_some(), "incompatible": installed && current.is_none()
+                "source": source, "remote": remote.is_some(), "incompatible": installed && current.is_none()
             });
             if let Some(p) = self.profile(&id) {
                 row["bmad"] = json!({"checks":p.checks, "team":p.team, "tracks":p.tracks,
@@ -217,7 +231,7 @@ impl PluginHost {
     }
 
     pub fn manage(&self, id: &str, action: &str) -> Result<Value> {
-        self.apply(id, action, None, None)
+        self.apply(id, action, None, None, None)
     }
 
     fn apply(
@@ -226,6 +240,7 @@ impl PluginHost {
         action: &str,
         archive: Option<Vec<u8>>,
         expected: Option<Value>,
+        origin: Option<Source>,
     ) -> Result<Value> {
         if !valid_id(id) {
             return Err(invalid("Invalid plugin id"));
@@ -270,7 +285,7 @@ impl PluginHost {
                 if let Some(bytes) = archive {
                     package::extract(id, &bytes, stage.path())?;
                 } else {
-                    manifest(&source, id)?;
+                    read_manifest(&source, id, None)?;
                     for name in files(id)?.into_iter().chain(["plugin.json".into()]) {
                         let from = source.join(&name);
                         if !from.symlink_metadata()?.is_file() {
@@ -278,6 +293,23 @@ impl PluginHost {
                         }
                         fs::copy(from, stage.path().join(name))?;
                     }
+                }
+                let previous = Source::read(&target)?;
+                if upgrading && !Source::same_publisher(previous.as_ref(), origin.as_ref()) {
+                    return Err(invalid("Extension source or signing key changed. Uninstall before switching sources"));
+                }
+                if let Some(origin) = &origin {
+                    if !upgrading
+                        && !origin.official()
+                        && (self.local(id).is_some()
+                            || Catalog::cached(&self.0.root).items.contains_key(id))
+                    {
+                        return Err(invalid("This extension ID belongs to the official catalog"));
+                    }
+                    fs::write(
+                        stage.path().join("source.json"),
+                        serde_json::to_vec(origin)?,
+                    )?;
                 }
                 let next = manifest(stage.path(), id)?;
                 if expected.is_some_and(|item| item["version"] != next["version"]) {
