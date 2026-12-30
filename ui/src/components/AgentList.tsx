@@ -402,9 +402,9 @@ export const AgentList: React.FC<AgentListProps> = ({
                         type="button"
                         title={`${t.addAgent} · ${group.name}`}
                         onClick={() => onOpenAddAgent(group)}
-                        className="shrink-0 text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 cursor-pointer"
+                        className="opacity-0 group-hover/header:opacity-100 text-slate-400 hover:text-white p-1 cursor-pointer"
                       >
-                        <Plus className="w-3.5 h-3.5" />
+                        <Plus className="w-3 h-3" />
                       </button>
                       <button
                         type="button"
