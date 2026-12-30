@@ -336,14 +336,22 @@ export interface GitRepoInfo {
   worktree_exists: boolean;
 }
 
-export interface GitFileChange {
+export interface GitCommitFile {
   path: string;
   old_path: string | null;
   status: string;
-  staged: boolean;
-  size_bytes: number;
   additions: number;
   deletions: number;
+}
+
+export interface GitCommitFiles {
+  files: GitCommitFile[];
+  truncated: boolean;
+}
+
+export interface GitFileChange extends GitCommitFile {
+  staged: boolean;
+  size_bytes: number;
 }
 
 export interface GitStatusResponse {

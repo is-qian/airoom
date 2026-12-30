@@ -22,6 +22,7 @@ import type {
   GitAction,
   GitDiffFile,
   GitHistory,
+  GitCommitFiles,
   GitMergeResult,
   GitStatusResponse,
   GlobalConfig,
@@ -595,6 +596,8 @@ export const api = {
   gitPanel: (workspaceId: string, roomId: string | null, repo: string) => {
     const run = <T,>(request: GitAction | { action: 'repositories' | 'status' }
       | { action: 'history'; offset: number; head: string | null }
+      | { action: 'commit_files'; hash: string }
+      | { action: 'commit_diff'; hash: string; path: string }
       | { action: 'diff'; path: string; staged: boolean }) =>
       isTauriEnv()
         ? invoke<T>('git_action', { workspaceId, roomId, repo, request })
@@ -606,6 +609,8 @@ export const api = {
       repositories: () => run<string[]>({ action: 'repositories' }),
       status: () => run<GitStatusResponse>({ action: 'status' }),
       history: (offset: number, head: string | null) => run<GitHistory>({ action: 'history', offset, head }),
+      commitFiles: (hash: string) => run<GitCommitFiles>({ action: 'commit_files', hash }),
+      commitDiff: (hash: string, path: string) => run<GitDiffFile>({ action: 'commit_diff', hash, path }),
       diff: (path: string, staged: boolean) => run<GitDiffFile>({ action: 'diff', path, staged }),
       execute: (request: GitAction) => run<string>(request),
     };

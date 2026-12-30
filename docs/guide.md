@@ -95,7 +95,9 @@ The upgrade imports only the execution traces still available. Clearing traces k
 2. Open a changed file in **Diff**, click a line and select **Add Note**. Choose an agent, then **Insert to Input** to edit your request or **Send to AI** to send it directly.
 3. Review the updated diff, rerun the relevant tests and commit or merge when ready. Check the directory in an existing terminal before running commands. Use **Switch Terminal to Worktree** when needed.
 
-Open **Diff → Commit history** to browse the current branch of the selected repository in the room’s worktree. Expand a commit to read its message and copy the full hash. Select **Load older commits** to go further back. Switching back to **Working tree** keeps your draft commit message.
+Open **Diff → Commit history** to browse the current branch of the selected repository in the room’s worktree. Expand a commit to read its message, copy the full hash and see the changed files with line counts. Click a file to inspect its diff. Use the arrows at the top right to switch files. Merge commits are compared with their first parent.
+
+Select **Load older commits** to go further back. Switching back to **Working tree** keeps your draft commit message.
 
 In **Project Files**, preview files, upload by dragging, or right-click to insert a relative path into chat. Starting with v1.0.6, right-click and choose **Open in File Manager** to open a folder or reveal a file in its parent directory on the local desktop. It follows the current worktree and is hidden in SSH and browser windows.
 
