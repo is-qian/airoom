@@ -1389,7 +1389,9 @@ export const App: React.FC = () => {
   const { agentStatuses, runningRooms } = useMemo(() => summarizeActivity(snapshot), [snapshot]);
 
   const meetings = snapshotWs ? schedules.get(snapshotWs)?.meetings : undefined;
-  const office = useMemo(() => projectOffice(snapshot, agentStatuses, meetings), [snapshot, agentStatuses, meetings]);
+  const officeUnread = snapshotWs ? unreadByWsAndRoom[snapshotWs] : undefined;
+  const office = useMemo(() => projectOffice(snapshot, agentStatuses, meetings, officeUnread),
+    [snapshot, agentStatuses, meetings, officeUnread]);
 
   const pendingApprovalRoomIds = useMemo(() => {
     const map: Record<string, number> = {};
