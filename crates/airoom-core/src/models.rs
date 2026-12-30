@@ -777,6 +777,7 @@ pub struct AgentGroup {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpsertAgentInput {
     pub id: Option<String>,
+    pub group_id: Option<String>,
     pub name: String,
     pub role: String,
     pub avatar: String,

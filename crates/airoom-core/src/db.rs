@@ -516,6 +516,7 @@ impl WorkspaceDb {
             };
             let agent = self.upsert_agent(UpsertAgentInput {
                 id: None,
+                group_id: None,
                 name: tpl.name.clone(),
                 role,
                 avatar: tpl.avatar.clone(),
@@ -695,16 +696,9 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    pub fn assign_agent_to_group(
-        &self,
-        agent_id: &str,
-        group_id: Option<&str>,
-        before_id: Option<&str>,
-    ) -> Result<Agent> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+    fn validate_agent_group(conn: &Connection, group_id: Option<&str>) -> Result<()> {
         if let Some(group_id) = group_id {
-            let exists = tx.query_row(
+            let exists = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_groups WHERE id = ?1)",
                 params![group_id],
                 |row| row.get::<_, bool>(0),
@@ -713,6 +707,18 @@ impl WorkspaceDb {
                 return Err(AiRoomError::InvalidInput("Agent group not found".into()));
             }
         }
+        Ok(())
+    }
+
+    pub fn assign_agent_to_group(
+        &self,
+        agent_id: &str,
+        group_id: Option<&str>,
+        before_id: Option<&str>,
+    ) -> Result<Agent> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        Self::validate_agent_group(&tx, group_id)?;
         let changed = tx.execute(
             "UPDATE agents SET group_id = ?2 WHERE id = ?1",
             params![agent_id, group_id],
@@ -757,8 +763,11 @@ impl WorkspaceDb {
     }
 
     pub fn upsert_agent(&self, input: UpsertAgentInput) -> Result<Agent> {
-        let conn = self.conn.lock().unwrap();
-        Self::write_agent(&conn, input, true)
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let agent = Self::write_agent(&tx, input, true)?;
+        tx.commit()?;
+        Ok(agent)
     }
 
     fn write_agent(
@@ -834,6 +843,7 @@ impl WorkspaceDb {
             }
         }
 
+        Self::validate_agent_group(conn, input.group_id.as_deref())?;
         let agent_id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let dm_room_id = Uuid::new_v4().to_string();
         let member_ids_json = serde_json::to_string(&vec![agent_id.clone()])?;
@@ -854,8 +864,8 @@ impl WorkspaceDb {
             "INSERT INTO agents (id, name, role, avatar, color, system_prompt, provider_id, model,
                                  extra_cli_args, can_use_fs, can_use_shell, can_use_serial,
                                  require_approval_for_write, dm_room_id, created_at, skill_ids_json,
-                                 reasoning_effort)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                                 reasoning_effort, group_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 agent_id,
                 input.name,
@@ -874,6 +884,7 @@ impl WorkspaceDb {
                 now,
                 skill_ids_json,
                 input.reasoning_effort,
+                input.group_id,
             ],
         )?;
 
@@ -918,7 +929,7 @@ impl WorkspaceDb {
             dm_room_id,
             created_at: now,
             skill_ids: input.skill_ids,
-            group_id: None,
+            group_id: input.group_id,
         })
     }
 
@@ -1154,6 +1165,7 @@ impl WorkspaceDb {
                     &tx,
                     UpsertAgentInput {
                         id: None,
+                        group_id: None,
                         name: t.name.clone(),
                         role: t.role.clone(),
                         avatar: t.avatar.clone(),

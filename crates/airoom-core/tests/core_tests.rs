@@ -353,6 +353,7 @@ async fn default_team_skills_persist_and_enter_only_the_bound_agents_prompt() {
             &snap.workspace.id,
             UpsertAgentInput {
                 id: Some(carol.id.clone()),
+                group_id: None,
                 name: carol.name.clone(),
                 role: carol.role.clone(),
                 avatar: carol.avatar.clone(),
@@ -502,6 +503,7 @@ async fn dm_and_group_creation_and_pause_control() {
             &snap.workspace.id,
             UpsertAgentInput {
                 id: None,
+                group_id: None,
                 name: "David".to_string(),
                 role: "驱动工程师".to_string(),
                 avatar: "🛠️".to_string(),
@@ -633,6 +635,31 @@ async fn sidebar_order_persists_across_groups_and_reopen() {
 }
 
 #[tokio::test]
+async fn create_agent_in_group_requires_an_existing_group() {
+    let (_global, ws, _other, rt) = make_runtime();
+    let snap = rt.open_workspace(ws.path()).unwrap();
+    let workspace = &snap.workspace.id;
+    let group = rt.create_agent_group(workspace, "Team").unwrap();
+    let mut input: UpsertAgentInput =
+        serde_json::from_value(serde_json::to_value(&snap.agents[0]).unwrap()).unwrap();
+    input.id = None;
+    input.name = "Team member".into();
+    input.group_id = Some(group.id.clone());
+    let created = rt.upsert_agent(workspace, input.clone()).unwrap();
+    assert_eq!(created.group_id.as_ref(), Some(&group.id));
+    let saved = rt.get_workspace_snapshot(workspace).unwrap();
+    let member = saved.agents.iter().find(|a| a.id == created.id).unwrap();
+    assert_eq!(member.group_id, created.group_id);
+
+    rt.delete_agent_group(workspace, &group.id).unwrap();
+    input.name = "Late addition".into();
+    assert!(rt.upsert_agent(workspace, input).is_err());
+    let after = rt.get_workspace_snapshot(workspace).unwrap();
+    assert_eq!(after.agents.len(), saved.agents.len());
+    assert_eq!(after.rooms.len(), saved.rooms.len());
+}
+
+#[tokio::test]
 async fn agent_groups_preserve_membership_and_release_agents_on_delete() {
     let (_g, ws1, _ws2, rt) = make_runtime();
     let snap = rt.open_workspace(ws1.path()).unwrap();
@@ -656,6 +683,7 @@ async fn agent_groups_preserve_membership_and_release_agents_on_delete() {
             &snap.workspace.id,
             UpsertAgentInput {
                 id: Some(agent.id.clone()),
+                group_id: None,
                 name: agent.name.clone(),
                 role: agent.role.clone(),
                 avatar: agent.avatar.clone(),
@@ -1016,6 +1044,7 @@ for raw in sys.stdin:
             &snap.workspace.id,
             UpsertAgentInput {
                 id: None,
+                group_id: None,
                 name: "CodexTester".to_string(),
                 role: "Codex".to_string(),
                 avatar: "⚡".to_string(),
@@ -1307,6 +1336,7 @@ for raw in sys.stdin:
 
     let input_for = |name: &str, effort: &str| UpsertAgentInput {
         id: None,
+        group_id: None,
         name: name.to_string(),
         role: "Codex".to_string(),
         avatar: "⚡".to_string(),
@@ -1536,6 +1566,7 @@ for raw in sys.stdin:
             &snap.workspace.id,
             UpsertAgentInput {
                 id: None,
+                group_id: None,
                 name: "FailingAgy".to_string(),
                 role: "Worker".to_string(),
                 avatar: "🛸".to_string(),
@@ -1697,6 +1728,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
             &snap.workspace.id,
             UpsertAgentInput {
                 id: None,
+                group_id: None,
                 name: "AgyBot".to_string(),
                 role: "Agy".to_string(),
                 avatar: "🛸".to_string(),
@@ -1814,6 +1846,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
             &snap.workspace.id,
             UpsertAgentInput {
                 id: None,
+                group_id: None,
                 name: "ClaudeBot".to_string(),
                 role: "Claude".to_string(),
                 avatar: "🟠".to_string(),
@@ -2473,6 +2506,7 @@ else:
             &snap.workspace.id,
             UpsertAgentInput {
                 id: None,
+                group_id: None,
                 name: "SlowClaude".to_string(),
                 role: "Tester".to_string(),
                 avatar: "🟠".to_string(),
@@ -2957,6 +2991,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
             &snap.workspace.id,
             UpsertAgentInput {
                 id: None,
+                group_id: None,
                 name: "SlowClaude".to_string(),
                 role: "Worker".to_string(),
                 avatar: "🐢".to_string(),

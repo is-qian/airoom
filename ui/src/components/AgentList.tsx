@@ -6,6 +6,7 @@ import {
   Folder,
   FolderPlus,
   Pencil,
+  Plus,
   Settings2,
   Trash2,
   UserPlus,
@@ -43,7 +44,7 @@ interface AgentListProps {
   unreadByRoom: Record<string, number>;
   pendingApprovalRoomIds: Record<string, number>;
   onSelectRoom: (roomId: string) => void;
-  onOpenAddAgent: () => void;
+  onOpenAddAgent: (group?: AgentGroup) => void;
   onEditAgent: (agent: Agent) => void;
   onCreateGroup: (name: string) => Promise<void>;
   onRenameGroup: (groupId: string, name: string) => Promise<void>;
@@ -290,7 +291,7 @@ export const AgentList: React.FC<AgentListProps> = ({
           </button>
           <button
             type="button"
-            onClick={onOpenAddAgent}
+            onClick={() => onOpenAddAgent()}
             title={t.addAgent}
             className="text-slate-400 hover:text-white p-0.5 rounded hover:bg-slate-800 cursor-pointer"
           >
@@ -396,6 +397,14 @@ export const AgentList: React.FC<AgentListProps> = ({
                         <span className="truncate">{group.name}</span>
                         {isCollapsed && renderGroupUnread(members)}
                         <span className="text-slate-500 shrink-0">{members.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        title={`${t.addAgent} · ${group.name}`}
+                        onClick={() => onOpenAddAgent(group)}
+                        className="shrink-0 text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"

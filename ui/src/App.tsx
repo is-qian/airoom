@@ -63,6 +63,7 @@ import {
 } from './chatLayout';
 import type {
   Agent,
+  AgentGroup,
   ApprovalRequest,
   BmadUpdate,
   CreateRoomInput,
@@ -291,7 +292,7 @@ export const App: React.FC = () => {
   const [gitRefreshSignal, setGitRefreshSignal] = useState(0);
 
   // Modals
-  const [editingAgent, setEditingAgent] = useState<Agent | null | undefined>(undefined); // undefined=closed, null=new
+  const [agentModal, setAgentModal] = useState<{ agent: Agent | null; group?: AgentGroup } | null>(null);
   const [editingGroup, setEditingGroup] = useState<Room | null | undefined>(undefined); // undefined=closed, null=new
   const [showSettings, setShowSettings] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
@@ -638,7 +639,7 @@ export const App: React.FC = () => {
       }
 
       if (demoScene === 'agent-modal') {
-        setEditingAgent(null);
+        setAgentModal({ agent: null });
       } else if (demoScene === 'search') {
         setSearchQuery('CRC');
         setSearchAllWorkspaces(true);
@@ -1686,8 +1687,8 @@ export const App: React.FC = () => {
         onSelectSearchHit={(hit) => void handleSelectSearchHit(hit)}
         onSelectRoom={(id) => void handleSelectRoom(id)}
         onOpenCreateGroup={() => setEditingGroup(null)}
-        onOpenAddAgent={() => setEditingAgent(null)}
-        onEditAgent={(agent) => setEditingAgent(agent)}
+        onOpenAddAgent={(group) => setAgentModal({ agent: null, group })}
+        onEditAgent={(agent) => setAgentModal({ agent })}
         onCreateAgentGroup={handleCreateAgentGroup}
         onRenameAgentGroup={handleRenameAgentGroup}
         onDeleteAgentGroup={handleDeleteAgentGroup}
@@ -1868,16 +1869,17 @@ export const App: React.FC = () => {
         }}
       />
 
-      {editingAgent !== undefined && globalConfig && (
+      {agentModal && globalConfig && (
         <AgentModal
           lang={lang}
-          initialAgent={editingAgent}
+          initialAgent={agentModal.agent}
+          targetGroup={agentModal.group}
           existingNames={snapshot?.agents.map((agent) => agent.name) ?? []}
           providers={globalConfig.providers}
           availableSkills={snapshot?.available_skills ?? []}
-          onClose={() => setEditingAgent(undefined)}
+          onClose={() => setAgentModal(null)}
           onSave={handleSaveAgent}
-          onDelete={editingAgent ? handleDeleteAgent : undefined}
+          onDelete={agentModal.agent ? handleDeleteAgent : undefined}
         />
       )}
 

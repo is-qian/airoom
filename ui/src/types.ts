@@ -261,6 +261,7 @@ export interface AgentGroup {
 
 export interface UpsertAgentInput {
   id?: string | null;
+  group_id?: string;
   name: string;
   role: string;
   avatar: string;

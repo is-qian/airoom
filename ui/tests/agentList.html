@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>Agent group unread badges</title>
+<title>Agent group actions and unread badges</title>
 <main class="w-56 bg-slate-900 p-2"></main>
 <output>Running…</output>
 <script type="module">
@@ -13,6 +13,7 @@
   const host = document.querySelector('main');
   const root = createRoot(host);
   const groups = [{ id: 'team', name: '开发组' }];
+  const addTargets = [];
   const agents = ['A', 'B', 'C'].map((id, i) => ({
     id, name: id, role: '', dm_room_id: 'dm' + id, group_id: i < 2 ? 'team' : null,
   }));
@@ -20,6 +21,7 @@
     flushSync(() => root.render(createElement(AgentList, {
       lang, agents, groups, activeRoomId, unreadByRoom, workspaceId: 'demo',
       agentStatuses: {}, roomAgentStats: [], pendingApprovalRoomIds: {},
+      onOpenAddAgent: group => addTargets.push(group),
     })));
   }
   function check(value, message) {
@@ -30,6 +32,11 @@
   const [team, ungrouped] = host.querySelectorAll('button[aria-expanded]');
   flushSync(() => team.click());
   flushSync(() => ungrouped.click());
+  flushSync(() => host.querySelector('[title="添加 AI 成员 · 开发组"]').click());
+  check(addTargets[0]?.id === 'team', 'Group plus targets that group');
+  check(team.getAttribute('aria-expanded') === 'false', 'Adding does not toggle the group');
+  flushSync(() => host.querySelector('[title="添加 AI 成员"]').click());
+  check(addTargets.length === 2 && addTargets[1] === undefined, 'Top-level add has no group');
   check(!badge(team), 'Empty count must stay hidden');
   const unread = { dmA: 2, dmB: 3, dmC: 1, lobby: 7 };
   render(unread);

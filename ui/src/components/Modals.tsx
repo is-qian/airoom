@@ -27,6 +27,7 @@ import { FeishuBindings } from './FeishuBindings';
 import { getT, normalizeLang, SUPPORTED_LOCALES, type Lang } from '../i18n';
 import type {
   Agent,
+  AgentGroup,
   AgentTemplate,
   AppUpdateInfo,
   ApplyUpdateResult,
@@ -128,13 +129,14 @@ function suggestName(base: string, existingNames: string[]) {
 export const AgentModal: React.FC<{
   lang: Lang;
   initialAgent: Agent | null;
+  targetGroup?: AgentGroup;
   existingNames: string[];
   providers: ProviderConfig[];
   availableSkills: SkillDefinition[];
   onClose: () => void;
   onSave: (input: UpsertAgentInput) => Promise<void>;
   onDelete?: (agentId: string) => Promise<void>;
-}> = ({ lang, initialAgent, existingNames, providers, availableSkills, onClose, onSave, onDelete }) => {
+}> = ({ lang, initialAgent, targetGroup, existingNames, providers, availableSkills, onClose, onSave, onDelete }) => {
   const t = getT(lang);
   const defaultProvider = providers[0]?.id ?? 'mock';
   const [templates, setTemplates] = useState<AgentTemplate[] | null>(null);
@@ -205,6 +207,7 @@ export const AgentModal: React.FC<{
     [providerId]: initialAgent?.reasoning_effort ?? '',
   });
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const selectedProvider = providers.find((p) => p.id === providerId);
   const isLocalCli =
@@ -222,9 +225,11 @@ export const AgentModal: React.FC<{
     e.preventDefault();
     if (!name.trim() || (templateId && !template)) return;
     setSaving(true);
+    setSaveError(null);
     try {
       await onSave({
         id: initialAgent?.id ?? null,
+        group_id: targetGroup?.id,
         name: name.trim(),
         role: role.trim(),
         avatar: avatar.trim() || '🤖',
@@ -241,6 +246,8 @@ export const AgentModal: React.FC<{
         require_approval_for_write: requireApproval,
       });
       onClose();
+    } catch (err) {
+      setSaveError(String(err));
     } finally {
       setSaving(false);
     }
@@ -248,7 +255,8 @@ export const AgentModal: React.FC<{
 
   return (
     <ModalShell
-      title={initialAgent ? t.editAgentTitle(initialAgent.name) : t.addAgentTitle}
+      title={initialAgent ? t.editAgentTitle(initialAgent.name)
+        : targetGroup ? `${t.addAgentTitle} · ${targetGroup.name}` : t.addAgentTitle}
       onClose={onClose}
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-xs">
@@ -689,6 +697,7 @@ export const AgentModal: React.FC<{
           </div>
         </div>
 
+        {saveError && <div role="alert" className="text-rose-300 break-words">{saveError}</div>}
         <div className="flex items-center justify-between pt-2">
           {initialAgent && onDelete ? (
             <button

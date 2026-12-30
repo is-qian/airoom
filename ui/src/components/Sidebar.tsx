@@ -35,7 +35,7 @@ interface SidebarProps {
   onSelectSearchHit: (hit: SearchHit) => void;
   onSelectRoom: (roomId: string) => void;
   onOpenCreateGroup: () => void;
-  onOpenAddAgent: () => void;
+  onOpenAddAgent: (group?: AgentGroup) => void;
   onEditAgent: (agent: Agent) => void;
   onCreateAgentGroup: (name: string) => Promise<void>;
   onRenameAgentGroup: (groupId: string, name: string) => Promise<void>;
