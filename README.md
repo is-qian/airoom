@@ -9,7 +9,7 @@
 Let one agent write the patch, another test it, and a third review it.<br>
 See the diff beside the conversation and decide what to merge.
 
-**[Download for Linux or macOS](https://github.com/is-qian/airoom/releases/latest)** · [Try the demo](#try-it-without-an-api-key) · [Extensions and hardware design](#extensions-and-hardware-design) · [Remote SSH](docs/guide.md#remote-ssh) · [简体中文](README_zh.md)
+**[Download for Linux or macOS](https://github.com/is-qian/airoom/releases/latest)** · [Try the demo](#try-it-without-an-api-key) · [Pixel Office and Desktop Pet](#pixel-office-and-desktop-pet) · [Extensions and hardware design](#extensions-and-hardware-design) · [Remote SSH](docs/guide.md#remote-ssh) · [简体中文](README_zh.md)
 
 </div>
 
@@ -29,6 +29,20 @@ See the diff beside the conversation and decide what to merge.
 
 The demo simulates handoffs without editing files or running tests. For a real patch, [connect your CLIs or an OpenAI-compatible API](docs/guide.md#connect-your-models) and check each agent’s permissions first.
 
+## Pixel Office and Desktop Pet
+
+Open **Extensions** on the right to install **Pixel Office**, **Desktop Pet** or both. Neither needs a model call. These screenshots use a sample team and simulated messages.
+
+| Pixel Office · Current project | Desktop Pet · Alerts across projects |
+| --- | --- |
+| <img src="docs/screenshots/pixel-office-en.png" width="462" alt="Ivy and Alice speak in separate UI design and code review meetings. Red envelopes mark unread DMs."> | <img src="docs/screenshots/desktop-pet-en.png" width="462" alt="Ginger types on a laptop with an approval badge above one ear and a Show on desktop button below."> |
+
+**Go from a meeting to a DM.** In [Pixel Office](docs/guide.md#extensions-and-the-sidebar), teammates sit together by group and walk into a meeting room when a group task starts. The red envelope beside May means you have an unread message from her. Select May and click **Chat** to reply.
+
+**Switch projects without missing a request.** The cat keeps typing while teammates work across your loaded projects. Turn on **Alerts** and the cat holds up a sign when an approval request or a new message comes in.
+
+[Desktop Pet](https://github.com/is-qian/airoom-plugins/blob/main/extensions/desktop-pet/README.md) requires a Linux x86_64 host with GTK 3. In the local desktop app, click **Show on desktop** to keep the cat in view when you close the sidebar. Browser and SSH clients only show the pet in the panel.
+
 ## Extensions and hardware design
 
 Open **Extensions** on the right to install **Terminal**, **Serial tools** or **Hardware design**. Run commands in the current worktree, read logs from a connected board, or open a KiCad project to review the schematic, PCB and enclosure with your team.
@@ -43,7 +57,7 @@ Open **Extensions** on the right to install **Terminal**, **Serial tools** or **
 
 *Sample conversation with an STM32G431 project. The enclosure view uses simplified component shapes. Check plug dimensions and assembly tolerances before relying on the fit.*
 
-Install online or import a signed archive offline. Each extension updates independently. The workspace host selects Linux x86_64 or Apple Silicon packages. On a Mac, use a release that includes `macos-aarch64` archives. [Hardware runtimes](https://github.com/is-qian/airoom-plugins/blob/main/extensions/hardware/docs/hardware-audit.md#installation-and-verification) install separately. The bundled Backplane editor requires macOS 26 or later. [Installation guide](docs/guide.md#install) · [Plugin source and examples](https://github.com/is-qian/airoom-plugins)
+Install online or import a signed archive offline. Each extension updates independently. The workspace host selects Linux x86_64 or Apple Silicon packages. On a Mac, use a release that includes `macos-aarch64` archives. [Hardware runtimes](https://github.com/is-qian/airoom-plugins/blob/main/extensions/hardware/docs/hardware-audit.md#installation-and-verification) install separately. The bundled Backplane editor requires macOS 26 or later. [Installation guide](docs/guide.md#extensions-and-the-sidebar) · [Plugin source and examples](https://github.com/is-qian/airoom-plugins)
 
 [Link a KiCad design to BMAD](docs/bmad-hardware.md) to match specialists, require independent checks and approve design copies.
 
@@ -73,6 +87,7 @@ Install online or import a signed archive offline. Each extension updates indepe
 ## More ways to work
 
 - **Build a team.** Mix Codex CLI, Claude Code, Antigravity CLI (`agy`), Ollama and OpenAI-compatible APIs. Customize roles, skills, models and reasoning effort per agent where supported.
+- **Save a decision.** Install [Notebook](docs/guide.md#extensions-and-the-sidebar), right-click a message and choose **Add to new note**. Click the source below a note to return to the conversation.
 - **Find a decision.** Search a chat with `Ctrl+F` or `⌘F`, or search across projects. Open two conversations side by side with separate drafts. Paste screenshots and inspect execution traces in DMs.
 - **Debug a device.** Read timestamped traffic in Serial tools. Grant serial access separately for development and testing in BMAD.
 - **Follow work from Feishu or Lark.** Subscribe to updates across projects and use the number in a forwarded message to reply once with `/room 2:9 Share an update`. Send `/bind` to check the current binding. [Set up integrations](docs/guide.md#feishu-and-lark).

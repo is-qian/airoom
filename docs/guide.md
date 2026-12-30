@@ -2,19 +2,9 @@
 
 [Home](../README.md) · [简体中文](guide_zh.md) · [Downloads](https://github.com/is-qian/airoom/releases/latest) · [Changelog](../CHANGELOG.md)
 
-[First task](#your-first-task) · [Models](#connect-your-models) · [Git](#review-a-patch) · [SSH](#remote-ssh) · [Browser](#browser-access) · [Feishu](#feishu-and-lark) · [Build](#build-from-source)
+[First task](#your-first-task) · [Models](#connect-your-models) · [Extensions](#extensions-and-the-sidebar) · [Git](#review-a-patch) · [SSH](#remote-ssh) · [Browser](#browser-access) · [Feishu](#feishu-and-lark) · [Build](#build-from-source)
 
 ## Install
-
-On Linux x86_64 or Apple Silicon, open **Extensions** on the right to install Serial, Terminal or Hardware Design. Each is optional. Select a release with packages for the workspace host or import the original signed archive. Local Apple Silicon uses `macos-aarch64`. A Mac connected to a Linux x86_64 workspace uses `linux-x86_64`. The [hardware runtime guide](https://github.com/is-qian/airoom-plugins/blob/main/extensions/hardware/docs/hardware-audit.md#installation-and-verification) covers macOS 26 and the reduced installation on earlier systems. Plugin versions update independently of the app. Disabling an extension stops its active sessions and discards unsaved previews.
-
-Use plugins with panel API 2. The official collection supports it starting with v1.2.4. Save your work and reinstall any extension marked **Incompatible**. For SSH and web access, update the workspace server as well.
-
-To install a community extension, enter a public GitHub repository URL or `owner/repo` under **Extensions** and select **Find**. Its latest release must provide a signed airoom catalog and compatible archive. Check the publisher key and plugin ID before confirming. Reopen or refresh Extensions to check the original repository for updates. Changes of repository or signing key block upgrades.
-
-For your own generic extension, choose **Install or upgrade from archive** and confirm the original `.tar.gz` file. This also accepts unsigned local builds after explicit approval. Each new build needs a higher version and fresh approval. Plugins can run native code as the host user and access application data. Only install trusted code. Browser and SSH clients install on the connected host and approve panels locally.
-
-On a local Linux x86_64 desktop with GTK 3, open [Desktop Pet](https://github.com/is-qian/airoom-plugins/blob/main/extensions/desktop-pet/README.md) and choose **Show on desktop**. The cat returns on restart while the plugin is enabled and its panel is trusted. Choose **Hide pet** to keep it hidden.
 
 Choose a file from the [release assets](https://github.com/is-qian/airoom/releases/latest). Compare its SHA256 digest with the entry in `SHA256SUMS.txt` for the same release.
 
@@ -54,6 +44,8 @@ Open a new folder and choose **General → BMAD → Feature**. Use the default M
 
 ## Connect your models
 
+Hover over a group name in the employee list and click **＋** to add an employee directly to that group.
+
 Install and sign in to each CLI on the machine that will run the project. Open global settings to configure providers, then use the gear beside an agent to select its provider, model, skills and permissions. Choose a model available to your account. Reasoning levels vary by provider and model.
 
 | Provider | Connection | What to check |
@@ -90,6 +82,28 @@ Click the gauge above the language switcher in the bottom-left corner to open **
 Switch to **Project usage**. Choose a date range and expand an agent or model to see the breakdown for the current project. Each turn counts on its local start date and may include several requests. Input includes cache hits. Mock turns are excluded and estimates appear separately. Costs cover only turns with a reported USD amount. Check your provider for account balances and actual charges.
 
 The upgrade imports only the execution traces still available. Clearing traces keeps the usage records in the project database. The usage table stores no message content or API keys.
+
+## Extensions and the sidebar
+
+Open **Extensions** on the right to install the plugins you need. Before upgrading, save your work, update airoom and restart it. Update the workspace server too if you use SSH or a browser. Only panel API 2 is supported. If a plugin is marked **Incompatible**, uninstall it and install the [latest version](https://github.com/is-qian/airoom-plugins/releases/latest) from Extensions.
+
+- **Arrange the sidebar.** Drag a tool or plugin icon up or down and release it at the blue line. The order survives restarts. Drag the left edge to resize the panel up to 700 pixels. Narrow windows leave more room for chat by limiting the panel width.
+- **Find a teammate.** [Pixel Office](https://github.com/is-qian/airoom-plugins/blob/main/extensions/pixel-office/README.md) seats the current project's team by group. Members enter a meeting room when a group task starts. A red envelope marks an unread DM. Select the person and click **Chat** to reply.
+- **Watch other projects.** Enable **Alerts** in [Desktop Pet](https://github.com/is-qian/airoom-plugins/blob/main/extensions/desktop-pet/README.md) for approvals and unread messages across loaded projects. The plugin requires a Linux x86_64 host with GTK 3. On the local desktop, choose **Show on desktop** to keep the cat visible when you collapse the sidebar. The cat returns on restart while the plugin is enabled and trusted. Choose **Hide pet** to keep it hidden. Browser and SSH clients show the panel only.
+- **Save a decision.** Install [Notebook](https://github.com/is-qian/airoom-plugins/blob/main/extensions/notebook/README.md), right-click a message and choose **Add to new note**. Anyone with access to the project can read saved notes.
+- **Work with devices.** Run commands in **Terminal** and read device logs in **Serial tools**. **Hardware design** needs [separate runtimes](https://github.com/is-qian/airoom-plugins/blob/main/extensions/hardware/docs/hardware-audit.md#installation-and-verification) for KiCad and CAD features.
+
+[See Pixel Office and Desktop Pet](../README.md#pixel-office-and-desktop-pet)
+
+### Install from GitHub or an archive
+
+Choose the package for the workspace host. A local Apple Silicon Mac uses `macos-aarch64`. A Mac connected to a Linux x86_64 host uses `linux-x86_64`. For offline installation, keep the signed archive's original filename.
+
+Save terminal work and hardware drafts before disabling a plugin. Disabling it ends active sessions and discards unsaved previews.
+
+To install a community extension, enter a public GitHub repository URL or `owner/repo` under **Extensions** and select **Find**. Its latest release must provide a signed airoom catalog and compatible archive. Check the publisher key and plugin ID before confirming. Reopen or refresh Extensions to check the original repository for updates. Changes of repository or signing key block upgrades.
+
+For your own generic extension, choose **Install or upgrade from archive** and confirm the original `.tar.gz` file. This also accepts unsigned local builds after explicit approval. Each new build needs a higher version and fresh approval. Plugins can run native code as the host user and access application data. Only install trusted code. Browser and SSH clients install on the connected host and approve panels locally.
 
 ## Review a patch
 
