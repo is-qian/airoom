@@ -267,20 +267,23 @@ pub fn build_repo_info(workspace_root: &Path, room: Option<&Room>) -> GitRepoInf
 }
 
 fn parse_numstat_map(dir: &Path, cached: bool) -> HashMap<String, (usize, usize)> {
-    let mut map = HashMap::new();
     let args: &[&str] = if cached {
         &["diff", "--cached", "--numstat", "-z"]
     } else {
         &["diff", "--numstat", "-z"]
     };
     let Ok(out) = run_git(dir, args) else {
-        return map;
+        return HashMap::new();
     };
     if !out.status.success() {
-        return map;
+        return HashMap::new();
     }
     let raw = String::from_utf8_lossy(&out.stdout);
-    let mut fields = raw.split_terminator('\0');
+    parse_numstat(raw.split_terminator('\0'))
+}
+
+fn parse_numstat<'a>(mut fields: impl Iterator<Item = &'a str>) -> HashMap<String, (usize, usize)> {
+    let mut map = HashMap::new();
     while let Some(line) = fields.next() {
         let mut parts = line.splitn(3, '\t');
         let Some(add_str) = parts.next() else {
@@ -559,8 +562,9 @@ fn parse_unified_diff(raw: &str) -> (bool, bool, Vec<GitDiffLine>) {
             truncated = true;
             break;
         }
-        if raw_line.starts_with("Binary files ") || raw_line == "GIT binary patch" {
-            is_binary = true;
+        let binary = raw_line.starts_with("Binary files ") || raw_line == "GIT binary patch";
+        if binary || raw_line.starts_with("old mode ") || raw_line.starts_with("new mode ") {
+            is_binary |= binary;
             lines.push(GitDiffLine {
                 kind: "meta".to_string(),
                 old_line: None,
@@ -748,18 +752,22 @@ fn diff_file(effective: &Path, file_path: &str, staged: Option<bool>) -> Result<
         args.push(old);
     }
     let raw_bytes = read_git_prefix(effective, "diff", &args)?;
+    Ok(parsed_diff(rel_str, file_status, &raw_bytes))
+}
+
+fn parsed_diff(path: String, status: String, raw_bytes: &[u8]) -> GitDiffFile {
     let byte_truncated = raw_bytes.len() > MAX_DIFF_BYTES;
     let slice = &raw_bytes[..raw_bytes.len().min(MAX_DIFF_BYTES)];
     let raw_str = String::from_utf8_lossy(slice);
     let (is_binary, line_truncated, lines) = parse_unified_diff(&raw_str);
 
-    Ok(GitDiffFile {
-        path: rel_str,
-        status: file_status,
+    GitDiffFile {
+        path,
+        status,
         is_binary,
         truncated: byte_truncated || line_truncated,
         lines,
-    })
+    }
 }
 
 pub fn commit_room_changes(effective_path: &Path, message: &str) -> Result<String> {

@@ -8,6 +8,8 @@ pub enum GitAction {
     Repositories,
     Status,
     History { offset: u32, head: Option<String> },
+    CommitFiles { hash: String },
+    CommitDiff { hash: String, path: String },
     Diff { path: String, staged: bool },
     Stage { paths: Vec<String> },
     Unstage { paths: Vec<String> },
@@ -23,6 +25,7 @@ pub enum GitResult {
     Repositories(Vec<String>),
     Status(GitStatusResponse),
     History(GitHistory),
+    CommitFiles(GitCommitFiles),
     Diff(GitDiffFile),
     Output(String),
 }
@@ -113,6 +116,109 @@ fn history(dir: &Path, offset: u32, expected_head: Option<&str>) -> Result<GitHi
     Ok(page)
 }
 
+#[derive(Serialize)]
+pub struct GitCommitFiles {
+    files: Vec<GitCommitFile>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct GitCommitFile {
+    path: String,
+    old_path: Option<String>,
+    status: String,
+    additions: usize,
+    deletions: usize,
+}
+
+const TREE_ARGS: &[&str] = &[
+    "--root",
+    "--diff-merges=first-parent",
+    "--no-commit-id",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "-r",
+    "-M",
+];
+
+fn commit_files(dir: &Path, hash: &str, with_stats: bool) -> Result<GitCommitFiles> {
+    if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AiRoomError::InvalidInput("Invalid Git commit hash".into()));
+    }
+    let mut args = TREE_ARGS.to_vec();
+    args.extend(["--raw", "--abbrev=7", "-z"]);
+    if with_stats {
+        args.push("--numstat");
+    }
+    args.extend([hash, "--"]);
+    let bytes = read_git_prefix(dir, "diff-tree", &args)?;
+    let truncated = bytes.len() > MAX_DIFF_BYTES;
+    let raw = String::from_utf8_lossy(&bytes);
+    // Git emits all raw records first, followed by numstat. Ignore any partial last field.
+    let mut fields = raw
+        .split_inclusive('\0')
+        .filter_map(|s| s.strip_suffix('\0'))
+        .peekable();
+    let mut files = Vec::new();
+    while fields.peek().is_some_and(|s| s.starts_with(':')) {
+        let header = fields.next().unwrap();
+        let code = header
+            .rsplit(' ')
+            .next()
+            .and_then(|s| s.chars().next())
+            .unwrap_or('M');
+        let Some(first) = fields.next() else { break };
+        let (old_path, path) = if matches!(code, 'R' | 'C') {
+            let Some(new) = fields.next() else { break };
+            (Some(first.to_owned()), new)
+        } else {
+            (None, first)
+        };
+        files.push(GitCommitFile {
+            path: path.into(),
+            old_path,
+            status: map_porcelain_status(code, ' '),
+            additions: 0,
+            deletions: 0,
+        });
+    }
+    if with_stats {
+        let stats = parse_numstat(fields);
+        for file in &mut files {
+            if let Some(&(added, deleted)) = stats.get(&file.path) {
+                file.additions = added;
+                file.deletions = deleted;
+            }
+        }
+    }
+    Ok(GitCommitFiles { files, truncated })
+}
+
+fn commit_diff(dir: &Path, hash: &str, path: &str) -> Result<GitDiffFile> {
+    validate_relative_repo_path(path)?;
+    // Resolve renames from the commit itself, even if both paths have since disappeared.
+    let file = commit_files(dir, hash, false)?
+        .files
+        .into_iter()
+        .find(|file| file.path == path)
+        .ok_or_else(|| AiRoomError::InvalidInput("File not changed in this commit".into()))?;
+    let mut args = TREE_ARGS.to_vec();
+    // A path can also match a directory on the other side of the change.
+    match file.status.as_str() {
+        "added" => args.extend(["--no-renames", "--diff-filter=A"]),
+        "deleted" => args.extend(["--no-renames", "--diff-filter=D"]),
+        "renamed" => args.push("--diff-filter=R"),
+        _ => {}
+    }
+    args.extend(["-U3", "--submodule=short", hash, "--", path]);
+    if let Some(old) = file.old_path.as_deref() {
+        args.push(old);
+    }
+    let bytes = read_git_prefix(dir, "diff-tree", &args)?;
+    Ok(parsed_diff(file.path, file.status, &bytes))
+}
+
 fn is_repo(dir: &Path) -> bool {
     dir.join(".git").exists()
         && git_repo_root(dir)
@@ -196,6 +302,12 @@ pub fn execute(
         }
         GitAction::History { offset, head } => {
             return history(&dir, offset, head.as_deref()).map(GitResult::History);
+        }
+        GitAction::CommitFiles { hash } => {
+            return commit_files(&dir, &hash, true).map(GitResult::CommitFiles);
+        }
+        GitAction::CommitDiff { hash, path } => {
+            return commit_diff(&dir, &hash, &path).map(GitResult::Diff);
         }
         GitAction::Diff { path, staged } => {
             return diff_file(&dir, &path, Some(staged)).map(GitResult::Diff);
@@ -424,6 +536,127 @@ mod tests {
         let more = history(&dir, 1, Some(&page.commits[0].hash)).unwrap();
         assert_eq!(more.commits[0].message, "base");
         assert!(!more.has_more);
+    }
+
+    #[test]
+    fn commit_details_show_only_the_selected_revision_and_literal_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("nested");
+        init(&dir);
+        let name = "文 件[1]\t.txt";
+        fs::write(dir.join(name), "first\nold\n").unwrap();
+        fs::write(dir.join("文 件1\t.txt"), "other\n").unwrap();
+        git(&dir, &["add", "."]);
+        commit(&dir, "base");
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        fs::write(dir.join(name), "first\nnew\n").unwrap();
+        fs::remove_file(dir.join("文 件1\t.txt")).unwrap();
+        git(&dir, &["add", "-A"]);
+        commit(&dir, "update");
+        let hash = git(&dir, &["rev-parse", "HEAD"]);
+        fs::write(dir.join(name), "staged").unwrap();
+        git(&dir, &["add", "."]);
+        fs::write(dir.join(name), "working").unwrap();
+
+        let files = commit_files(&dir, &base, true).unwrap().files;
+        assert!(files.iter().all(|f| f.status == "added"));
+        assert_eq!(commit_diff(&dir, &base, name).unwrap().lines.len(), 3);
+        let action = CommitFiles { hash: hash.clone() };
+        let GitResult::CommitFiles(list) = execute(root, None, "nested", action).unwrap() else {
+            panic!("Expected file list");
+        };
+        assert_eq!(list.files.len(), 2);
+        let deleted = list.files.iter().find(|f| f.status == "deleted").unwrap();
+        assert_eq!(deleted.deletions, 1);
+        assert_eq!(
+            commit_diff(&dir, &hash, &deleted.path).unwrap().lines[1].content,
+            "other"
+        );
+        let modified = list.files.iter().find(|f| f.path == name).unwrap();
+        assert_eq!((modified.additions, modified.deletions), (1, 1));
+        let action = CommitDiff {
+            hash: hash.clone(),
+            path: name.into(),
+        };
+        let GitResult::Diff(diff) = execute(root, None, "nested", action).unwrap() else {
+            panic!("Expected diff");
+        };
+        assert_eq!(diff.lines.len(), 4);
+        assert_eq!(diff.lines[2].old_line, Some(2));
+        assert_eq!(diff.lines[2].content, "old");
+        assert_eq!(diff.lines[3].new_line, Some(2));
+        assert_eq!(diff.lines[3].content, "new");
+        assert!(commit_files(&dir, "--all", true).is_err());
+        assert!(commit_diff(&dir, &hash, "../outside").is_err());
+        assert!(commit_diff(&dir, &hash, "unknown").is_err());
+    }
+
+    #[test]
+    fn merge_diff_uses_first_parent_and_follows_renames() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        init(dir);
+        fs::write(dir.join("before"), "keep this line\nold\n").unwrap();
+        git(dir, &["add", "."]);
+        commit(dir, "base");
+        git(dir, &["switch", "-c", "feature"]);
+        git(dir, &["mv", "before", "after"]);
+        fs::write(dir.join("after"), "keep this line\nnew\n").unwrap();
+        git(dir, &["commit", "-am", "rename"]);
+        git(dir, &["switch", "main"]);
+        fs::write(dir.join("main-only"), "main").unwrap();
+        git(dir, &["add", "."]);
+        commit(dir, "main");
+        git(dir, &["merge", "--no-edit", "feature"]);
+        let hash = git(dir, &["rev-parse", "HEAD"]);
+        let files = commit_files(dir, &hash, true).unwrap().files;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].old_path.as_deref(), Some("before"));
+        assert_eq!(files[0].path, "after");
+        assert_eq!(files[0].status, "renamed");
+        assert_eq!((files[0].additions, files[0].deletions), (1, 1));
+        let diff = commit_diff(dir, &hash, "after").unwrap();
+        assert_eq!(diff.lines[1].kind, "context");
+        assert_eq!(diff.lines[2].content, "old");
+        assert_eq!(diff.lines[3].content, "new");
+    }
+
+    #[test]
+    fn file_replaced_by_directory_excludes_child_patches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        init(dir);
+        let path = dir.join("entry");
+        fs::write(&path, "original\n").unwrap();
+        git(dir, &["add", "."]);
+        commit(dir, "base");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("child"), "different\n").unwrap();
+        git(dir, &["add", "-A"]);
+        commit(dir, "replace");
+        let hash = git(dir, &["rev-parse", "HEAD"]);
+        let diff = commit_diff(dir, &hash, "entry").unwrap();
+        assert_eq!(diff.lines.len(), 2);
+        assert_eq!(diff.lines[1].content, "original");
+    }
+
+    #[test]
+    fn commit_previews_handle_empty_binary_and_large_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        init(dir);
+        git(dir, &["commit", "--allow-empty", "-m", "empty"]);
+        let hash = git(dir, &["rev-parse", "HEAD"]);
+        assert!(commit_files(dir, &hash, true).unwrap().files.is_empty());
+        fs::write(dir.join("image"), b"\0abc").unwrap();
+        fs::write(dir.join("large"), "x".repeat(MAX_DIFF_BYTES + 1)).unwrap();
+        git(dir, &["add", "."]);
+        commit(dir, "files");
+        let hash = git(dir, &["rev-parse", "HEAD"]);
+        assert!(commit_diff(dir, &hash, "image").unwrap().is_binary);
+        assert!(commit_diff(dir, &hash, "large").unwrap().truncated);
     }
 
     #[test]
