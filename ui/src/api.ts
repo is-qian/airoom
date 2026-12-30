@@ -20,6 +20,7 @@ import type {
   FeishuStatus,
   GitAction,
   GitDiffFile,
+  GitHistory,
   GitMergeResult,
   GitStatusResponse,
   GlobalConfig,
@@ -587,6 +588,7 @@ export const api = {
 
   gitPanel: (workspaceId: string, roomId: string | null, repo: string) => {
     const run = <T,>(request: GitAction | { action: 'repositories' | 'status' }
+      | { action: 'history'; offset: number; head: string | null }
       | { action: 'diff'; path: string; staged: boolean }) =>
       isTauriEnv()
         ? invoke<T>('git_action', { workspaceId, roomId, repo, request })
@@ -597,6 +599,7 @@ export const api = {
     return {
       repositories: () => run<string[]>({ action: 'repositories' }),
       status: () => run<GitStatusResponse>({ action: 'status' }),
+      history: (offset: number, head: string | null) => run<GitHistory>({ action: 'history', offset, head }),
       diff: (path: string, staged: boolean) => run<GitDiffFile>({ action: 'diff', path, staged }),
       execute: (request: GitAction) => run<string>(request),
     };

@@ -310,6 +310,20 @@ export type GitAction =
   | { action: 'pull' | 'push' }
   | { action: 'switch'; branch: string; remote: boolean };
 
+export interface GitCommit {
+  hash: string;
+  author: string;
+  committed_at: string;
+  message: string;
+}
+
+export interface GitHistory {
+  branch: string | null;
+  offset: number;
+  commits: GitCommit[];
+  has_more: boolean;
+}
+
 export interface GitRepoInfo {
   is_git_repo: boolean;
   repo_root: string | null;

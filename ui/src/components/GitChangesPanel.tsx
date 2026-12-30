@@ -10,6 +10,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitMerge,
+  History,
   LoaderCircle,
   MessageSquarePlus,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { GitHistoryPanel } from './GitHistoryPanel';
 import { getT, type Lang } from '../i18n';
 import type {
   Agent,
@@ -100,6 +102,7 @@ function RepositoryPicker(props: GitChangesPanelProps) {
   const [scanning, setScanning] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const repoPath = repositories.includes(selected) ? selected : repositories[0];
 
   useEffect(() => {
@@ -132,8 +135,19 @@ function RepositoryPicker(props: GitChangesPanelProps) {
         </button>
       </div>
       {error && <div role="alert" className="p-2 text-xs break-all text-rose-300">{error}</div>}
+      {repoPath && (
+        <div className="flex shrink-0 gap-1 mx-2.5 my-2 p-0.5 rounded-lg bg-slate-900 text-[11px]">
+          {([[false, FileCode2, t.gitWorkingTree], [true, History, t.gitHistory]] as const).map(([history, Icon, label]) => (
+            <button key={label} type="button" aria-pressed={showHistory === history} disabled={busy}
+              onClick={() => setShowHistory(history)}
+              className="flex flex-1 items-center justify-center gap-1.5 py-1 rounded-md text-slate-400 cursor-pointer hover:text-slate-200 aria-pressed:text-violet-200 aria-pressed:bg-violet-500/20 disabled:opacity-50">
+              <Icon className="w-3.5 h-3.5" />{label}
+            </button>
+          ))}
+        </div>
+      )}
       {repoPath ? (
-        <RepositoryChanges key={repoPath} {...props} repoPath={repoPath}
+        <RepositoryChanges key={repoPath} {...props} repoPath={repoPath} showHistory={showHistory}
           refreshSignal={props.refreshSignal + scan} onBusy={setBusy} />
       ) : !scanning && !error && <div className="p-3 text-xs text-slate-400">{t.gitNoRepo}</div>}
     </>
@@ -142,9 +156,11 @@ function RepositoryPicker(props: GitChangesPanelProps) {
 
 const RepositoryChanges: React.FC<GitChangesPanelProps & {
   repoPath: string;
+  showHistory: boolean;
   onBusy: (busy: boolean) => void;
 }> = ({
   repoPath,
+  showHistory,
   onBusy,
   lang,
   workspaceId,
@@ -227,8 +243,8 @@ const RepositoryChanges: React.FC<GitChangesPanelProps & {
   }, [git]);
 
   useEffect(() => {
-    if (active) void loadStatus();
-  }, [active, refreshSignal, loadStatus]);
+    if (active && !showHistory) void loadStatus();
+  }, [active, showHistory, refreshSignal, loadStatus]);
 
   useEffect(() => {
     let ignore = false;
@@ -395,6 +411,10 @@ const RepositoryChanges: React.FC<GitChangesPanelProps & {
     if (annotations.length === 0) return;
     onInsertFeedback(buildPayload());
   };
+
+  if (showHistory) {
+    return <GitHistoryPanel git={git} lang={lang} refreshSignal={refreshSignal} />;
+  }
 
   if (pendingStage) {
     return (

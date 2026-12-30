@@ -500,6 +500,13 @@ export interface TranslationMessages {
   stopBtn: string;
   stopBtnTitle: string;
   gitChangesTab: string;
+  gitWorkingTree: string;
+  gitHistory: string;
+  gitNoCommits: string;
+  gitOlderCommits: string;
+  gitEmptyMessage: string;
+  gitCopyHash: string;
+  gitCopyFailed: string;
   gitRepository: string;
   gitRoot: string;
   gitNoRepo: string;
