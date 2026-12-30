@@ -11,8 +11,7 @@
   import { RightPanel } from '../src/components/RightPanel';
   import { PanelEvents } from '../src/panelSessions';
   import { routePanelEvent } from '../src/panelServices';
-  import { normalizePanel } from '../src/legacyPanels';
-  import { fixture } from './panelFixtures';
+  import { fixture, loadFixture } from './panelFixtures';
   import '../src/index.css';
 
   const host = document.querySelector('main');
@@ -20,9 +19,7 @@
   const output = document.querySelector('output');
   const check = (ok, message) => { if (!ok) throw Error(message); };
   const pause = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  const legacy = new URLSearchParams(location.search).has('legacy');
   const ids = ['serial', 'terminal', 'hardware', 'pixel-office', 'desktop-pet', 'notebook'];
-  if (legacy) ids.pop();
   const items = ids.map(id => ({ id, generation: 'test' }));
   const events = new PanelEvents();
   const calls = [];
@@ -38,8 +35,19 @@
     hardwareQuery: async () => ({ projects: [] }),
   });
   try {
+    for (const version of [undefined, null, 1, '2', 3]) {
+      const script = 'globalThis.obsoletePanelRan = true; export function Panel() {}';
+      const error = await loadFixture('obsolete', script, version).then(() => null, String);
+      check(error?.includes('Panel API 2 required') && !globalThis.obsoletePanelRan, 'unsupported API executed');
+    }
     const loaded = {};
-    for (const item of items) loaded[item.id] = normalizePanel(item, await fixture((legacy ? "legacy-" : "") + item.id));
+    for (const { id } of items) {
+      loaded[id] = await fixture(id);
+      check(typeof loaded[id].Panel === 'function', id + ' missing Panel');
+      check(!['SerialPanel', 'ProjectTerminal', 'HardwarePanel', 'hardwareTargets', 'deliveryPrompt']
+        .some(key => key in loaded[id]), id + ' exposes obsolete exports');
+    }
+    check(!('api' in globalThis.__airoomSdk), 'obsolete host API exposed');
     const extensions = { items, loaded, events };
     const project = { agents: [], rooms: [], pending_approvals: [], workspace: { id: 'a' } };
     const activity = { work: {}, unread: {}, project, statuses: {}, tasks: 0, errors: 0 };

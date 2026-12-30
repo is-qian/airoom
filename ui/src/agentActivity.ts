@@ -1,5 +1,4 @@
 import type { AgentActivity, RuntimeEvent, WorkspaceActivity } from './types';
-import type { Mood } from './roomActivity';
 
 type ActivityEvent = Extract<RuntimeEvent, {
   type: 'agent_status_changed' | 'approval_requested' | 'approval_resolved';
@@ -39,18 +38,6 @@ function updateTurns(turns: AgentActivity[], ev: Extract<ActivityEvent, { type: 
 }
 
 export type ActiveWork = Record<string, { agent_activity: AgentActivity[]; pending_ids: string[] }>;
-
-export function petActivity(work: ActiveWork) {
-  let busy = false;
-  let waiting = 0;
-  for (const { agent_activity, pending_ids } of Object.values(work)) {
-    waiting += pending_ids.length;
-    if (agent_activity.some(({ status }) => status !== 'idle' && status !== 'error' &&
-      (status !== 'waiting_approval' || !pending_ids.length))) busy = true;
-  }
-  const mood: Mood = busy ? 'busy' : waiting ? 'waiting' : 'idle';
-  return { mood, waiting };
-}
 
 type WorkUpdate =
   | { id: string; event: ActivityEvent }

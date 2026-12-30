@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ActivitySync, WorkSync, applyActivityEvent, petActivity, summarizeActivity } from '../src/agentActivity.ts';
+import { ActivitySync, WorkSync, applyActivityEvent, summarizeActivity } from '../src/agentActivity.ts';
 
 const empty = { pending_approvals: [], agent_activity: [] };
 const event = (trace_id, status, room_id = 'dm') => ({
@@ -71,36 +71,40 @@ test('switching to an idle workspace leaves a background conversation working', 
   const sync = new WorkSync();
   const first = applyActivityEvent(empty, event('one', 'thinking', 'group'));
   sync.seed('project', first);
-  assert.equal(petActivity(sync.seed('other', empty)).mood, 'busy');
+  assert.deepEqual(sync.seed('other', empty).project.agent_activity, first.agent_activity);
   await sync.restore(async () => ({ project: { agent_activity: first.agent_activity, pending_ids: [] } }));
-  assert.equal(petActivity(sync.seed('project', empty)).mood, 'busy');
-  assert.equal(petActivity(sync.record({ id: 'project', event: event('one', 'idle', 'group') })).mood, 'idle');
+  assert.deepEqual(sync.seed('project', empty).project.agent_activity, first.agent_activity);
+  assert.deepEqual(sync.record({ id: 'project', event: event('one', 'idle', 'group') }), {});
 });
 
-test('the pet works until the last turn ends across agents, rooms and workspaces', () => {
+test('activity tracks each turn across agents, rooms and workspaces', () => {
   const sync = new WorkSync();
   const status = (id, trace, state, room, agent) =>
-    petActivity(sync.record({ id, event: { ...event(trace, state, room), workspace_id: id, agent_id: agent } })).mood;
-  assert.equal(status('a', '1', 'thinking', 'dm', 'x'), 'busy');
+    Object.keys(sync.record({ id, event: { ...event(trace, state, room), workspace_id: id, agent_id: agent } }));
+  assert.deepEqual(status('a', '1', 'thinking', 'dm', 'x'), ['a']);
   status('a', '2', 'thinking', 'group', 'y');
   status('b', '1', 'thinking', 'dm', 'x');
-  assert.equal(status('a', '1', 'idle', 'dm', 'x'), 'busy');
-  assert.equal(status('a', '2', 'error', 'group', 'y'), 'busy');
-  assert.equal(status('a', '1', 'idle', 'dm', 'x'), 'busy');
-  assert.equal(status('b', '1', 'idle', 'dm', 'x'), 'idle');
+  assert.deepEqual(status('a', '1', 'idle', 'dm', 'x'), ['a', 'b']);
+  assert.deepEqual(status('a', '2', 'error', 'group', 'y'), ['b']);
+  assert.deepEqual(status('a', '1', 'idle', 'dm', 'x'), ['b']);
+  assert.deepEqual(status('b', '1', 'idle', 'dm', 'x'), []);
 });
 
-test('working wins over approval while the badge stays visible', () => {
+test('approvals are deduplicated independently of running turns', () => {
   const sync = new WorkSync();
-  const record = event => petActivity(sync.record({ id: 'project', event }));
+  const record = event => sync.record({ id: 'project', event }).project;
   const request = { type: 'approval_requested', approval: { id: 'req' } };
   record(request);
   record(request);
   record(event('a', 'waiting_approval'));
-  assert.deepEqual(record(event('b', 'thinking', 'group')), { mood: 'busy', waiting: 1 });
-  assert.deepEqual(record(event('b', 'idle', 'group')), { mood: 'waiting', waiting: 1 });
-  assert.deepEqual(record({ type: 'approval_resolved', approval_id: 'req' }), { mood: 'busy', waiting: 0 });
-  assert.equal(record(event('a', 'idle')).mood, 'idle');
+  const both = record(event('b', 'thinking', 'group'));
+  assert.deepEqual(both.pending_ids, ['req']);
+  assert.equal(both.agent_activity.length, 2);
+  assert.deepEqual(record(event('b', 'idle', 'group')).pending_ids, ['req']);
+  const resolved = record({ type: 'approval_resolved', approval_id: 'req' });
+  assert.deepEqual(resolved.pending_ids, []);
+  assert.equal(resolved.agent_activity.length, 1);
+  assert.equal(record(event('a', 'idle')), undefined);
 });
 
 test('reconnect replays starts, stops and project removal over the global snapshot', async () => {
@@ -112,11 +116,11 @@ test('reconnect replays starts, stops and project removal over the global snapsh
   sync.record({ id: 'c', event: event('new', 'thinking') });
   const work = await read;
   assert.deepEqual(Object.keys(work), ['c']);
-  assert.equal(petActivity(work).mood, 'busy');
+  assert.equal(work.c.agent_activity[0].trace_id, 'new');
   await assert.rejects(sync.restore(async () => { throw new Error('offline'); }));
-  assert.equal(petActivity(sync.seed('a', empty)).mood, 'busy');
+  assert.deepEqual(sync.seed('a', empty), work);
   const old = sync.restore(async () => ({ a: stale }));
   const fresh = sync.restore(async () => ({}));
   assert.equal(await old, undefined);
-  assert.equal(petActivity(await fresh).mood, 'idle');
+  assert.deepEqual(await fresh, {});
 });

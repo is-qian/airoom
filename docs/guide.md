@@ -8,6 +8,8 @@
 
 On Linux x86_64 or Apple Silicon, open **Extensions** on the right to install Serial, Terminal or Hardware Design. Each is optional. Select a release with packages for the workspace host or import the original signed archive. Local Apple Silicon uses `macos-aarch64`. A Mac connected to a Linux x86_64 workspace uses `linux-x86_64`. The [hardware runtime guide](https://github.com/is-qian/airoom-plugins/blob/main/extensions/hardware/docs/hardware-audit.md#installation-and-verification) covers macOS 26 and the reduced installation on earlier systems. Plugin versions update independently of the app. Disabling an extension stops its active sessions and discards unsaved previews.
 
+Use plugins with panel API 2. The official collection supports it starting with v1.2.4. Save your work and reinstall any extension marked **Incompatible**. For SSH and web access, update the workspace server as well.
+
 To install a community extension, enter a public GitHub repository URL or `owner/repo` under **Extensions** and select **Find**. Its latest release must provide a signed airoom catalog and compatible archive. Check the publisher key and plugin ID before confirming. Reopen or refresh Extensions to check the original repository for updates. Changes of repository or signing key block upgrades.
 
 For your own generic extension, choose **Install or upgrade from archive** and confirm the original `.tar.gz` file. This also accepts unsigned local builds after explicit approval. Each new build needs a higher version and fresh approval. Plugins can run native code as the host user and access application data. Only install trusted code. Browser and SSH clients install on the connected host and approve panels locally.

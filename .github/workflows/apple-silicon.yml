@@ -54,16 +54,9 @@ jobs:
         working-directory: plugins
         run: |
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-          if [[ -x ./plugin ]]; then
-            npm ci
-            ./plugin pack --all
-            bash extensions/hardware/scripts/install-hardware-macos.sh
-          else
-            npm --prefix ui ci
-            bash scripts/build-plugins.sh
-            python3 scripts/check-packages.py
-            bash scripts/install-hardware-macos.sh
-          fi
+          npm ci
+          ./plugin pack --all
+          bash extensions/hardware/scripts/install-hardware-macos.sh
       - name: Verify isolated upgrades, BMAD, serial and terminal
         if: inputs.plugins_ref != ''
         run: bash scripts/test-macos-extensions.sh plugins

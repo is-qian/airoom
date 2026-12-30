@@ -8,6 +8,11 @@ const form = {
   flow: 'feature', goal: 'Design', criteria: ['ERC'], members: ['a','a','b','c','d'], auto_fix_limit: 0,
 };
 const checks = ['ERC','DRC','CubeMX','Batch','Assembly','Simulation'];
+const workflow = { inputs: { power: 'Power', firmware: 'CubeMX', i2c: 'I2C', mosfet: 'MOSFET' } };
+const team = {
+  analyze: ['architecture-design'], design: ['hardware-architecture'], build: ['kicad-schematic'],
+  test: ['independent-testing'], review: ['hardware-review'],
+};
 const agent = (id, ...skill_ids) => ({
   id, name: id, role: id, provider_id: 'local', can_use_fs: true, can_use_serial: true, skill_ids,
 });
@@ -17,7 +22,7 @@ test('opt-in and matching never implicitly authorize a serial port or a proposal
     agent('a', 'architecture-design'), agent('b', 'kicad-schematic'),
     agent('c', 'independent-testing'), agent('d', 'hardware-review'), agent('e','hardware-architecture'),
   ];
-  const next = recommendTeam(linkDesign(form, checks), members, { local: 'open_ai_compatible' });
+  const next = recommendTeam(linkDesign(form, checks, 'hardware', ['ERC', 'DRC']), members, { local: 'open_ai_compatible' }, { workflow }, team);
   assert.deepEqual(next.members, ['a','e','b','c','d']);
   assert.deepEqual(serialSettings(next, members, ['local']), { build_serial: false, test_serial: false });
   assert.equal(serialSettings({ ...next, test_serial: undefined }, members, ['local']).test_serial, false);
@@ -37,7 +42,7 @@ test('the report prioritizes selected errors without altering the evidence', () 
 });
 
 test('missing project, unavailable checks, stale JSON and reusing a factory batch fail validation', () => {
-  const empty = linkDesign(form, checks).extension;
+  const empty = linkDesign(form, checks, 'hardware', ['ERC', 'DRC']).extension;
   assert.equal(validLink(empty, checks), false);
   const link = { ...empty, path: 'board.kicad_pro', revision: 'rev' };
   assert.equal(validLink(link, checks), true);
@@ -59,7 +64,8 @@ test('CubeMX snapshot keeps selected fields and mapping only', () => {
   assert.doesNotMatch(inputs, /ProjectManager|Speed/);
   assert.throws(() => firmwareSnapshot('Mcu.Name=XYZ', ''));
   const link = { path: 'board.kicad_pro', revision: 'rev', checks: ['CubeMX'], inputs };
-  assert.equal(validLink(link, checks), true);
+  assert.equal(validLink(link, checks), false);
+  assert.equal(validLink(link, checks, { workflow }), true);
   assert.equal(validLink(link, ['ERC','DRC']), false);
 });
 
@@ -73,7 +79,7 @@ test('manual preferences are namespaced, reversible and preserve unrelated bindi
 });
 
 test('editing uses the approved copy while preserving the original task and unlinked specs', () => {
-  const spec = linkDesign(form, checks);
+  const spec = linkDesign(form, checks, 'hardware', ['ERC', 'DRC']);
   const extension_state = { path: 'copy/Board.kicad_pro', revision: 'new' };
   const draft = currentDesign({ spec, extension_state });
   assert.equal(draft.extension.path, extension_state.path);
@@ -83,15 +89,15 @@ test('editing uses the approved copy while preserving the original task and unli
 });
 
 test('linked tasks match compatible providers, file access and scoped previews', () => {
-  const spec = linkDesign(form, checks);
+  const spec = linkDesign(form, checks, 'hardware', ['ERC', 'DRC']);
   spec.extension.propose = true;
   const kinds = { local: 'codex_cli', agy: 'agy_cli', other: 'claude_cli' };
   const incompatible = { ...agent('x', 'kicad-schematic'), provider_id: 'agy' };
   const claude = { ...agent('y', 'kicad-schematic'), provider_id: 'other' };
   const planner = { ...agent('p', 'architecture-design'), can_use_fs: false };
   const people = [incompatible, claude, planner, agent('b'), agent('c','independent-testing'), agent('d','hardware-review')];
-  assert.equal(recommendTeam(spec, people, kinds).members[2], 'b');
-  assert.equal(recommendTeam(spec, people, kinds, { scopedMcp: true }).members[2], 'y');
+  assert.equal(recommendTeam(spec, people, kinds, {}, team).members[2], 'b');
+  assert.equal(recommendTeam(spec, people, kinds, { scopedMcp: true }, team).members[2], 'y');
   assert.equal(recommendTeam(spec, [incompatible], kinds).members[2], '');
   assert.equal(eligibleMember(planner, 'design', kinds, spec.extension), true);
   assert.equal(eligibleMember(planner, 'review', kinds, spec.extension), false);
@@ -101,7 +107,7 @@ test('linked tasks match compatible providers, file access and scoped previews',
 });
 
 test('shared supply data is scoped to declared checks and can outlive CubeMX removal', () => {
-  const profile = { sharedInputs: { power: ['I2C', 'MOSFET'] } };
+  const profile = { workflow, sharedInputs: { power: ['I2C', 'MOSFET'] } };
   const rail = '{"power":{"VDD33":{"volts":3.3}}}';
   for (const name of ['I2C', 'MOSFET']) {
     const link = { path: 'test.kicad_pro', revision: 'rev', checks: [name], inputs: rail };

@@ -22,10 +22,22 @@
   const jobs = [];
   const request = (...args) => new Promise((resolve, reject) => jobs.push({ args, resolve, reject }));
   const agents = [1, 2, 3, 4].map(id => ({ id, name: 'Agent ' + id, can_use_serial: true }));
-  const { SerialPanel, panelStyles, workspaceExtension } = await fixture('serial');
+  const serial = await fixture('serial');
   let current;
-  const Panel = () => createElement(SerialPanel, current);
-  const extensions = { loaded: { serial: { Panel, panelStyles, workspaceExtension } },
+  const events = new PanelEvents();
+  const session = events.session('serial', null, () => true, async (method, args) => {
+    switch (method) {
+      case 'ports': return current;
+      case 'status': return current.serialStatus ?? null;
+      case 'open':
+      case 'monitor': return request(...args, method === 'monitor');
+      case 'close':
+      case 'stop': return request(...args);
+      default: throw Error(method);
+    }
+  }, () => {}, false).session;
+  const Panel = props => createElement(serial.Panel, { ...props, session, workspaceId: current.workspaceId });
+  const extensions = { loaded: { serial: { ...serial, Panel } },
     items: [{ id: 'serial', generation: 'test' }], events: new PanelEvents() };
   const base = {
     extensions,
@@ -34,7 +46,7 @@
     workspaces: [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }],
     serialPorts: [{ port_name: 'SIM1' }, { port_name: 'SIM2' }],
     agents, room: { member_ids: agents.map(a => a.id) },
-    monitorSupported: true, onOpenPort: request, onClosePort: request,
+    monitorSupported: true,
   };
   const monitor = {
     workspace_id: 'a', session_id: 'session', connected: true, virtual_port: 'PTY',
@@ -53,6 +65,7 @@
     host.style.height = height + 'px';
     current = { ...base, ...props };
     flushSync(() => root.render(createElement(RightPanel, { ...current, workspaceId: null })));
+    events.emit('', null, 'reconnect');
     await frame();
   }
 

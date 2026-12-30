@@ -27,37 +27,18 @@ fn invalid(detail: &str) -> AiRoomError {
     AiRoomError::InvalidInput(detail.into())
 }
 
-fn legacy_files(id: &str) -> Result<Vec<String>> {
-    if !valid_id(id) {
-        return Err(invalid("Unknown extension"));
-    }
-    let mut names = vec![
-        "panel.js".into(),
-        format!("airoom-plugin-{id}{}", std::env::consts::EXE_SUFFIX),
-    ];
-    if id == "hardware" {
-        names.extend([
-            "skills.json".into(),
-            "tool.json".into(),
-            "Backplane-LICENSE".into(),
-        ]);
-        names.extend(
-            ["airoom-kedit", "airoom-gerber", "airoom-hardware-mcp"]
-                .map(|n| format!("{n}{}", std::env::consts::EXE_SUFFIX)),
-        );
-    }
-    Ok(names)
-}
-
 fn files(id: &str, meta: &Value) -> Result<Vec<String>> {
-    let Some(assets) = meta.get("packageAssets") else {
-        return legacy_files(id);
-    };
+    if meta["panelApi"] != 2 {
+        return Err(invalid(
+            "Unsupported panel API. Install a panel API 2 package",
+        ));
+    }
     let mut names = BTreeSet::from([
         "panel.js".to_owned(),
         format!("airoom-plugin-{id}{}", std::env::consts::EXE_SUFFIX),
     ]);
-    let assets: Vec<String> = serde_json::from_value(assets.clone())?;
+    let assets: Vec<String> = serde_json::from_value(meta["packageAssets"].clone())
+        .map_err(|_| invalid("Invalid extension assets"))?;
     if !valid_id(id)
         || assets.len() > 32
         || assets.iter().any(|name| {
@@ -84,8 +65,6 @@ fn read_manifest(dir: &Path, id: &str, source: Option<&Source>) -> Result<Value>
     let raw = fs::read(path)?;
     let m: Value = if let Some(source) = source {
         source.verify(id, &raw)?
-    } else if IDS.contains(&id) && catalog::TRUST[id] == format!("{:x}", Sha256::digest(&raw)) {
-        serde_json::from_slice(&raw)?
     } else {
         catalog::signed(&raw)?
     };
@@ -183,8 +162,7 @@ impl PluginHost {
     }
 
     pub(crate) fn check_workspace_records(&self, id: &str, generation: &str) -> Result<()> {
-        let dir = enabled_dir(&self.0.root, id)
-            .ok_or_else(|| invalid("Extension unavailable"))?;
+        let dir = enabled_dir(&self.0.root, id).ok_or_else(|| invalid("Extension unavailable"))?;
         if fs::read_to_string(dir.join("generation"))? != generation
             || Source::read(&dir)?.is_some_and(|s| !s.allows_workspace_records())
         {
@@ -214,8 +192,7 @@ impl PluginHost {
 
     pub fn list(&self) -> Value {
         let catalog = Catalog::cached(&self.0.root);
-        let mut ids = IDS.map(String::from).into_iter().collect::<BTreeSet<_>>();
-        ids.extend(catalog.items.keys().cloned());
+        let mut ids = catalog.items.keys().cloned().collect::<BTreeSet<_>>();
         for base in ["plugins", "plugin-catalog"] {
             for entry in fs::read_dir(self.0.root.join(base))
                 .into_iter()
@@ -240,11 +217,12 @@ impl PluginHost {
             let remote = catalog.items.get(&id).filter(|_| source.is_none());
             let latest = local.iter().chain(remote).max_by_key(|v| version(v).ok());
             let meta = latest.or(current.as_ref());
+            let displayed = if installed { current.as_ref() } else { latest };
             let upgrade = latest.zip(current.as_ref())
                 .is_some_and(|(a,b)| version(a).unwrap() > version(b).unwrap());
             let mut row = json!({
                 "id": id, "installed": installed, "enabled": self.enabled(&id),
-                "available": latest.is_some(), "version": current.as_ref().or(latest).map(|v| &v["version"]),
+                "available": latest.is_some(), "version": displayed.map(|v| &v["version"]),
                 "latest": latest.map(|v| &v["version"]), "upgrade": upgrade,
                 "generation": fs::read_to_string(dir.join("generation")).ok(),
                 "title": meta.map(|v| &v["title"]), "description": meta.map(|v| &v["description"]),

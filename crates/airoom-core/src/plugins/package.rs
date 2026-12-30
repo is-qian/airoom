@@ -99,12 +99,6 @@ pub(super) fn extract(id: &str, bytes: &[u8], stage: &Path) -> Result<()> {
     if extracted != files(id, &meta)?.into_iter().collect() {
         return Err(invalid("Extension file list mismatch"));
     }
-    if IDS.contains(&id)
-        && catalog::TRUST[id] == format!("{:x}", Sha256::digest(&raw))
-        && catalog::TRUST["archives"][id] != format!("{:x}", Sha256::digest(bytes))
-    {
-        return Err(invalid("Unrecognized legacy archive"));
-    }
     Ok(())
 }
 
@@ -114,7 +108,7 @@ mod tests {
 
     #[test]
     fn declared_assets_must_be_flat_unique_and_pinned() {
-        let meta = json!({"packageAssets":["terms.txt"],
+        let meta = json!({"panelApi":2,"packageAssets":["terms.txt"],
             "sha256":{"panel.js":"a","airoom-plugin-demo":"b","terms.txt":"c"}});
         assert_eq!(files("demo", &meta).unwrap().len(), 3);
         for name in [

@@ -35,13 +35,62 @@ fn archive_with_files(id: &str, assets: &[&str], edit: impl FnOnce(Value) -> Val
         tar.append_data(&mut header, format!("{id}/{name}"), bytes)
             .unwrap();
     };
-    let mut meta = json!({"id":id, "version":"1.0.0","api":1, "platform":platform(),"sha256":{}});
-    for file in legacy_files(id).unwrap().into_iter().chain(assets.iter().map(|s| s.to_string())) {
-        meta["sha256"][&file] = json!(digest(file.as_bytes()));
-        add(&file, file.as_bytes());
+    let mut meta = json!({"id":id, "version":"1.0.0","api":1, "panelApi":2,
+        "packageAssets":assets, "platform":platform(),"sha256":{}});
+    let executable = format!("airoom-plugin-{id}{}", std::env::consts::EXE_SUFFIX);
+    for file in ["panel.js", executable.as_str()]
+        .into_iter()
+        .chain(assets.iter().copied())
+    {
+        meta["sha256"][file] = json!(digest(file.as_bytes()));
+        add(file, file.as_bytes());
     }
     add("plugin.json", edit(meta).to_string().as_bytes());
     tar.into_inner().unwrap().finish().unwrap()
+}
+
+#[test]
+fn only_panel_api_two_packages_can_be_installed_or_loaded() {
+    let author = key();
+    let root = tempfile::tempdir().unwrap();
+    let host = PluginHost::new(root.path(), broadcast::channel(1).0);
+    let dir = root.path().join("plugins/demo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("generation"), "test").unwrap();
+    for api in [
+        Some(json!(2)),
+        None,
+        Some(Value::Null),
+        Some(json!(1)),
+        Some(json!("2")),
+        Some(json!(3)),
+    ] {
+        let supported = api == Some(json!(2));
+        let bytes = archive("demo", |mut meta| {
+            if let Some(api) = api {
+                meta["panelApi"] = api;
+            } else {
+                meta.as_object_mut().unwrap().remove("panelApi");
+            }
+            let raw = meta.to_string();
+            let source = json!({"manifestHash":digest(raw.as_bytes())});
+            fs::write(dir.join("source.json"), source.to_string()).unwrap();
+            fs::write(dir.join("plugin.json"), raw).unwrap();
+            fs::write(dir.join("panel.js"), "panel.js").unwrap();
+            sign(&meta, &author)
+        });
+        assert_eq!(inspect_archive("demo", &bytes).is_ok(), supported);
+        assert_eq!(host.enabled("demo"), supported);
+        assert_eq!(host.manage("demo", "panel").is_ok(), supported);
+        assert_eq!(host.list()[0]["incompatible"], !supported);
+    }
+    host.manage("demo", "uninstall").unwrap();
+    assert!(!dir.exists());
+    let undeclared = archive("demo", |mut meta| {
+        meta.as_object_mut().unwrap().remove("packageAssets");
+        meta
+    });
+    assert!(inspect_archive("demo", &undeclared).is_err());
 }
 
 #[test]

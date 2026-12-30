@@ -35,19 +35,7 @@ pub(crate) struct Workflow {
 
 impl Workflow {
     fn parse(id: &str, spec: &Value, checks: &[String]) -> Option<Self> {
-        let value = match spec.get("workflow") {
-            Some(value) => serde_json::from_value::<Self>(value.clone()).ok()?,
-            None if id == "hardware" => Self {
-                kind: "project-review".into(),
-                default_checks: checks
-                    .iter()
-                    .filter(|s| matches!(s.as_str(), "ERC" | "DRC"))
-                    .cloned()
-                    .collect(),
-                inputs: workflow::legacy_inputs(checks),
-            },
-            _ => return None,
-        };
+        let value = serde_json::from_value::<Self>(spec.get("workflow")?.clone()).ok()?;
         if id != "hardware"
             || value.kind != "project-review"
             || value
@@ -94,8 +82,7 @@ impl PluginHost {
         let dir = enabled_dir(&self.0.root, id)?;
         let meta = manifest(&dir, id).ok()?;
         let spec = &meta["bmad"];
-        let legacy = spec.is_null() && id == "hardware";
-        if !legacy && spec["schema"] != 1 {
+        if spec["schema"] != 1 {
             return None;
         }
         if id == "hardware" {
@@ -106,18 +93,7 @@ impl PluginHost {
         } else {
             BTreeMap::new()
         };
-        let mut skills: Vec<Contribution> = if legacy {
-            docs.keys()
-                .map(|key| Contribution {
-                    id: key.clone(),
-                    chat: true,
-                    tool: Some("hardware_query".into()),
-                    ..Default::default()
-                })
-                .collect()
-        } else {
-            serde_json::from_value(spec["skills"].clone()).ok()?
-        };
+        let mut skills: Vec<Contribution> = serde_json::from_value(spec["skills"].clone()).ok()?;
         let mut ids = BTreeSet::new();
         for rule in &mut skills {
             if !ids.insert(rule.id.clone()) {
@@ -127,9 +103,7 @@ impl PluginHost {
                 rule.document = raw.clone();
             }
         }
-        let checks: Vec<String> = if legacy {
-            vec!["ERC".into(), "DRC".into(), "Gerber".into()]
-        } else if spec.get("checks").is_none() {
+        let checks: Vec<String> = if spec.get("checks").is_none() {
             Vec::new()
         } else {
             serde_json::from_value(spec["checks"].clone()).ok()?
@@ -189,8 +163,6 @@ mod tests {
         assert!(Workflow::parse("hardware", &spec, &checks[..1]).is_none());
         assert!(Workflow::parse("hardware", &spec, &checks[1..]).is_none());
         assert!(Workflow::parse("hardware", &spec, &checks).is_some());
-        let old = Workflow::parse("hardware", &Value::Null, &checks).unwrap();
-        assert_eq!(old.default_checks, ["DRC"]);
-        assert_eq!(old.inputs["power"], "Power");
+        assert!(Workflow::parse("hardware", &Value::Null, &checks).is_none());
     }
 }

@@ -30,13 +30,11 @@ impl PluginHost {
     fn contributed_tool(&self, id: &str, name: &str) -> Option<Value> {
         let dir = enabled_dir(&self.0.root, id)?;
         let meta = manifest(&dir, id).ok()?;
-        let asset = match meta.get("toolContributions") {
-            Some(tools) => {
-                tools.as_array()?.iter().find(|t| t["name"] == name)?["asset"].as_str()?
-            }
-            None if id == "hardware" => "tool.json",
-            _ => return None,
-        };
+        let asset = meta["toolContributions"]
+            .as_array()?
+            .iter()
+            .find(|t| t["name"] == name)?["asset"]
+            .as_str()?;
         if !package::valid_file(asset) || !files(id, &meta).ok()?.iter().any(|s| s == asset) {
             return None;
         }

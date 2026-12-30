@@ -69,58 +69,39 @@ function approved(item: PluginInfo) {
   return localStorage.getItem(panelKey(item.id)) === sourceIdentity(item.source);
 }
 
-async function loadPanel(item: PluginInfo): Promise<PanelModule> {
+export async function loadPanel(item: PluginInfo): Promise<PanelModule> {
   const id = item.id;
   if (!approved(item)) throw new Error(id + ' · Confirm panel trust on this client');
   const { code, manifest } = await api.managePlugin<{ code: string; manifest: string }>(id, 'panel');
   const digest = bytesToHex(sha256(new TextEncoder().encode(code)));
   const envelope = JSON.parse(manifest);
-  let legacy = true;
   // The desktop may be connected to a different host over SSH.
-  if (item.source || envelope.signature) {
-    let meta;
-    if (item.source?.manifestHash) {
-      if (
-        item.source.repository ||
-        item.source.publicKey ||
-        bytesToHex(sha256(new TextEncoder().encode(manifest))) !== item.source.manifestHash
-      )
-        throw new Error(id + ' · Local manifest changed');
-      meta = envelope;
-    } else {
-      const bytes = new TextEncoder().encode(envelope.payload);
-      const key = item.source?.publicKey ?? trust.publicKey;
-      if (!ed25519.verify(envelope.signature, bytes, key, { zip215: false }))
-        throw new Error(id + ' · Invalid signature');
-      meta = JSON.parse(envelope.payload);
-    }
-    legacy = meta.panelApi == null || meta.panelApi === 1;
-    if (!legacy && meta.panelApi !== 2) throw new Error(id + ' · Unsupported panel API');
+  let meta;
+  if (item.source?.manifestHash) {
     if (
-      meta.id !== id ||
-      meta.api !== 1 ||
-      meta.version !== item.version ||
-      meta.sha256['panel.js'] !== digest
+      item.source.repository ||
+      item.source.publicKey ||
+      bytesToHex(sha256(new TextEncoder().encode(manifest))) !== item.source.manifestHash
     )
-      throw new Error(id + ' · Invalid panel');
-  } else if (item.version !== '1.0.6' || digest !== trust.panels[id as keyof typeof trust.panels]) {
-    throw new Error(id + ' · Untrusted panel');
+      throw new Error(id + ' · Local manifest changed');
+    meta = envelope;
+  } else {
+    const bytes = new TextEncoder().encode(envelope.payload);
+    const key = item.source?.publicKey ?? trust.publicKey;
+    if (typeof envelope.signature !== 'string' || typeof envelope.payload !== 'string' ||
+        !ed25519.verify(envelope.signature, bytes, key, { zip215: false }))
+      throw new Error(id + ' · Invalid signature');
+    meta = JSON.parse(envelope.payload);
   }
+  if (meta.panelApi !== 2) throw new Error(id + ' · Panel API 2 required');
+  if (meta.id !== id || meta.api !== 1 || meta.version !== item.version || meta.sha256?.['panel.js'] !== digest)
+    throw new Error(id + ' · Invalid panel');
   Object.assign(globalThis, {
-    __airoomSdk: {
-      react: React, jsx, i18n: { getT }, demo: { getDemoScene },
-      ...(legacy ? { api: { api: {
-        pickHardwareFile: api.pickHardwareFile, hardwareQuery: api.hardwareQuery,
-        getTerminalStatus: api.getTerminalStatus, startTerminal: api.startTerminal, closeTerminal: api.closeTerminal,
-        resizeTerminal: api.resizeTerminal, writeTerminal: api.writeTerminal,
-      } } } : {}),
-    },
+    __airoomSdk: { react: React, jsx, i18n: { getT }, demo: { getDemoScene } },
   });
   const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
   try {
-    const module = await import(/* @vite-ignore */ url);
-    const panel: PanelModule = legacy
-      ? (await import('./legacyPanels')).normalizePanel(item, module) : module;
+    const panel: PanelModule = await import(/* @vite-ignore */ url);
     if (typeof panel.Panel !== 'function') throw new Error(id + ' · Missing panel entry');
     if (panel.workspaceExtension) {
       if (item.source && !item.source.manifestHash && item.source.publicKey !== trust.publicKey)
@@ -340,6 +321,11 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
               </span>
             </div>
             <p className="my-2 leading-relaxed text-slate-400">{info.description || description || id}</p>
+            {incompatible && (
+              <p className="mb-2 text-amber-300">
+                {tr('请卸载后重新安装支持面板 API 2 的插件。', 'Uninstall and reinstall a plugin that supports panel API 2.')}
+              </p>
+            )}
             {!installed && !available && (
               <p className="mb-2 text-amber-300">
                 {tr('暂无可用版本，可从签名包安装。', 'No compatible release. Choose a signed package.')}

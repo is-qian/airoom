@@ -12,28 +12,14 @@ cp -R crates Cargo.toml Cargo.lock scripts src-tauri "$work/host/"
 mkdir "$work/host/ui"
 cp -R ui/src "$work/host/ui/"
 cd "$plugins"
-if [[ -f tooling/catalog.py ]]; then
-    cp -R tooling Cargo.toml "$work/plugins/"
-    packager=tooling/package-plugins.py
-    serial=extensions/serial/backend/Cargo.toml
-else
-    cp -R scripts Cargo.toml catalog.json "$work/plugins/"
-    packager=scripts/package-plugins.py
-    serial=serial/Cargo.toml
-fi
+cp -R tooling Cargo.toml "$work/plugins/"
+packager=tooling/package-plugins.py
+serial=extensions/serial/backend/Cargo.toml
 python3 - "$work/plugins" <<'PYTHON'
-import json, pathlib, re, shutil, sys
+import pathlib, shutil, sys
 root = pathlib.Path(sys.argv[1])
-if pathlib.Path("tooling/catalog.py").is_file():
-    names = [p.parent for p in pathlib.Path("extensions").glob("*/plugin.toml")]
-    files = ("plugin.toml", "backend/Cargo.toml", "bmad.json", "skills")
-else:
-    names = []
-    for item in json.loads(pathlib.Path("catalog.json").read_text()):
-        if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", item["id"]):
-            raise ValueError("Invalid extension id")
-        names.append(pathlib.Path(item["id"]))
-    files = ("Cargo.toml", "bmad.json", "skills")
+names = [p.parent for p in pathlib.Path("extensions").glob("*/plugin.toml")]
+files = ("plugin.toml", "backend/Cargo.toml", "bmad.json", "skills")
 for name in names:
     for file in files:
         source = name / file

@@ -26,9 +26,6 @@ const errors = ts.getPreEmitDiagnostics(program);
 if (errors.length) throw Error(ts.formatDiagnostics(errors, host));
 await mkdir(output, { recursive: true });
 for (const id of ids) {
-  if (process.argv[3] && id !== 'notebook') {
-    await copyFile(path.join(process.argv[3], id, 'panel.js'), path.join(output, 'legacy-' + id + '.js'));
-  }
   await copyFile(path.join(repo, 'target/panels', id + '.js'), path.join(output, id + '.js'));
 }
 console.log(ids.length, 'panel contracts checked');

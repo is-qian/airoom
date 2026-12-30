@@ -84,7 +84,11 @@ impl Catalog {
             return Err(invalid("Unsupported catalog"));
         }
         let mut items = BTreeMap::new();
-        for item in rows.iter().filter(|item| compatible(item)) {
+        // Catalogs can omit panelApi. The package manifest must always declare it.
+        for item in rows
+            .iter()
+            .filter(|item| compatible(item) && item.get("panelApi").is_none_or(|api| api == 2))
+        {
             let id = item["id"].as_str().unwrap_or("");
             let v = version(item)?;
             let size = item["size"].as_u64().unwrap_or(0);
@@ -249,7 +253,9 @@ mod tests {
     fn catalog_filters_and_rejects_unsafe_assets() {
         let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
         let item = json!({"id":"hello","api":1,"platform":platform,"asset":format!("airoom-hello-2.0.0-{platform}.tar.gz"),"size":1,"sha256":"ab".repeat(32),"version":"2.0.0"});
-        let mut index = json!({"schema":1,"tag":"v1.2.3","plugins":[item,{"api":2}]});
+        let mut old = item.clone();
+        old["panelApi"] = json!(1);
+        let mut index = json!({"schema":1,"tag":"v1.2.3","plugins":[item,old,{"api":2}]});
         assert_eq!(Catalog::validate(&index).unwrap().items.len(), 1);
         assert!(Catalog::parse(&serde_json::to_vec(&index).unwrap()).is_err());
         index["plugins"][1] = item.clone();

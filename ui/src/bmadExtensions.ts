@@ -6,7 +6,7 @@ export function setPreference(ids: string[], id: string, mode: string) {
   return mode === 'auto' ? other : [...other, mode === 'off' ? '!' + id : id];
 }
 
-export function linkDesign(form: BmadSpec, checks: string[], plugin = 'hardware', defaults = ['ERC', 'DRC']): BmadSpec {
+export function linkDesign(form: BmadSpec, checks: string[], plugin: string, defaults: string[]): BmadSpec {
   return {
     ...form, build_serial: !!form.build_serial, test_serial: !!form.test_serial,
     extension: { plugin, path: '', revision: '', inputs: '', propose: false, planning_access: false,
@@ -33,12 +33,8 @@ export function reviewRows(record: BmadRecord) {
 type Options = { workflow?: { inputs: Record<string, string> }; sharedInputs?: Record<string, string[]>; regeneratePlacement?: boolean; scopedMcp?: boolean };
 export type ProviderKinds = Record<string, ProviderKind>;
 
-const inputs = new Map(Object.entries({
-  power: 'Power', firmware: 'CubeMX', i2c: 'I2C', mosfet: 'MOSFET', assembly: 'Assembly', simulation: 'Simulation',
-}));
-
 export function allowedInputs(link: BmadLink, options?: Options) {
-  const rules = options?.workflow ? Object.entries(options.workflow.inputs) : [...inputs];
+  const rules = Object.entries(options?.workflow?.inputs ?? {});
   return rules.filter(([key, name]) => link.checks.some(c =>
     c === name || options?.sharedInputs?.[key]?.includes(c))).map(([key]) => key);
 }
@@ -90,17 +86,12 @@ export function recommendTeam(form: BmadSpec, members: Agent[], kinds: ProviderK
   const order = taskStages(form);
   const ids = [...form.members];
   const used = new Set<string>();
-  const defaults = {
-    analyze: ['architecture-design'], design: ['hardware-architecture', 'architecture-design'],
-    build: ['kicad-schematic', 'kicad-pcb-layout', 'hardware-design'],
-    test: ['independent-testing', 'test-design'], review: ['hardware-review', 'code-review'],
-  };
   for (const step of ['build', 'test', 'review', 'design', 'analyze'] as const) {
     const index = order.indexOf(step);
     if (index < 0) continue;
     const separate = !['design', 'analyze'].includes(step);
     const candidates = members.filter(a => eligibleMember(a, step, kinds, form.extension!, options) && (!separate || !used.has(a.id)));
-    const hints = team?.[step] ?? defaults[step];
+    const hints = team?.[step] ?? [];
     const best = hints.flatMap(skill => candidates.filter(a => a.skill_ids.includes(skill)))[0];
     ids[index] = best?.id ?? candidates.find(a => a.id === ids[index])?.id ?? candidates[0]?.id ?? '';
     if (separate) used.add(ids[index]);

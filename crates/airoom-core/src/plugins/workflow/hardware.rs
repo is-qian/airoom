@@ -7,22 +7,14 @@ use std::path::Component;
 const ID: &str = "hardware";
 const INVALID: &str =
     "工程、批次或插件已变化，请重新关联 / Project, batch or extension changed. Rebind the task";
-const INPUTS: [(&str, &str); 6] = [
-    ("assembly", "Assembly"),
-    ("simulation", "Simulation"),
-    ("firmware", "CubeMX"),
-    ("power", "Power"),
-    ("mosfet", "MOSFET"),
-    ("i2c", "I2C"),
+const INPUTS: [&str; 6] = [
+    "assembly",
+    "simulation",
+    "firmware",
+    "power",
+    "mosfet",
+    "i2c",
 ];
-
-pub(crate) fn legacy_inputs(checks: &[String]) -> std::collections::BTreeMap<String, String> {
-    INPUTS
-        .iter()
-        .filter(|(_, check)| checks.iter().any(|s| s == check))
-        .map(|(key, check)| (key.to_string(), check.to_string()))
-        .collect()
-}
 
 impl Link {
     fn plan(&self) -> Result<Value> {
@@ -35,8 +27,7 @@ impl Link {
         let plan: Value = serde_json::from_str(&self.inputs)?;
         if !plan.as_object().is_some_and(|m| {
             m.iter().all(|(k, v)| {
-                INPUTS.iter().any(|(key, _)| k == key)
-                    && v.as_object().is_some_and(|o| !o.is_empty())
+                INPUTS.contains(&k.as_str()) && v.as_object().is_some_and(|o| !o.is_empty())
             })
         }) {
             return Err(invalid(
@@ -281,7 +272,7 @@ fn assess(link: &Link, state: &Binding, report: &Value, plan: &Value) -> Result<
         return Err(malformed());
     }
     let mut unavailable = false;
-    for (key, _) in INPUTS {
+    for key in INPUTS {
         if let Some(v) = plan.get(key) {
             if report[format!("{key}Revision")] != digest(v.to_string()) {
                 return Err(malformed());

@@ -57,7 +57,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
 }) {
   const { tr } = bmadLabels(lang);
   const plugin = useContributions().find(p => (!form.extension || form.extension.plugin === p.id) &&
-    (p.bmad?.workflow?.kind === 'project-review' || (!p.bmad?.workflow && p.id === 'hardware')));
+    p.bmad?.workflow?.kind === 'project-review');
   const profile = plugin?.bmad;
   const [track, setTrack] = useState('');
   const [projects, setProjects] = useState<string[]>([]);
@@ -108,8 +108,8 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
   if (!profile && !link) return null;
   return <section className={panel}>
     <label className="flex items-center gap-2 cursor-pointer text-teal-200 font-medium">
-      <input type="checkbox" checked={!!link} onChange={e => setEditing(e.target.checked && profile
-        ? linkDesign(form, profile.checks, plugin!.id, profile.workflow?.defaultChecks) : { ...form, extension: undefined })} />
+      <input type="checkbox" checked={!!link} onChange={e => setEditing(e.target.checked && profile?.workflow
+        ? linkDesign(form, profile.checks, plugin!.id, profile.workflow.defaultChecks) : { ...form, extension: undefined })} />
       {tr('关联硬件设计', 'Link hardware design')} {plugin?.version}
     </label>
     {link && (!profile ? <p className="text-amber-300">{tr('插件不可用。重新启用或明确取消关联。', 'Extension unavailable. Enable it or unlink explicitly.')}</p> : <>
