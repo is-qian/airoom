@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { DiffRow, FileBadge, LineCounts } from './GitDiff';
 import { GitHistoryPanel } from './GitHistoryPanel';
 import { getT, type Lang } from '../i18n';
 import type {
@@ -50,23 +51,6 @@ const largeStageBytes = 100 * 1024 * 1024;
 
 function formatSize(bytes: number) {
   return bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GiB' : (bytes / 2 ** 20).toFixed(1) + ' MiB';
-}
-
-function statusBadge(status: string): { label: string; cls: string } {
-  switch (status) {
-    case 'added':
-      return { label: 'A', cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30' };
-    case 'deleted':
-      return { label: 'D', cls: 'text-rose-300 bg-rose-500/15 border-rose-500/30' };
-    case 'untracked':
-      return { label: '?', cls: 'text-sky-300 bg-sky-500/15 border-sky-500/30' };
-    case 'conflicted':
-      return { label: 'U', cls: 'text-amber-300 bg-amber-500/20 border-amber-500/40' };
-    case 'renamed':
-      return { label: 'R', cls: 'text-violet-300 bg-violet-500/15 border-violet-500/30' };
-    default:
-      return { label: 'M', cls: 'text-amber-200 bg-amber-500/15 border-amber-500/30' };
-  }
 }
 
 function formatAnnotationPayload(
@@ -623,7 +607,6 @@ const RepositoryChanges: React.FC<GitChangesPanelProps & {
                   </button>
                 </div>
                 {files.map(c => {
-                  const badge = statusBadge(c.status);
                   const isSelected = selectedFile?.path === c.path && selectedFile.staged === c.staged;
                   const annCount = annotations.filter(a => a.filePath === c.path).length;
                   const label = isStaged ? t.gitUnstage : t.gitStage;
@@ -633,15 +616,12 @@ const RepositoryChanges: React.FC<GitChangesPanelProps & {
                       <button type="button" title={c.old_path ? c.old_path + ' → ' + c.path : c.path}
                         onClick={() => setSelectedFile(isSelected ? null : c)}
                         className="flex flex-1 min-w-0 items-center gap-1.5 px-1 py-1 text-left font-mono cursor-pointer">
-                        <span className={`w-4 h-4 rounded border text-[10px] font-bold flex items-center justify-center shrink-0 ${badge.cls}`}>
-                          {badge.label}
-                        </span>
+                        <FileBadge status={c.status} />
                         <FileCode2 className="w-3 h-3 text-slate-500 shrink-0" />
                         <span className="truncate flex-1">{c.path}</span>
                         {annCount > 0 && <span className="px-1 rounded bg-amber-500/20 text-amber-300">{annCount}</span>}
                         {c.size_bytes >= largeStageBytes && <span className="text-amber-300">{formatSize(c.size_bytes)}</span>}
-                        {c.additions > 0 && <span className="text-emerald-400">+{c.additions}</span>}
-                        {c.deletions > 0 && <span className="text-rose-400">-{c.deletions}</span>}
+                        <LineCounts file={c} />
                       </button>
                       <button type="button" title={label} aria-label={label + ' ' + c.path}
                         disabled={locked} onClick={() => updateIndex([c], isStaged)}
@@ -690,55 +670,22 @@ const RepositoryChanges: React.FC<GitChangesPanelProps & {
                     a.lineKind === line.kind,
                 );
 
-                const rowCls =
-                  line.kind === 'add'
-                    ? 'bg-emerald-950/35 text-emerald-200 hover:bg-emerald-950/55'
-                    : line.kind === 'del'
-                      ? 'bg-rose-950/35 text-rose-200 hover:bg-rose-950/55'
-                      : line.kind === 'hunk'
-                        ? 'bg-sky-950/30 text-sky-300'
-                        : line.kind === 'meta'
-                          ? 'text-slate-500'
-                          : 'text-slate-300 hover:bg-slate-800/50';
-
                 return (
                   <div key={key}>
-                    <div
-                      onClick={() => {
-                        if (!isAnnotatable) return;
-                        setEditingLine({
-                          filePath: diffData.path,
-                          lineNumber: ln,
-                          lineKind: line.kind,
-                          codeSnippet: line.content,
-                          lineKey: key,
-                        });
-                        setNoteInput('');
-                      }}
-                      className={`group flex items-stretch leading-5 px-1.5 ${rowCls} ${
-                        isAnnotatable ? 'cursor-pointer' : ''
-                      }`}
-                    >
-                      <span className="w-8 text-right pr-1.5 text-slate-600 select-none shrink-0">
-                        {line.old_line ?? ''}
-                      </span>
-                      <span className="w-8 text-right pr-1.5 text-slate-600 select-none shrink-0">
-                        {line.new_line ?? ''}
-                      </span>
-                      <span className="w-4 text-center select-none shrink-0">
-                        {line.kind === 'add'
-                          ? '+'
-                          : line.kind === 'del'
-                            ? '-'
-                            : line.kind === 'context'
-                              ? ' '
-                              : ''}
-                      </span>
-                      <span className="whitespace-pre flex-1 pr-2">{line.content}</span>
+                    <DiffRow line={line} onClick={isAnnotatable ? () => {
+                      setEditingLine({
+                        filePath: diffData.path,
+                        lineNumber: ln,
+                        lineKind: line.kind,
+                        codeSnippet: line.content,
+                        lineKey: key,
+                      });
+                      setNoteInput('');
+                    } : undefined}>
                       {isAnnotatable && (
                         <MessageSquarePlus className="w-3.5 h-3.5 text-amber-300 opacity-0 group-hover:opacity-100 self-center shrink-0" />
                       )}
-                    </div>
+                    </DiffRow>
 
                     {lineAnnotations.map((ann) => (
                       <div

@@ -502,6 +502,12 @@ export interface TranslationMessages {
   gitChangesTab: string;
   gitWorkingTree: string;
   gitHistory: string;
+  gitChangedFiles: string;
+  gitNoChangedFiles: string;
+  gitFilesTruncated: string;
+  gitNoLineChanges: string;
+  gitPreviousFile: string;
+  gitNextFile: string;
   gitNoCommits: string;
   gitOlderCommits: string;
   gitEmptyMessage: string;
