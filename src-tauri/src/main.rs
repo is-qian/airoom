@@ -180,6 +180,13 @@ fn list_rooms(state: State<'_, DesktopState>, workspace_id: String) -> Result<Ve
 }
 
 #[tauri::command]
+async fn active_work(
+    state: State<'_, DesktopState>,
+) -> Result<std::collections::HashMap<String, airoom_core::models::ActiveWork>, String> {
+    state.runtime.active_work().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_workspace_activity(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -1337,6 +1344,7 @@ fn main() {
             get_startup_workspace_id,
             open_workspace,
             get_workspace_snapshot,
+            active_work,
             get_workspace_activity,
             list_rooms,
             list_project_directory,

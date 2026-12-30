@@ -26,6 +26,7 @@ type PanelModule = {
     team?: Teammate[];
     openChat?: (id: string) => void;
     mood?: Mood;
+    notices?: import('./petNotices').PetNotices;
     active?: boolean;
     localDesktop?: boolean;
   }>;

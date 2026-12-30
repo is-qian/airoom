@@ -272,6 +272,17 @@ impl AppRuntime {
         self.get_or_load_workspace(workspace_id)?.db.list_rooms()
     }
 
+    pub fn active_work(&self) -> Result<std::collections::HashMap<String, crate::models::ActiveWork>> {
+        let loaded: Vec<_> = self.workspaces.iter().map(|ws| Arc::clone(ws.value())).collect();
+        let mut work = std::collections::HashMap::new();
+        for ws in loaded {
+            if let Some(activity) = ws.orchestrator.active_work()? {
+                work.insert(ws.info.id.clone(), activity);
+            }
+        }
+        Ok(work)
+    }
+
     pub fn get_workspace_activity(&self, workspace_id: &str) -> Result<WorkspaceActivity> {
         self.get_or_load_workspace(workspace_id)?
             .orchestrator

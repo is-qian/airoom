@@ -1,4 +1,5 @@
-import type { RuntimeEvent, WorkspaceActivity } from './types';
+import type { AgentActivity, RuntimeEvent, WorkspaceActivity } from './types';
+import type { Mood } from './roomActivity';
 
 type ActivityEvent = Extract<RuntimeEvent, {
   type: 'agent_status_changed' | 'approval_requested' | 'approval_resolved';
@@ -16,7 +17,11 @@ export function applyActivityEvent<T extends WorkspaceActivity>(state: T, ev: Ac
     };
   }
 
-  const activity = (state.agent_activity ?? []).filter((item) => {
+  return { ...state, agent_activity: updateTurns(state.agent_activity ?? [], ev) };
+}
+
+function updateTurns(turns: AgentActivity[], ev: Extract<ActivityEvent, { type: 'agent_status_changed' }>) {
+  const activity = turns.filter((item) => {
     if (ev.trace_id) return item.trace_id !== ev.trace_id;
     // Legacy events can only identify legacy entries by agent and room.
     if (item.trace_id || item.agent_id !== ev.agent_id) return true;
@@ -30,7 +35,85 @@ export function applyActivityEvent<T extends WorkspaceActivity>(state: T, ev: Ac
       status: ev.status,
     });
   }
-  return { ...state, agent_activity: activity };
+  return activity;
+}
+
+export type ActiveWork = Record<string, { agent_activity: AgentActivity[]; pending_ids: string[] }>;
+
+export function petActivity(work: ActiveWork) {
+  let busy = false;
+  let waiting = 0;
+  for (const { agent_activity, pending_ids } of Object.values(work)) {
+    waiting += pending_ids.length;
+    if (agent_activity.some(({ status }) => status !== 'idle' && status !== 'error' &&
+      (status !== 'waiting_approval' || !pending_ids.length))) busy = true;
+  }
+  const mood: Mood = busy ? 'busy' : waiting ? 'waiting' : 'idle';
+  return { mood, waiting };
+}
+
+type WorkUpdate =
+  | { id: string; event: ActivityEvent }
+  | { id: string; snapshot: ActiveWork[string] | null };
+
+function updateWork(work: ActiveWork, update: WorkUpdate): ActiveWork {
+  const { id } = update;
+  const before = work[id] ?? { agent_activity: [], pending_ids: [] };
+  let next;
+  if ('snapshot' in update) {
+    next = update.snapshot;
+  } else {
+    const ev = update.event;
+    if (ev.type === 'agent_status_changed') {
+      next = { ...before, agent_activity: updateTurns(before.agent_activity, ev) };
+    } else {
+      const ids = new Set(before.pending_ids);
+      if (ev.type === 'approval_requested') ids.add(ev.approval.id);
+      else ids.delete(ev.approval_id);
+      next = { ...before, pending_ids: [...ids] };
+    }
+  }
+  if (next && (next.agent_activity.length || next.pending_ids.length)) return { ...work, [id]: next };
+  if (!work[id]) return work;
+  const { [id]: _, ...rest } = work;
+  return rest;
+}
+
+export class WorkSync {
+  private work: ActiveWork = {};
+  private loading?: WorkUpdate[];
+  private global = false;
+
+  seed(id: string, activity: WorkspaceActivity) {
+    // A late response for the selected workspace must not overwrite global activity.
+    if (!this.global) {
+      this.work = updateWork(this.work, { id, snapshot: {
+        agent_activity: activity.agent_activity ?? [],
+        pending_ids: activity.pending_approvals.filter(a => a.status === 'pending').map(a => a.id),
+      } });
+    }
+    return this.work;
+  }
+
+  record(update: WorkUpdate) {
+    this.loading?.push(update);
+    this.work = updateWork(this.work, update);
+    return this.work;
+  }
+
+  async restore(fetch: () => Promise<ActiveWork>) {
+    const updates: WorkUpdate[] = [];
+    this.loading = updates;
+    try {
+      const snapshot = await fetch();
+      if (this.loading !== updates) return;
+      this.global = true;
+      this.work = updates.reduce(updateWork, snapshot);
+      return this.work;
+    } finally {
+      if (this.loading === updates) this.loading = undefined;
+    }
+  }
 }
 
 export function summarizeActivity(state: WorkspaceActivity | null) {

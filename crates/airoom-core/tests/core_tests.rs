@@ -1055,6 +1055,9 @@ for raw in sys.stdin:
     let activity = rt.get_workspace_activity(&snap.workspace.id).unwrap();
     assert_eq!(activity.pending_approvals[0].id, approval.id);
     assert_eq!(activity.agent_activity[0].status, "waiting_approval");
+    let work = rt.active_work().unwrap();
+    assert_eq!(work[&snap.workspace.id].pending_ids, [approval.id.clone()]);
+    assert_eq!(work[&snap.workspace.id].agent_activity[0].status, "waiting_approval");
 
     timeout(Duration::from_secs(3), async {
         loop {
@@ -2432,7 +2435,7 @@ async fn workspace_terminal_runs_in_project_dir_and_streams_output() {
 
 #[tokio::test]
 async fn cancel_room_stops_active_turn_without_pausing_room() {
-    let (_g, ws1, _ws2, rt) = make_runtime();
+    let (_g, ws1, ws2, rt) = make_runtime();
 
     let slow_claude = ws1.path().join("slow_claude.py");
     std::fs::write(
@@ -2520,6 +2523,12 @@ else:
             && activity.status == "thinking"
     }));
 
+    let other = rt.open_workspace(ws2.path()).unwrap();
+    assert!(other.agent_activity.is_empty());
+    let work = rt.active_work().unwrap();
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[&snap.workspace.id].agent_activity[0].trace_id, first_id);
+
     // Replace the turn without waiting for cancellation to finish.
     rt.send_message(&snap.workspace.id, &agent.dm_room_id, "SLOW again", None)
         .await
@@ -2593,6 +2602,7 @@ else:
     // Room must remain unpaused so a follow-up message works immediately
     let snap_after = rt.get_workspace_snapshot(&snap.workspace.id).unwrap();
     assert!(snap_after.agent_activity.is_empty());
+    assert!(rt.active_work().unwrap().is_empty());
     let dm_room = snap_after
         .rooms
         .into_iter()
@@ -3085,6 +3095,19 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
         .unwrap();
     assert_eq!(activity.agent_activity.len(), 1);
     assert_eq!(activity.agent_activity[0].trace_id, second_trace_id);
+    let work: serde_json::Value = client
+        .get(format!("{base_url}/api/active_work"))
+        .bearer_auth(&srv.status.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let project = &work[&snap.workspace.id];
+    assert_eq!(project["agent_activity"][0]["trace_id"], second_trace_id);
+    assert_eq!(project["pending_ids"], serde_json::json!([]));
+    assert!(project.get("pending_approvals").is_none());
 
     let cancel_resp: serde_json::Value = client
         .post(format!(

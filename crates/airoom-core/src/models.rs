@@ -1208,6 +1208,12 @@ pub struct WorkspaceActivity {
     pub pending_approvals: Vec<ApprovalRequest>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ActiveWork {
+    pub agent_activity: Vec<AgentActivity>,
+    pub pending_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceSnapshot {
     pub workspace: WorkspaceInfo,

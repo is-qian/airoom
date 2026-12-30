@@ -24,7 +24,7 @@ import type {
   WorkspaceInfo,
 } from '../types';
 import { api, isTauriEnv } from '../api';
-import type { roomActivity } from '../roomActivity';
+import type { Mood, roomActivity } from '../roomActivity';
 import { ExtensionCenter, type ExtensionState } from '../extensions';
 import { GitChangesPanel } from './GitChangesPanel';
 import { ProjectTree } from './ProjectTree';
@@ -70,6 +70,8 @@ export interface RightPanelProps {
 
 export const RightPanel: React.FC<RightPanelProps & {
   extensions: ExtensionState;
+  petMood: Mood;
+  petNotices: import('../petNotices').PetNotices;
   roomView: ReturnType<typeof roomActivity>;
   onOpenChat: (id: string) => void;
 }> = (props) => {
@@ -135,7 +137,7 @@ export const RightPanel: React.FC<RightPanelProps & {
     >
       {Pet && (
         <Pet lang={lang} query={petQuery} active={petActive}
-          localDesktop={isTauriEnv()} mood={props.roomView.mood} />
+          localDesktop={isTauriEnv()} mood={props.petMood} notices={props.petNotices} />
       )}
       {collapsed || petActive ? null : CustomPanel ? (
         <CustomPanel

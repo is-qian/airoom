@@ -8,8 +8,9 @@ import {
   setRemoteToken,
 } from './api';
 import { BmadSync, bmadStatuses, needsBmadAction, withBmadBadges } from './bmadNotifications';
+import { addUnread, petNotices, unreadTotals, type UnreadRooms } from './petNotices';
 import { roomActivity } from './roomActivity';
-import { ActivitySync, applyActivityEvent, summarizeActivity } from './agentActivity';
+import { ActivitySync, WorkSync, applyActivityEvent, petActivity, summarizeActivity, type ActiveWork } from './agentActivity';
 import { appendSerialLogs, SerialSync, type SerialEvent } from './serialSession';
 import { ROOM_MESSAGE_LIMIT } from './inputHistory';
 import { getNextLang, getT, normalizeLang } from './i18n';
@@ -211,9 +212,21 @@ export const App: React.FC = () => {
   const [terminalOutputByWs, setTerminalOutputByWs] = useState<Record<string, string>>({});
 
   const [activitySync] = useState(() => new ActivitySync());
-  const [unreadByWsAndRoom, setUnreadByWsAndRoom] = useState<
-    Record<string, Record<string, number>>
-  >({});
+  const [unreadByWsAndRoom, setUnreadByWsAndRoom] = useState<UnreadRooms>({});
+  const [workSync] = useState(() => new WorkSync());
+  const [work, setWork] = useState<ActiveWork>({});
+  const knownRooms = useRef(new Map<string, Map<string, Room['kind']>>());
+  const snapshotWs = snapshot?.workspace.id;
+  const rooms = snapshot?.rooms;
+  useEffect(() => {
+    if (snapshotWs && rooms) knownRooms.current.set(snapshotWs, new Map(rooms.map(r => [r.id, r.kind])));
+  }, [snapshotWs, rooms]);
+  const approvals = snapshot?.pending_approvals;
+  const turns = snapshot?.agent_activity;
+  useEffect(() => {
+    if (!snapshotWs || !approvals) return;
+    setWork(workSync.seed(snapshotWs, { agent_activity: turns, pending_approvals: approvals }));
+  }, [snapshotWs, turns, approvals, workSync]);
   const [errors, dispatchError] = useReducer(errorHistory, emptyErrorHistory);
   const reportError = useCallback((message: string, source?: string) => {
     dispatchError({ type: 'add', notice: { message, source, time: Date.now() } });
@@ -292,6 +305,23 @@ export const App: React.FC = () => {
   const extensions = useExtensionState(!!globalConfig && !remoteAuthRequired && !getDemoScene());
   const activePlugins = useRef(extensions.loaded);
   activePlugins.current = extensions.loaded;
+  const refreshWork = useCallback(() => {
+    if (!activePlugins.current['desktop-pet']?.Panel) return;
+    void workSync.restore(api.activeWork).then(next => {
+      if (next) setWork(next);
+    }).catch(() => { /* Older hosts still supply workspace snapshots and events. */ });
+  }, [workSync]);
+  const petLoaded = !!extensions.loaded['desktop-pet']?.Panel;
+  useEffect(() => {
+    if (!petLoaded || remoteAuthRequired) return;
+    refreshWork();
+    const timer = window.setInterval(refreshWork, 15000);
+    document.addEventListener('visibilitychange', refreshWork);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshWork);
+    };
+  }, [petLoaded, remoteAuthRequired, refreshWork]);
   const [remoteTokenInput, setRemoteTokenInput] = useState('');
   const [remoteLoginError, setRemoteLoginError] = useState<string | null>(null);
   const [remoteConnecting, setRemoteConnecting] = useState(false);
@@ -357,17 +387,12 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const bumpRoomUnread = useCallback((wsId: string, roomId: string) => {
-    setUnreadByWsAndRoom((prev) => {
-      const wsMap = prev[wsId] ?? {};
-      return {
-        ...prev,
-        [wsId]: {
-          ...wsMap,
-          [roomId]: (wsMap[roomId] ?? 0) + 1,
-        },
-      };
-    });
+  const bumpRoomUnread = useCallback((wsId: string, roomId: string, approval = false) => {
+    const snap = snapshotRef.current;
+    const kind = snap?.workspace.id === wsId
+      ? snap.rooms.find(r => r.id === roomId)?.kind
+      : knownRooms.current.get(wsId)?.get(roomId);
+    setUnreadByWsAndRoom(prev => addUnread(prev, wsId, roomId, approval ? 'approval' : kind));
   }, []);
 
   const refreshPorts = useCallback(async () => {
@@ -594,9 +619,10 @@ export const App: React.FC = () => {
       setSerialPorts(DEMO_SERIAL_PORTS);
       setMonitorSupported(false);
       setSerialStatus(DEMO_SERIAL_STATUS);
+      const group = (total: number) => ({ total, chats: total, kind: 'group' as const });
       setUnreadByWsAndRoom({
-        'ws-esp32': demoScene === 'dm' ? { 'rm-group-all': 3, 'rm-group-uart': 1 } : { 'rm-group-uart': 2 },
-        'ws-motor': { 'rm-motor-1': 4 },
+        'ws-esp32': demoScene === 'dm' ? { 'rm-group-all': group(3), 'rm-group-uart': group(1) } : { 'rm-group-uart': group(2) },
+        'ws-motor': { 'rm-motor-1': group(4) },
       });
 
       if (demoScene === 'dm') {
@@ -792,11 +818,13 @@ export const App: React.FC = () => {
           ev.type === 'approval_resolved'
         ) {
           const wsId = activitySync.record(ev);
+          setWork(workSync.record({ id: wsId, event: ev }));
+          if (ev.type === 'approval_resolved') refreshWork();
           setSnapshot((prev) =>
             prev?.workspace.id === wsId ? applyActivityEvent(prev, ev) : prev,
           );
           if (ev.type === 'approval_requested' && !isViewingRoom(wsId, ev.approval.room_id)) {
-            bumpRoomUnread(wsId, ev.approval.room_id);
+            bumpRoomUnread(wsId, ev.approval.room_id, true);
             notifyIncoming(
               wsId,
               ev.approval.room_id,
@@ -943,6 +971,7 @@ export const App: React.FC = () => {
       }, (connection) => {
         if (disposed) return;
         restoreBmad();
+        refreshWork();
         if (connection) {
           setSsh(connection);
           setSshError('');
@@ -976,7 +1005,7 @@ export const App: React.FC = () => {
       unlistenEvents?.();
       unlistenSwitch?.();
     };
-  }, [loadWorkspace, refreshPorts, bumpRoomUnread, activitySync, refreshAgentActivity, remoteAuthRequired, serialSync, bmadSync, restoreBmad, reportError]);
+  }, [loadWorkspace, refreshPorts, bumpRoomUnread, activitySync, refreshAgentActivity, workSync, refreshWork, remoteAuthRequired, serialSync, bmadSync, restoreBmad, reportError]);
 
   const t = getT(lang);
   const searchWorkspaceId = searchAllWorkspaces ? null : activeWorkspaceId;
@@ -1077,6 +1106,9 @@ export const App: React.FC = () => {
 
   const handleRemoveWorkspace = async (wsId: string) => {
     await api.removeWorkspace(wsId);
+    knownRooms.current.delete(wsId);
+    setUnreadByWsAndRoom(({ [wsId]: _, ...rest }) => rest);
+    setWork(workSync.record({ id: wsId, snapshot: null }));
     restoreBmad();
     rememberWorkspaceRoom(wsId, null);
     const next = await api.getInitialWorkspaces();
@@ -1352,7 +1384,13 @@ export const App: React.FC = () => {
     return map;
   }, [snapshot?.pending_approvals]);
 
-  const badges = useMemo(() => withBmadBadges(unreadByWsAndRoom, bmadUpdates), [unreadByWsAndRoom, bmadUpdates]);
+  const badges = useMemo(() => withBmadBadges(unreadTotals(unreadByWsAndRoom), bmadUpdates), [unreadByWsAndRoom, bmadUpdates]);
+  const pet = useMemo(() => petActivity(work), [work]);
+  const notices = useMemo(() => {
+    const tasks = Object.values(bmadUpdates).reduce((n, rooms) =>
+      n + Object.values(rooms).filter(u => needsBmadAction(u.status)).length, 0);
+    return petNotices(unreadByWsAndRoom, pet.waiting, tasks, errors.unread);
+  }, [unreadByWsAndRoom, pet.waiting, bmadUpdates, errors.unread]);
   const bmadPending = useMemo(() => new Set(
     Object.values(bmadUpdates[activeWorkspaceId ?? ''] ?? {}).filter(u => needsBmadAction(u.status)).map(u => u.room_id),
   ), [activeWorkspaceId, bmadUpdates]);
@@ -1705,6 +1743,8 @@ export const App: React.FC = () => {
       <RightPanel
         extensions={extensions}
         roomView={roomView}
+        petMood={pet.mood}
+        petNotices={notices}
         onOpenChat={id => {
           const member = snapshot?.agents.find(a => a.id === id && activeRoom?.member_ids.includes(id));
           if (member?.dm_room_id) void handleSelectRoom(member.dm_room_id).catch(e => reportError(String(e)));

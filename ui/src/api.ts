@@ -1,4 +1,5 @@
 import { desktop, listenSsh, sshRequest, sshWindow, type SshConnection } from './ssh';
+import type { ActiveWork } from './agentActivity';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
@@ -168,6 +169,11 @@ export const api = {
     isTauriEnv()
       ? invoke<Room[]>('list_rooms', { workspaceId })
       : apiFetch<Room[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/rooms`),
+
+  activeWork: () =>
+    isTauriEnv()
+      ? invoke<ActiveWork>('active_work')
+      : apiFetch<ActiveWork>('/api/active_work', { signal: AbortSignal.timeout(10000) }),
 
   getWorkspaceActivity: (workspaceId: string) =>
     isTauriEnv()

@@ -578,6 +578,9 @@ async fn dispatch_api(
         ("GET", [a, b, c]) if a == "api" && b == "auth" && c == "verify" => {
             Ok((200, json!({ "ok": true })))
         }
+        ("GET", [a, b]) if a == "api" && b == "active_work" => {
+            Ok((200, serde_json::to_value(runtime.active_work()?)?))
+        }
         ("GET", [a, b]) if a == "api" && b == "active_bmad_updates" => {
             Ok((200, serde_json::to_value(runtime.active_bmad_updates()?)?))
         }

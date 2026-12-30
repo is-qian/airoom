@@ -132,6 +132,18 @@ impl RoomOrchestrator {
         stopped
     }
 
+    pub(crate) fn active_work(&self) -> Result<Option<crate::models::ActiveWork>> {
+        // Avoid opening a database transaction for every idle project.
+        if self.trace_cancels.is_empty() && self.pending_interactions.is_empty() {
+            return Ok(None);
+        }
+        let activity = self.workspace_activity()?;
+        Ok(Some(crate::models::ActiveWork {
+            agent_activity: activity.agent_activity,
+            pending_ids: activity.pending_approvals.into_iter().map(|a| a.id).collect(),
+        }))
+    }
+
     pub fn workspace_activity(&self) -> Result<WorkspaceActivity> {
         let pending_approvals = self.db.list_pending_approvals()?;
         let mut agent_activity: Vec<_> = self
