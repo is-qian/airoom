@@ -6,7 +6,9 @@
 
 ## 安装
 
-在 Linux x86_64 和 Apple Silicon 上，串口工具、项目终端和硬件设计默认未安装。通过右侧 **扩展** 按需安装、升级、禁用或卸载。详见[扩展使用与构建说明](extensions_zh.md)。
+在 Linux x86_64 和 Apple Silicon 上，串口工具、项目终端和硬件设计默认未安装。通过右侧 **扩展** 按需安装、升级、禁用或卸载。在扩展中心粘贴公开 GitHub 仓库链接即可获取插件并跟踪原仓库的更新。自己编译的通用插件可直接选择本地包并确认安装。详见[扩展使用与构建说明](extensions_zh.md)。
+
+在本机 Linux x86_64 桌面使用[独立桌宠](extensions_zh.md#独立桌宠)时，首次点击 **放到桌面**。保持插件启用并信任面板，重启后会自动恢复。点击 **收回桌宠** 可以取消恢复。
 
 在[发布页](https://github.com/is-qian/airoom/releases/latest)展开 **Assets**。下载后可将文件的 SHA256 摘要与同一版本的 `SHA256SUMS.txt` 对照。
 
