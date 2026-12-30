@@ -11,6 +11,11 @@ use std::io::{self, Read, Write};
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum SkillRequest {
     List,
+    RoleSkills {
+        language: String,
+        #[serde(default)]
+        changes: Vec<RoleChange>,
+    },
     Read {
         id: String,
     },
@@ -60,6 +65,7 @@ pub struct SkillBinding {
 #[serde(untagged)]
 pub enum SkillResponse {
     File(SkillFile),
+    Roles(Vec<RoleSkills>),
     Library {
         skills: Vec<SkillDefinition>,
         roots: Vec<PathBuf>,
@@ -134,7 +140,7 @@ fn require_free(path: &Path) -> Result<()> {
     }
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     tmp.write_all(bytes)?;
     tmp.persist(path).map_err(|e| e.error)?;
@@ -396,10 +402,16 @@ impl AppRuntime {
             let (raw, _) = SkillCatalog::load(global).file(&root, &id)?;
             return Ok(SkillResponse::File(SkillFile { id, raw }));
         }
+        if let SkillRequest::RoleSkills { language, changes } = request {
+            return self
+                .role_skills(&language, changes)
+                .map(SkillResponse::Roles);
+        }
         let mut paths = roots(global)?;
         let workspaces = self.list_workspaces()?;
         let request = match request {
             SkillRequest::Delete { previous, unbind } => {
+                roles::check_unbound(global, [&previous.id])?;
                 unbind_and_trash(global, &workspaces, &previous, unbind)?;
                 SkillRequest::List
             }
@@ -440,13 +452,16 @@ impl AppRuntime {
         match request {
             SkillRequest::List => changed = false,
             SkillRequest::PrepareDelete { previous } => {
+                roles::check_unbound(global, [&previous.id])?;
                 check_file(&root, &previous)?;
                 if !warnings.is_empty() {
                     return Err(InvalidInput(warnings.join(" / ")));
                 }
                 changed = false;
             }
-            SkillRequest::Read { .. } | SkillRequest::Delete { .. } => unreachable!(),
+            SkillRequest::RoleSkills { .. }
+            | SkillRequest::Read { .. }
+            | SkillRequest::Delete { .. } => unreachable!(),
             SkillRequest::Save { raw, previous } => {
                 check_size(&raw)?;
                 let id = parse_raw(&raw).map_err(InvalidInput)?.0.name;
@@ -455,6 +470,7 @@ impl AppRuntime {
                     let dir = check_file(&root, &previous)?;
                     let dest = root.join(&id);
                     if rename {
+                        roles::check_unbound(global, [&previous.id])?;
                         if bindings.contains_key(&previous.id) {
                             return Err(InvalidInput(
                                 "改名前请先解除员工绑定 / Unbind this skill before renaming it"
@@ -541,6 +557,13 @@ impl AppRuntime {
                         "请先解除该目录的员工绑定 / Unbind skills from this directory first".into(),
                     ));
                 }
+                roles::check_unbound(
+                    global,
+                    catalog
+                        .external
+                        .iter()
+                        .filter_map(|(id, dir)| (dir == &path).then_some(id)),
+                )?;
                 paths.retain(|p| p != &path);
                 write_file(
                     &global.join("skill-roots.json"),
@@ -594,6 +617,130 @@ mod tests {
             raw: raw(id),
             previous: None,
         }
+    }
+
+    fn change(role: &crate::models::AgentTemplate, ids: &[&str]) -> RoleChange {
+        RoleChange {
+            id: role.id.clone(),
+            previous: role.skill_ids.clone(),
+            skill_ids: ids.iter().map(|id| id.to_string()).collect(),
+        }
+    }
+
+    fn save_roles(changes: Vec<RoleChange>) -> SkillRequest {
+        SkillRequest::RoleSkills {
+            language: "zh-CN".into(),
+            changes,
+        }
+    }
+
+    #[test]
+    fn role_defaults_persist_and_only_seed_new_members() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = app(&tmp);
+        let existing = tmp.path().join("existing");
+        fs::create_dir(&existing).unwrap();
+        fs::create_dir(tmp.path().join("new")).unwrap();
+        let before = rt.open_workspace(&existing).unwrap();
+        let defaults = crate::db::built_in_agent_templates("en");
+        let role = |id: &str| defaults.iter().find(|t| t.id == id).unwrap();
+        let carol = ["code-review", "test-coverage-review", "meeting-minutes"];
+        rt.skill_request(create("example")).unwrap();
+        rt.skill_request(save_roles(vec![
+            change(role("bmad-architect"), &[]),
+            change(role("tpl-reviewer"), &carol),
+            change(role("hw-pcb"), &["example"]),
+        ]))
+        .unwrap();
+        assert!(rt
+            .skill_request(PrepareDelete {
+                previous: file("example")
+            })
+            .is_err());
+        drop(rt);
+
+        let rt = app(&tmp);
+        let roles = rt.agent_templates("en").unwrap();
+        assert_eq!(roles.len(), defaults.len());
+        assert_eq!(
+            roles.iter().find(|t| t.id == "hw-pcb").unwrap().skill_ids,
+            ["example"]
+        );
+        let after = rt.open_workspace(&existing).unwrap();
+        for (old, new) in before.agents.iter().zip(after.agents) {
+            assert_eq!(old.skill_ids, new.skill_ids);
+        }
+        let new = rt.open_workspace(&tmp.path().join("new")).unwrap();
+        for agent in &new.agents {
+            let template = roles.iter().find(|t| t.name == agent.name).unwrap();
+            assert_eq!(agent.skill_ids, template.skill_ids);
+            match agent.name.as_str() {
+                "Alice" => assert!(agent.skill_ids.is_empty()),
+                "Carol" => assert_eq!(agent.skill_ids, carol),
+                _ => assert_eq!(template, role(&template.id)),
+            }
+        }
+        let reset = roles
+            .iter()
+            .filter(|t| t.skill_ids != role(&t.id).skill_ids)
+            .map(|t| RoleChange {
+                id: t.id.clone(),
+                previous: t.skill_ids.clone(),
+                skill_ids: role(&t.id).skill_ids.clone(),
+            })
+            .collect();
+        rt.skill_request(save_roles(reset)).unwrap();
+        assert_eq!(rt.agent_templates("en").unwrap(), defaults);
+        assert!(rt
+            .skill_request(PrepareDelete {
+                previous: file("example")
+            })
+            .is_ok());
+    }
+
+    #[test]
+    fn broken_role_defaults_do_not_block_existing_workspaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = app(&tmp);
+        let original = rt.open_workspace(tmp.path()).unwrap();
+        fs::write(rt.global_dir().join("role-skills.json"), "{").unwrap();
+        drop(rt);
+        let rt = app(&tmp);
+        assert!(rt.agent_templates("en").is_err());
+        let reopened = rt.open_workspace(tmp.path()).unwrap();
+        assert_eq!(reopened.agents[0].id, original.agents[0].id);
+    }
+
+    #[test]
+    fn role_edits_reject_stale_or_invalid_batches_without_partial_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = app(&tmp);
+        let roles = rt.agent_templates("en").unwrap();
+        let mut unknown = change(&roles[1], &[]);
+        unknown.id = "unknown-role".into();
+        for bad in [
+            unknown,
+            change(&roles[1], &["unknown-skill"]),
+            change(&roles[1], &["code-review", "code-review"]),
+            change(&roles[1], &["!code-review"]),
+            change(&roles[1], &["unavailable:plugin"]),
+            change(&roles[0], &[]),
+        ] {
+            assert!(rt
+                .skill_request(save_roles(vec![change(&roles[0], &[]), bad]))
+                .is_err());
+            assert_eq!(rt.agent_templates("en").unwrap(), roles);
+        }
+        rt.skill_request(save_roles(vec![change(&roles[0], &[])]))
+            .unwrap();
+        let saved = rt.agent_templates("en").unwrap();
+        assert!(rt
+            .skill_request(save_roles(vec![
+                change(&roles[1], &[]),
+                change(&roles[0], &["code-review"]),
+            ]))
+            .is_err());
+        assert_eq!(rt.agent_templates("en").unwrap(), saved);
     }
 
     #[test]

@@ -410,6 +410,17 @@ async fn optional_team_is_atomic_and_preview_must_be_approved() {
         .unwrap();
     let id = &room.id;
     let a = &room.member_ids;
+    let runtime = std::sync::Arc::new(runtime);
+    let analyst = runtime.agent_templates("en").unwrap().into_iter()
+        .find(|role| role.id == "bmad-analyst").unwrap();
+    runtime.manage_skills(airoom_core::skills::SkillRequest::RoleSkills {
+        language: "en".into(),
+        changes: vec![airoom_core::skills::RoleChange {
+            id: analyst.id,
+            previous: analyst.skill_ids,
+            skill_ids: vec!["code-analysis".into()],
+        }],
+    }).await.unwrap();
     let mut plan = spec(&a[0]);
     plan.extras = vec![Breakdown, Business, UiDesign, Product];
     plan.members = vec![
@@ -453,6 +464,10 @@ async fn optional_team_is_atomic_and_preview_must_be_approved() {
         [Business, Product, Design, UiDesign, Breakdown, Build, Test, Review]
     );
     assert_eq!(db.list_agents().unwrap().len(), 8);
+    assert_eq!(
+        db.get_agent(&t.spec.members[0]).unwrap().unwrap().skill_ids,
+        ["code-analysis"]
+    );
     assert_eq!(db.get_room(id).unwrap().unwrap().member_ids.len(), 8);
     for (index, name) in [
         "Mary", "John", "Alice", "Sally", "Sofia", "Amelia", "Bob", "Carol",

@@ -365,8 +365,11 @@ fn reorder_workspaces(
 }
 
 #[tauri::command]
-fn get_agent_templates(language: String) -> Vec<AgentTemplate> {
-    airoom_core::db::built_in_agent_templates(&language)
+fn get_agent_templates(
+    state: State<'_, DesktopState>,
+    language: String,
+) -> Result<Vec<AgentTemplate>, String> {
+    state.runtime.agent_templates(&language).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

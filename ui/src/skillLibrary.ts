@@ -1,4 +1,4 @@
-import type { SkillBinding, SkillDefinition, SkillLibrary } from './types';
+import type { RoleChange, RoleSkills, SkillBinding, SkillDefinition, SkillLibrary } from './types';
 
 type PluginSkill = { id: string; description: string; bind: string[] };
 export type LibraryItem = (SkillDefinition | (PluginSkill & { source: 'plugin'; error: null })) & {
@@ -21,4 +21,17 @@ export function libraryItems(library: SkillLibrary, plugins: PluginSkill[]): Lib
 export function newDocument(name: string, description: string, body: string) {
   return ['---', 'name: ' + JSON.stringify(name.trim()), 'description: ' + JSON.stringify(description.trim()),
     '---', '', body.trim(), ''].join('\n');
+}
+
+export function sameSkills(a: string[], b: string[]) {
+  return a.length === b.length && a.every(id => b.includes(id));
+}
+
+export function roleChanges(roles: RoleSkills[], drafts: Record<string, string[]>): RoleChange[] {
+  return roles.flatMap(({ id, skill_ids: previous, default_skill_ids }) => {
+    const draft = drafts[id];
+    if (!draft || sameSkills(previous, draft)) return [];
+    const skill_ids = sameSkills(default_skill_ids, draft) ? default_skill_ids : draft;
+    return [{ id, previous, skill_ids }];
+  });
 }

@@ -34,6 +34,16 @@ export interface AgentTemplate {
   require_approval_for_write: boolean;
 }
 
+export interface RoleSkills extends Pick<AgentTemplate, 'id' | 'name' | 'role' | 'avatar' | 'skill_ids'> {
+  default_skill_ids: string[];
+}
+
+export interface RoleChange {
+  id: string;
+  previous: string[];
+  skill_ids: string[];
+}
+
 export type SkillSource = 'built_in' | 'global' | 'external';
 
 export interface SkillFile {

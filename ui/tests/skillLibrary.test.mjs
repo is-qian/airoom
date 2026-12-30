@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { libraryItems, newDocument, skillBindings } from '../src/skillLibrary.ts';
+import { libraryItems, newDocument, roleChanges, skillBindings } from '../src/skillLibrary.ts';
 
 test('skill metadata is quoted without changing Markdown', () => {
   const description = 'Review: "draft" #1\n---';
@@ -32,4 +32,19 @@ test('confirmation retains distinct identities even when names match', () => {
   const library = { bindings: { custom: [first, second] } };
   assert.deepEqual(skillBindings(library, 'custom'), [first, second]);
   assert.deepEqual(skillBindings(library, 'constructor'), []);
+});
+
+test('role drafts keep an empty selection and restore only the chosen role in default order', () => {
+  const roles = [
+    { id: 'a', skill_ids: ['one'], default_skill_ids: ['one'] },
+    { id: 'b', skill_ids: ['two'], default_skill_ids: ['one', 'two'] },
+    { id: 'c', skill_ids: ['three', 'four'], default_skill_ids: ['three', 'four'] },
+  ];
+  const drafts = { a: [], b: ['two', 'one'], c: ['four', 'three'] };
+  assert.deepEqual(roleChanges(roles, drafts), [
+    { id: 'a', previous: ['one'], skill_ids: [] },
+    { id: 'b', previous: ['two'], skill_ids: ['one', 'two'] },
+  ]);
+  assert.deepEqual(roleChanges(roles, { a: ['one'] }), []);
+  assert.deepEqual(roleChanges(roles, {}), []);
 });

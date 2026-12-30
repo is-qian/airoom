@@ -1,6 +1,6 @@
 import type { AgentTemplate } from './types';
 
-export const hardwareRole = (template: AgentTemplate) => template.id.startsWith('hw-');
+export const hardwareRole = (template: Pick<AgentTemplate, 'id'>) => template.id.startsWith('hw-');
 export function suggestedHardwareRole(templates: AgentTemplate[], role: string, ids: string[]) {
   const roles = templates.filter(hardwareRole);
   return roles.find(t => t.role === role) ?? roles.find(t => t.skill_ids.some(id =>

@@ -817,11 +817,15 @@ impl AppRuntime {
         }
         let global_cfg = self.config_store.load_global_config()?;
         let db_path = ConfigStore::workspace_db_path(&info.path);
-        let db = WorkspaceDb::open(
+        let db = WorkspaceDb::open_with_defaults(
             &db_path,
-            &global_cfg.agent_templates,
             global_cfg.default_max_auto_turns,
             &global_cfg.language,
+            || {
+                let mut templates = global_cfg.agent_templates;
+                crate::skills::roles::apply(self.global_dir(), &mut templates)?;
+                Ok(templates)
+            },
         )?;
         let orchestrator = Arc::new(RoomOrchestrator::new(
             info.id.clone(),

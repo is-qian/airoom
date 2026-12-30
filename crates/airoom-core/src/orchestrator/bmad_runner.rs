@@ -167,7 +167,8 @@ impl RoomOrchestrator {
                 .any(|id| id.starts_with("new:") || id.starts_with("invite:"))
         {
             let cfg = self.config_store.load_global_config()?;
-            let room = self.db.save_bmad_team(&mut task, &cfg.language)?;
+            let templates = crate::skills::roles::templates(self.config_store.global_dir(), &cfg.language)?;
+            let room = self.db.save_bmad_team(&mut task, &templates)?;
             let _ = self.event_tx.send(RuntimeEvent::RoomUpdated {
                 workspace_id: self.workspace_id.clone(),
                 room,

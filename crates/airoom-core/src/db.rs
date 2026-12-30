@@ -168,6 +168,17 @@ impl WorkspaceDb {
         default_max_auto_turns: usize,
         language: &str,
     ) -> Result<Self> {
+        Self::open_with_defaults(db_path, default_max_auto_turns, language, || {
+            Ok(default_templates.to_vec())
+        })
+    }
+
+    pub(crate) fn open_with_defaults(
+        db_path: &Path,
+        default_max_auto_turns: usize,
+        language: &str,
+        templates: impl FnOnce() -> Result<Vec<AgentTemplate>>,
+    ) -> Result<Self> {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -381,8 +392,11 @@ impl WorkspaceDb {
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
-        db.seed_defaults_if_empty(default_templates, default_max_auto_turns, language)?;
+        // Newly chosen bindings may exactly match a historical preset.
         db.upgrade_team_skills()?;
+        if db.list_agents()?.is_empty() {
+            db.seed_defaults(&templates()?, default_max_auto_turns, language)?;
+        }
         Ok(db)
     }
 
@@ -495,17 +509,12 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    fn seed_defaults_if_empty(
+    fn seed_defaults(
         &self,
         templates: &[AgentTemplate],
         default_max_auto_turns: usize,
         language: &str,
     ) -> Result<()> {
-        let existing_agents = self.list_agents()?;
-        if !existing_agents.is_empty() {
-            return Ok(());
-        }
-
         let seed = seed_locale_copy(language);
         let english_defaults = crate::models::team_templates();
         let mut agent_ids = Vec::new();
@@ -1097,7 +1106,7 @@ impl WorkspaceDb {
     pub(crate) fn save_bmad_team(
         &self,
         task: &mut crate::bmad::Task,
-        language: &str,
+        templates: &[AgentTemplate],
     ) -> Result<Room> {
         use crate::bmad::{invalid, Stage::*};
         let mut room = self
@@ -1132,7 +1141,6 @@ impl WorkspaceDb {
         } else {
             None
         };
-        let templates = built_in_agent_templates(language);
         for (stage, id) in stages.into_iter().zip(&mut task.spec.members) {
             if original.contains(id) {
                 continue;

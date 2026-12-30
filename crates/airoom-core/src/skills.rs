@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod manager;
+pub(crate) mod roles;
+pub use roles::{RoleChange, RoleSkills};
 pub use manager::{SkillRequest, SkillResponse};
 
 const MAX_SKILL_BYTES: u64 = 256 * 1024;

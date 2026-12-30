@@ -39,6 +39,8 @@ import type {
   SendImageInput,
   SerialPortInfo,
   SerialSessionStatus,
+  RoleChange,
+  RoleSkills,
   SkillFile,
   SkillLibrary,
   SkillRequest,
@@ -128,7 +130,8 @@ function qs(params: Record<string, string | number | null | undefined>): string 
   return s ? `?${s}` : '';
 }
 
-function skillRequest<T>(request: SkillRequest | { action: 'read'; id: string }) {
+function skillRequest<T>(request: SkillRequest | { action: 'read'; id: string }
+  | { action: 'role_skills'; language: string; changes: RoleChange[] }) {
   return isTauriEnv()
     ? invoke<T>('manage_skills', { request })
     : apiFetch<T>('/api/skills', { method: 'POST', body: JSON.stringify(request) });
@@ -350,6 +353,8 @@ export const api = {
           body: JSON.stringify({ ordered_ids: orderedIds }),
         }),
 
+  roleSkills: (language: string, changes: RoleChange[] = []) =>
+    skillRequest<RoleSkills[]>({ action: 'role_skills', language, changes }),
   readSkill: (id: string) => skillRequest<SkillFile>({ action: 'read', id }),
   manageSkills: (request: SkillRequest) => skillRequest<SkillLibrary>(request),
 

@@ -729,7 +729,7 @@ async fn dispatch_api(
         }
         ("GET", [a, b]) if a == "api" && b == "agent-templates" => {
             let language = query.get("language").map(String::as_str).unwrap_or("en");
-            let templates = crate::db::built_in_agent_templates(language);
+            let templates = runtime.agent_templates(language)?;
             Ok((200, serde_json::to_value(templates)?))
         }
         ("GET", [a, b, provider_id, d]) if a == "api" && b == "providers" && d == "quota" => {

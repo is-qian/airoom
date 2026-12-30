@@ -420,13 +420,19 @@ mod tests {
         legacy.agent_templates = templates;
 
         let existing_dir = TempDir::new().unwrap();
+        let existing_db = ConfigStore::workspace_db_path(existing_dir.path().to_str().unwrap());
         WorkspaceDb::open(
-            &ConfigStore::workspace_db_path(existing_dir.path().to_str().unwrap()),
+            &existing_db,
             &legacy.agent_templates,
             4,
             language,
         )
         .unwrap();
+        // The fixture represents a workspace from before skill migrations.
+        rusqlite::Connection::open(existing_db)
+            .unwrap()
+            .pragma_update(None, "user_version", 0)
+            .unwrap();
         store.save_global_config(&legacy).unwrap();
 
         let runtime = AppRuntime::with_config_store(store.clone()).unwrap();

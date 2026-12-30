@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ComponentType } from 'react';
-import { ArrowLeft, BookOpen, ChevronRight, Download, FolderPlus, Plus, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChevronRight, Download, FolderPlus, Plus, RefreshCw, Search, Trash2, Upload, Users, X } from 'lucide-react';
 import { api, isTauriEnv } from '../api';
 import { useContributions } from '../extensions';
 import { getT, type Lang } from '../i18n';
-import { libraryItems, newDocument, skillBindings, type LibraryItem } from '../skillLibrary';
-import type { SkillBinding, SkillDefinition, SkillFile, SkillLibrary, SkillRequest } from '../types';
+import { libraryItems, newDocument, roleChanges, skillBindings, type LibraryItem } from '../skillLibrary';
+import { RoleSkillEditor } from './RoleSkillEditor';
+import type { RoleSkills, SkillBinding, SkillDefinition, SkillFile, SkillLibrary, SkillRequest } from '../types';
 
 interface Props {
   lang: Lang;
@@ -40,6 +41,11 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
   const [category, setCategory] = useState<LibraryItem['source'] | 'all'>('all');
   const [picker, setPicker] = useState<FolderAction>();
   const [editor, setEditor] = useState<Editor>();
+  const [roles, setRoles] = useState<RoleSkills[]>();
+  const [drafts, setDrafts] = useState<Record<string, string[]>>({});
+  const changes = roleChanges(roles ?? [], drafts);
+  const roleTitle = tr('默认角色技能', 'Default role skills');
+  const inList = !editor && !roles;
   const [raw, setRaw] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -65,6 +71,8 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
   const back = tr('返回列表', 'Back to skills');
 
   function reset() {
+    setRoles(undefined);
+    setDrafts({});
     setEditor(undefined);
     setName('');
     setDescription('');
@@ -77,8 +85,8 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
     if (busy) return;
     if (confirm) setConfirm(undefined);
     else if (picker) setPicker(undefined);
-    else if (dirty) setConfirm({ text: tr('放弃未保存的更改？', 'Discard unsaved changes?'), run: reset });
-    else if (editor) reset();
+    else if (dirty || changes.length) setConfirm({ text: tr('放弃未保存的更改？', 'Discard unsaved changes?'), run: reset });
+    else if (!inList) reset();
     else onClose();
   }
 
@@ -103,6 +111,22 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
     try { await task(); }
     catch (err) { setError(String(err)); }
     finally { setBusy(false); }
+  }
+
+  function editRoles() {
+    void run(async () => {
+      const data = await api.roleSkills(lang);
+      if (!data.length) throw new Error(t.roleTemplateError);
+      setRoles(data);
+    });
+  }
+
+  function saveRoles() {
+    void run(async () => {
+      setRoles(await api.roleSkills(lang, changes));
+      setDrafts({});
+      setNotice(tr('已保存默认角色技能', 'Default role skills saved'));
+    });
   }
 
   function requestDelete(previous: SkillFile) {
@@ -189,22 +213,28 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
       className="m-auto w-[calc(100%-2rem)] max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 text-xs text-slate-200 shadow-2xl backdrop:bg-black/70">
       <div inert={!!confirm || !!picker} className="flex h-[min(84vh,46rem)] flex-col">
         <header className="flex items-center gap-2 border-b border-slate-800 p-4">
-          {editor ? <button aria-label={back} title={back} onClick={leave} className={button}><ArrowLeft size={15} /></button>
+          {!inList ? <button aria-label={back} title={back} onClick={leave} className={button}><ArrowLeft size={15} /></button>
             : <BookOpen size={17} className="text-blue-400" />}
-          <h2 className="min-w-0 truncate text-sm font-semibold">{editor ? item?.id ?? add : t.skillManager}</h2>
+          <h2 className="min-w-0 truncate text-sm font-semibold">{roles ? roleTitle : editor ? item?.id ?? add : t.skillManager}</h2>
           {item && <span className="text-cyan-300">{categories[item.source]}</span>}
           <div className="ml-auto flex gap-2">
-            {!editor && <button className={button} disabled={busy} title={t.inspectorRefresh} aria-label={t.inspectorRefresh}
+            {inList && <button className={button} disabled={busy} title={t.inspectorRefresh} aria-label={t.inspectorRefresh}
               onClick={() => update({ action: 'list' })}><RefreshCw size={14} className={busy ? 'animate-spin' : ''} /></button>}
-            <button className={button} disabled={busy} onClick={leave} aria-label={editor ? back : t.close}><X size={15} /></button>
+            <button className={button} disabled={busy} onClick={leave} aria-label={t.close}><X size={15} /></button>
           </div>
         </header>
         {error && <div role="alert" className="break-words bg-rose-950/60 p-3 text-rose-200">{error}</div>}
         {notice && <div role="status" className="break-words bg-teal-950 p-3 text-teal-200">{notice}</div>}
-        {!editor ? <>
+        {roles ? <RoleSkillEditor lang={lang} roles={roles} items={items} drafts={drafts} busy={busy}
+          changes={changes} onCancel={leave} onSave={saveRoles} onChange={(id, ids) => {
+            setNotice('');
+            setDrafts(prev => ({ ...prev, [id]: ids }));
+          }} /> : !editor ? <>
           <div className="space-y-3 p-4 pb-2">
             <div className="flex flex-wrap gap-2">
               <button disabled={busy || !library} className={primary} onClick={() => { reset(); setEditor('new'); }}><Plus size={14} />{add}</button>
+              <button disabled={busy || !library} className={button} onClick={editRoles}>
+                <Users size={14} className="text-blue-300" />{roleTitle}</button>
               <button disabled={busy || !library} className={button} title={titles.import} onClick={() => choose('import')}>
                 <Upload size={14} />{tr('导入文件夹', 'Import folder')}</button>
               <button disabled={busy || !library} className={button} title={titles.add_root} onClick={() => choose('add_root')}>
