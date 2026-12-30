@@ -7,6 +7,7 @@ use std::io::Write;
 pub enum GitAction {
     Repositories,
     Status,
+    History { offset: u32, head: Option<String> },
     Diff { path: String, staged: bool },
     Stage { paths: Vec<String> },
     Unstage { paths: Vec<String> },
@@ -21,8 +22,95 @@ pub enum GitAction {
 pub enum GitResult {
     Repositories(Vec<String>),
     Status(GitStatusResponse),
+    History(GitHistory),
     Diff(GitDiffFile),
     Output(String),
+}
+
+#[derive(Serialize)]
+pub struct GitHistory {
+    branch: Option<String>,
+    offset: u32,
+    commits: Vec<GitCommit>,
+    has_more: bool,
+}
+
+#[derive(Serialize)]
+struct GitCommit {
+    hash: String,
+    author: String,
+    committed_at: String,
+    message: String,
+}
+
+const HISTORY_PAGE_SIZE: usize = 30;
+
+fn history(dir: &Path, offset: u32, expected_head: Option<&str>) -> Result<GitHistory> {
+    let mut page = GitHistory {
+        branch: current_branch_name(dir),
+        offset: 0,
+        commits: Vec::new(),
+        has_more: false,
+    };
+    let revision = run_git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    if revision.status.code() == Some(1) {
+        return Ok(page);
+    }
+    let head = checked_output("rev-parse", revision)?;
+    // A new tip invalidates offsets, including after a rebase or branch switch.
+    if expected_head == Some(&head) {
+        page.offset = offset;
+    }
+    let bytes = read_git_prefix(
+        dir,
+        "log",
+        &[
+            "--no-show-signature",
+            "--no-notes",
+            "--no-color",
+            "--encoding=UTF-8",
+            "-z",
+            "--format=%H%x00%an%x00%cI%x00%B",
+            &format!("--skip={}", page.offset),
+            &format!("--max-count={}", HISTORY_PAGE_SIZE + 1),
+            &head,
+            "--",
+        ],
+    )?;
+    let raw = String::from_utf8_lossy(&bytes);
+    let mut fields = raw.split_terminator('\0').peekable();
+    while let Some(hash) = fields.next() {
+        if page.commits.len() == HISTORY_PAGE_SIZE {
+            page.has_more = true;
+            break;
+        }
+        let (Some(author), Some(committed_at), Some(message)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            break;
+        };
+        let incomplete = fields.peek().is_none() && !raw.ends_with('\0');
+        if incomplete && !page.commits.is_empty() {
+            break;
+        }
+        page.commits.push(GitCommit {
+            hash: hash.into(),
+            author: author.into(),
+            committed_at: committed_at.into(),
+            message: if incomplete {
+                format!("{}…", message.trim_end())
+            } else {
+                message.trim_end().into()
+            },
+        });
+    }
+    if bytes.len() > MAX_DIFF_BYTES {
+        if page.commits.is_empty() {
+            return Err(AiRoomError::Other("Git commit metadata too large".into()));
+        }
+        page.has_more = true;
+    }
+    Ok(page)
 }
 
 fn is_repo(dir: &Path) -> bool {
@@ -105,6 +193,9 @@ pub fn execute(
                 get_git_status(&dir, None)?
             };
             return Ok(GitResult::Status(status));
+        }
+        GitAction::History { offset, head } => {
+            return history(&dir, offset, head.as_deref()).map(GitResult::History);
         }
         GitAction::Diff { path, staged } => {
             return diff_file(&dir, &path, Some(staged)).map(GitResult::Diff);
@@ -260,6 +351,79 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn history_paginates_and_restarts_when_head_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        init(dir);
+        let empty = history(dir, 0, None).unwrap();
+        assert!(empty.commits.is_empty() && !empty.has_more);
+        assert_eq!(empty.branch.as_deref(), Some("main"));
+
+        git(
+            dir,
+            &["commit", "--allow-empty", "--allow-empty-message", "-m", ""],
+        );
+        for i in 1..=HISTORY_PAGE_SIZE {
+            git(
+                dir,
+                &[
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    &format!("修复 {i}\n\nbody\t|\nmore"),
+                ],
+            );
+        }
+        let first = history(dir, 0, None).unwrap();
+        assert_eq!(first.commits.len(), HISTORY_PAGE_SIZE);
+        assert!(first.has_more);
+        let latest = &first.commits[0];
+        assert_eq!(latest.author, "Test");
+        assert_eq!(
+            latest.message,
+            format!("修复 {HISTORY_PAGE_SIZE}\n\nbody\t|\nmore")
+        );
+        assert_eq!(latest.hash, git(dir, &["rev-parse", "HEAD"]));
+        assert_eq!(
+            latest.committed_at,
+            git(dir, &["log", "-1", "--format=%cI"])
+        );
+        let offset = first.commits.len() as u32;
+        let second = history(dir, offset, Some(&latest.hash)).unwrap();
+        assert_eq!(second.offset, offset);
+        assert_eq!(second.commits.len(), 1);
+        assert!(second.commits[0].message.is_empty() && !second.has_more);
+
+        git(dir, &["switch", "--detach", "HEAD~1"]);
+        let reset = history(dir, offset, Some(&latest.hash)).unwrap();
+        assert_eq!(reset.offset, 0);
+        assert_eq!(reset.commits[0].hash, first.commits[1].hash);
+        assert!(!reset.has_more);
+    }
+
+    #[test]
+    fn history_is_scoped_to_selected_repo_and_bounds_large_messages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("nested");
+        init(root);
+        init(&dir);
+        git(&dir, &["commit", "--allow-empty", "-m", "base"]);
+        fs::write(dir.join("message"), "大".repeat(MAX_DIFF_BYTES)).unwrap();
+        git(&dir, &["commit", "--allow-empty", "-F", "message"]);
+        let action = serde_json::from_str(r#"{"action":"history","offset":0}"#).unwrap();
+        let GitResult::History(page) = execute(root, None, "nested", action).unwrap() else {
+            panic!("Expected history");
+        };
+        assert_eq!(page.commits.len(), 1);
+        assert!(page.commits[0].message.ends_with('…') && page.has_more);
+        assert!(page.commits[0].message.len() <= MAX_DIFF_BYTES);
+        let more = history(&dir, 1, Some(&page.commits[0].hash)).unwrap();
+        assert_eq!(more.commits[0].message, "base");
+        assert!(!more.has_more);
     }
 
     #[test]

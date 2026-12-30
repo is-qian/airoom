@@ -635,11 +635,12 @@ pub fn get_git_diff(
     diff_file(&root, file_path, None)
 }
 
-fn read_diff_prefix(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+fn read_git_prefix(dir: &Path, command: &str, args: &[&str]) -> Result<Vec<u8>> {
     // Avoid blocking on a full stderr pipe while reading a bounded amount of stdout.
     let mut errors = tempfile::tempfile()?;
     let mut child = Command::new("git")
         .current_dir(dir)
+        .args(["--literal-pathspecs", command])
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -663,7 +664,7 @@ fn read_diff_prefix(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
         let mut stderr = Vec::new();
         errors.take(8192).read_to_end(&mut stderr)?;
         return Err(AiRoomError::Other(format!(
-            "git diff failed: {}",
+            "git {command} failed: {}",
             String::from_utf8_lossy(&stderr).trim()
         )));
     }
@@ -734,7 +735,7 @@ fn diff_file(effective: &Path, file_path: &str, staged: Option<bool>) -> Result<
         });
     }
 
-    let mut args = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "-U3"];
+    let mut args = vec!["--no-ext-diff", "-U3"];
     match staged {
         Some(true) => args.push("--cached"),
         Some(false) => {}
@@ -746,7 +747,7 @@ fn diff_file(effective: &Path, file_path: &str, staged: Option<bool>) -> Result<
     if let Some(old) = entry.old_path.as_deref() {
         args.push(old);
     }
-    let raw_bytes = read_diff_prefix(effective, &args)?;
+    let raw_bytes = read_git_prefix(effective, "diff", &args)?;
     let byte_truncated = raw_bytes.len() > MAX_DIFF_BYTES;
     let slice = &raw_bytes[..raw_bytes.len().min(MAX_DIFF_BYTES)];
     let raw_str = String::from_utf8_lossy(slice);
@@ -1007,6 +1008,13 @@ mod tests {
         assert!(run_git(Path::new(&wt_path), &["add", "main.txt", "new_file.txt"]).unwrap().status.success());
         let merge_res = merge_room_worktree(&repo, &wt_path, &branch, Some("feat: auth")).unwrap();
         assert!(merge_res.ok);
+        let history = panel::GitAction::History { offset: 0, head: None };
+        let result = panel::execute(&repo, Some(&room), ".", history).unwrap();
+        let page = serde_json::to_value(result).unwrap();
+        assert_eq!(page["branch"], branch);
+        let tip = git_stdout_trimmed(Path::new(&wt_path), &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(page["commits"][0]["hash"], tip);
+        assert_ne!(tip, git_stdout_trimmed(&repo, &["rev-parse", "HEAD"]).unwrap());
         let merged_content = std::fs::read_to_string(repo.join("main.txt")).unwrap();
         assert!(merged_content.contains("line 2 updated"));
 
