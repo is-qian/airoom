@@ -1,63 +1,23 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import * as jsx from 'react/jsx-runtime';
-import { Blocks, Building2, Cat, Cable, CircuitBoard, TerminalSquare, RefreshCw } from 'lucide-react';
+import { Blocks, RefreshCw } from 'lucide-react';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { api } from './api';
 import { getDemoScene } from './demoData';
-import { getT } from './i18n';
+import { getT, SUPPORTED_LOCALES } from './i18n';
 import { ed25519 } from '@noble/curves/ed25519';
 import trust from './pluginTrust.json';
 import { storagePrefix } from './ssh';
 import { ExtensionInstaller, useRepositoryUpdates } from './ExtensionInstaller';
 import { compareOffer, sourceIdentity, type Confirmation, type PluginSource } from './pluginSources';
-import type { Message, TerminalStatus } from './types';
-import type { HardwareTarget } from './hardware';
-import type { RightPanelProps } from './components/RightPanel';
-import type { OfficeMeeting } from './officeMeetings';
-import type { Mood, OfficeGroup, Teammate } from './roomActivity';
+import type { PanelModule, WorkspaceExtension, WorkspaceHost } from './workspaceExtension';
+import { copyTextToClipboard } from './clipboard';
+import { panelMetadata } from './panelMetadata';
+import { PanelEvents } from './panelSessions';
 
 type Id = string;
 type Action = 'install' | 'upgrade' | 'enable' | 'disable' | 'uninstall';
-type PanelModule = {
-  panelStyles?: string;
-  Panel?: React.ComponentType<{
-    lang: string;
-    query: (params: object) => Promise<unknown>;
-    team?: Teammate[];
-    groups?: OfficeGroup[];
-    meetings?: (OfficeMeeting | null)[];
-    openChat?: (id: string) => void;
-    mood?: Mood;
-    notices?: import('./petNotices').PetNotices;
-    active?: boolean;
-    localDesktop?: boolean;
-  }>;
-  HardwarePanel?: React.ComponentType<{
-    lang: string;
-    target?: HardwareTarget;
-    completed?: string;
-    messages: Message[];
-    workspaceId: string;
-    roomId: string | null;
-    onInsert: (text: string) => void;
-    canInsert: boolean;
-  }>;
-  hardwareTargets: (message: Message) => HardwareTarget[];
-  deliveryPrompt: (id: string, prompt: string) => string;
-  SerialPanel?: React.ComponentType<RightPanelProps>;
-  ProjectTerminal?: React.ComponentType<{
-    lang: string;
-    workspaceId: string;
-    workspacePath: string;
-    roomId: string | null;
-    active: boolean;
-    status: TerminalStatus | null;
-    output: string;
-    onStatusUpdate: (s: TerminalStatus) => void;
-    onClearOutput: () => void;
-  }>;
-};
 type Panels = Record<string, PanelModule>;
 export interface SkillContribution {
   checks?: string[];
@@ -72,6 +32,7 @@ export type PluginInfo = {
   source?: PluginSource | null;
   bmad?: {
     checks: string[];
+    workflow?: { kind: string; defaultChecks: string[]; inputs: Record<string, string> };
     sharedInputs?: Record<string, string[]>;
     regeneratePlacement?: boolean;
     scopedMcp?: boolean;
@@ -88,6 +49,8 @@ export type PluginInfo = {
   upgrade: boolean;
   latest: string | null;
   generation: string | null;
+  icon?: string;
+  locales?: Record<string, { title: string; description: string }>;
   title?: string;
   description?: string;
   remote: boolean;
@@ -112,6 +75,7 @@ async function loadPanel(item: PluginInfo): Promise<PanelModule> {
   const { code, manifest } = await api.managePlugin<{ code: string; manifest: string }>(id, 'panel');
   const digest = bytesToHex(sha256(new TextEncoder().encode(code)));
   const envelope = JSON.parse(manifest);
+  let legacy = true;
   // The desktop may be connected to a different host over SSH.
   if (item.source || envelope.signature) {
     let meta;
@@ -130,6 +94,8 @@ async function loadPanel(item: PluginInfo): Promise<PanelModule> {
         throw new Error(id + ' · Invalid signature');
       meta = JSON.parse(envelope.payload);
     }
+    legacy = meta.panelApi == null || meta.panelApi === 1;
+    if (!legacy && meta.panelApi !== 2) throw new Error(id + ' · Unsupported panel API');
     if (
       meta.id !== id ||
       meta.api !== 1 ||
@@ -141,27 +107,49 @@ async function loadPanel(item: PluginInfo): Promise<PanelModule> {
     throw new Error(id + ' · Untrusted panel');
   }
   Object.assign(globalThis, {
-    __airoomSdk: { react: React, jsx, api: { api }, i18n: { getT }, demo: { getDemoScene } },
+    __airoomSdk: {
+      react: React, jsx, i18n: { getT }, demo: { getDemoScene },
+      ...(legacy ? { api: { api: {
+        pickHardwareFile: api.pickHardwareFile, hardwareQuery: api.hardwareQuery,
+        getTerminalStatus: api.getTerminalStatus, startTerminal: api.startTerminal, closeTerminal: api.closeTerminal,
+        resizeTerminal: api.resizeTerminal, writeTerminal: api.writeTerminal,
+      } } } : {}),
+    },
   });
   const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
   try {
     const module = await import(/* @vite-ignore */ url);
-    const entry =
-      id === 'terminal'
-        ? 'ProjectTerminal'
-        : id === 'serial'
-          ? 'SerialPanel'
-          : id === 'hardware'
-            ? 'HardwarePanel'
-            : 'Panel';
-    if (typeof module[entry] !== 'function') throw new Error(id + ' · Missing panel entry');
-    return module;
+    const panel: PanelModule = legacy
+      ? (await import('./legacyPanels')).normalizePanel(item, module) : module;
+    if (typeof panel.Panel !== 'function') throw new Error(id + ' · Missing panel entry');
+    if (panel.workspaceExtension) {
+      if (item.source && !item.source.manifestHash && item.source.publicKey !== trust.publicKey)
+        throw new Error(id + ' · Workspace access requires an official or confirmed local build');
+      for (const { code: lang } of SUPPORTED_LOCALES) {
+        const info: WorkspaceExtension = panel.workspaceExtension(lang);
+        const actions = info.messageActions ?? [];
+        if (['resident', 'activity', 'scroll', 'roomScoped', 'fullHeight'].some(key =>
+              key in info && typeof info[key as keyof WorkspaceExtension] !== 'boolean') ||
+            (info.messageDecorations != null && typeof info.messageDecorations !== 'function') ||
+            (info.promptContribution != null && typeof info.promptContribution !== 'function') ||
+            (info.workIntervalMs != null && (!Number.isSafeInteger(info.workIntervalMs) ||
+              info.workIntervalMs < 5000 || info.workIntervalMs > 3600000)) ||
+            typeof info.title !== 'string' || typeof info.description !== 'string' ||
+            new Set(actions.map(a => a.id)).size !== actions.length ||
+            actions.some(a => typeof a.id !== 'string' || !a.id || typeof a.run !== 'function' ||
+              typeof a.label !== 'string' || (a.selectionLabel != null && typeof a.selectionLabel !== 'string') ||
+              (a.multiLabel != null && typeof a.multiLabel !== 'string')))
+          throw new Error(id + ' · Invalid workspace extension');
+      }
+    }
+    return panel;
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
 export function useExtensionState(ready: boolean) {
+  const [events] = useState(() => new PanelEvents());
   const [items, setItems] = useState<PluginInfo[]>([]);
   const [loaded, setLoaded] = useState<Partial<Panels>>({});
   const current = useRef<Partial<Panels>>({});
@@ -250,7 +238,7 @@ export function useExtensionState(ready: boolean) {
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [ready]);
-  return { items, loaded, error, busy, sync, refresh, refreshing, catalogError };
+  return { events, items, loaded, error, busy, sync, refresh, refreshing, catalogError };
 }
 
 export type ExtensionState = ReturnType<typeof useExtensionState>;
@@ -263,42 +251,6 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
   useEffect(() => {
     void state.refresh();
   }, []);
-  const names: Record<string, string> = {
-    'pixel-office': tr('像素办公室', 'Pixel Office'),
-    'desktop-pet': tr('独立桌宠', 'Desktop Pet'),
-    serial: tr('串口工具', 'Serial tools'),
-    terminal: tr('终端', 'Terminal'),
-    hardware: tr('硬件设计', 'Hardware design'),
-  };
-  const icons: Record<string, typeof Blocks> = {
-    'pixel-office': Building2,
-    'desktop-pet': Cat,
-    serial: Cable,
-    terminal: TerminalSquare,
-    hardware: CircuitBoard,
-  };
-  const desc: Record<string, string> = {
-    'pixel-office': tr(
-      '查看项目员工、分组和群聊会议，点选员工进入私聊。',
-      'See project employees, groups and meetings, or open a private chat.',
-    ),
-    'desktop-pet': tr(
-      '在面板里逗猫，或在本机 Linux 桌面打开悬浮窗。',
-      'Play in the panel or on your local Linux desktop.',
-    ),
-    serial: tr(
-      '连接主机串口、监听数据，供已授权的员工调试。',
-      'Connect to serial devices and grant agents access for debugging.',
-    ),
-    terminal: tr(
-      '在项目或工作树中运行交互式 Shell，使用当前系统用户权限。',
-      'Run an interactive shell in a project or worktree as the current user.',
-    ),
-    hardware: tr(
-      '编辑 KiCad 工程、检查制造文件、设计外壳。需另备 KiCad 和 CAD 运行时。',
-      'Edit KiCad projects, review fabrication files and design enclosures. Requires separate KiCad and CAD runtimes.',
-    ),
-  };
   const actions = {
     upgrade: tr('升级', 'Upgrade'),
     install: tr('安装', 'Install'),
@@ -352,7 +304,8 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
         const update = status === 'upgrade' ? offer : undefined;
         const upgrade = item.upgrade || !!update;
         const latest = update?.version ?? item.latest;
-        const Icon = icons[id] ?? Blocks;
+        const info = loaded[id]?.workspaceExtension?.(lang) ?? panelMetadata(item, lang);
+        const Icon = info.Icon ?? Blocks;
         const options: Action[] = !installed
           ? ['install']
           : incompatible
@@ -367,7 +320,7 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
           >
             <div className="flex flex-wrap gap-2 items-center">
               <Icon size={16} className="text-sky-300" />
-              <h3 className="font-semibold text-[13px]">{names[id] || title || id}</h3>
+              <h3 className="font-semibold text-[13px]">{info.title || title || id}</h3>
               {version && (
                 <span className="text-slate-400">
                   v{version}
@@ -386,7 +339,7 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
                         : tr('未安装', 'Not installed')}
               </span>
             </div>
-            <p className="my-2 leading-relaxed text-slate-400">{desc[id] || description || id}</p>
+            <p className="my-2 leading-relaxed text-slate-400">{info.description || description || id}</p>
             {!installed && !available && (
               <p className="mb-2 text-amber-300">
                 {tr('暂无可用版本，可从签名包安装。', 'No compatible release. Choose a signed package.')}
@@ -499,4 +452,49 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
       })}
     </section>
   );
+}
+
+type WorkspacePanel = { host: WorkspaceHost; info: WorkspaceExtension; generation: string };
+export const WorkspacePanels = createContext<{
+  panels: Record<string, WorkspacePanel>;
+  refresh: Record<string, number>;
+}>({ panels: {}, refresh: {} });
+
+export function useWorkspacePanels(
+  { items, loaded }: ExtensionState, workspaceId: string | null, lang: string,
+  openMessage: WorkspaceHost['openMessage'], showPanel: (id: string) => void,
+) {
+  const [dialog, setDialog] = useState<React.ReactNode>(null);
+  const [refresh, setRefresh] = useState<Record<string, number>>({});
+  const current = useRef({ workspaceId, loaded, openMessage, showPanel });
+  current.current = { workspaceId, loaded, openMessage, showPanel };
+  const panels = React.useMemo(() => {
+    const result: Record<string, WorkspacePanel> = {};
+    if (!workspaceId) return result;
+    for (const { id, generation } of items) {
+      const mod = loaded[id];
+      if (!mod?.workspaceExtension || !generation) continue;
+      const active = () => current.current.workspaceId === workspaceId && current.current.loaded[id] === mod;
+      const host: WorkspaceHost = {
+        copyText: copyTextToClipboard,
+        records: op => active()
+          ? api.extensionRecords(workspaceId, id, generation, op)
+          : Promise.reject(new Error('Workspace or extension changed')),
+        openMessage: (room, message) => {
+          if (active()) current.current.openMessage(room, message);
+        },
+        openDialog: render => {
+          if (active()) setDialog(render(() => setDialog(null)));
+        },
+        refreshPanel: reveal => {
+          if (!active()) return;
+          setRefresh(prev => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
+          if (reveal) current.current.showPanel(id);
+        },
+      };
+      result[id] = { host, generation, info: mod.workspaceExtension(lang) };
+    }
+    return result;
+  }, [workspaceId, items, loaded, lang]);
+  return { dialog, panels, refresh };
 }

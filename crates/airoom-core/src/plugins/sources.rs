@@ -29,6 +29,11 @@ impl Source {
             .is_some_and(|k| TRUST["publicKey"] == k)
     }
 
+    pub(super) fn allows_workspace_records(&self) -> bool {
+        // Local development packages are confirmed against the exact manifest at install.
+        self.official() || (self.repository.is_none() && self.manifest_hash.is_some())
+    }
+
     pub fn same_publisher(old: Option<&Self>, new: Option<&Self>) -> bool {
         match (old, new) {
             (Some(a), Some(b)) => a.public_key == b.public_key && a.repository == b.repository,

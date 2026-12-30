@@ -868,6 +868,10 @@ async fn dispatch_api(
             runtime.delete_agent(ws_id, agent_id)?;
             Ok((200, json!({ "ok": true })))
         }
+        ("POST", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "extension-records" => {
+            let result = runtime.extension_records(ws_id, parse_json_body(body)?)?;
+            Ok((200, serde_json::to_value(result)?))
+        }
         ("GET", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "usage" => {
             let since = query.get("since").map(|s| s.parse::<i64>()).transpose()
                 .map_err(|_| AiRoomError::InvalidInput("Invalid usage timestamp".into()))?

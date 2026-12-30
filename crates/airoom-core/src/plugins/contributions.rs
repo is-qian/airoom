@@ -25,7 +25,46 @@ pub(crate) struct Track {
     team: Team,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Workflow {
+    pub kind: String,
+    pub default_checks: Vec<String>,
+    pub inputs: BTreeMap<String, String>,
+}
+
+impl Workflow {
+    fn parse(id: &str, spec: &Value, checks: &[String]) -> Option<Self> {
+        let value = match spec.get("workflow") {
+            Some(value) => serde_json::from_value::<Self>(value.clone()).ok()?,
+            None if id == "hardware" => Self {
+                kind: "project-review".into(),
+                default_checks: checks
+                    .iter()
+                    .filter(|s| matches!(s.as_str(), "ERC" | "DRC"))
+                    .cloned()
+                    .collect(),
+                inputs: workflow::legacy_inputs(checks),
+            },
+            _ => return None,
+        };
+        if id != "hardware"
+            || value.kind != "project-review"
+            || value
+                .default_checks
+                .iter()
+                .enumerate()
+                .any(|(i, c)| !checks.contains(c) || value.default_checks[..i].contains(c))
+            || value.inputs.values().any(|c| !checks.contains(c))
+        {
+            return None;
+        }
+        Some(value)
+    }
+}
+
 pub(crate) struct Profile {
+    pub workflow: Option<Workflow>,
     pub scoped_mcp: bool,
     pub regenerate_placement: bool,
     pub shared_inputs: BTreeMap<String, Vec<String>>,
@@ -59,9 +98,11 @@ impl PluginHost {
         if !legacy && spec["schema"] != 1 {
             return None;
         }
-        let docs = if id == "hardware" {
+        if id == "hardware" {
             self.hardware_tool()?;
-            hardware_skills(&self.0.root)?
+        }
+        let docs: BTreeMap<String, String> = if meta["sha256"].get("skills.json").is_some() {
+            serde_json::from_str(&checked_asset(&dir, id, "skills.json").ok()?).ok()?
         } else {
             BTreeMap::new()
         };
@@ -116,7 +157,12 @@ impl PluginHost {
         {
             return None;
         }
+        let workflow = Workflow::parse(id, spec, &checks);
+        if spec.get("workflow").is_some() && workflow.is_none() {
+            return None;
+        }
         Some(Profile {
+            workflow,
             scoped_mcp: cfg!(unix) && spec["scopedMcp"] == 1,
             regenerate_placement: spec["regeneratePlacement"] == true,
             shared_inputs,
@@ -128,5 +174,23 @@ impl PluginHost {
             checks,
             skills,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workflow_requires_registered_service_and_declared_checks() {
+        let checks = vec!["DRC".to_string(), "Power".to_string()];
+        let spec = json!({"workflow":{"kind":"project-review","defaultChecks":["DRC"],"inputs":{"power":"Power"}}});
+        assert!(Workflow::parse("other", &spec, &checks).is_none());
+        assert!(Workflow::parse("hardware", &spec, &checks[..1]).is_none());
+        assert!(Workflow::parse("hardware", &spec, &checks[1..]).is_none());
+        assert!(Workflow::parse("hardware", &spec, &checks).is_some());
+        let old = Workflow::parse("hardware", &Value::Null, &checks).unwrap();
+        assert_eq!(old.default_checks, ["DRC"]);
+        assert_eq!(old.inputs["power"], "Power");
     }
 }

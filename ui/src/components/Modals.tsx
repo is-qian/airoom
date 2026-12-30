@@ -191,7 +191,10 @@ export const AgentModal: React.FC<{
   const systemPrompt = template
     ? personalizePrompt(template, draft, name)
     : draft.system_prompt ?? initialAgent?.system_prompt ?? t.defaultAgentPrompt;
-  const updatedPrompt = useExtensions().hardware?.deliveryPrompt(upgradeId, systemPrompt) ?? systemPrompt;
+  const promptChanges = Object.entries(useExtensions()).flatMap(([id, mod]) => {
+    const change = mod?.workspaceExtension?.(lang).promptContribution?.(upgradeId, systemPrompt);
+    return change && change.text !== systemPrompt ? [{ ...change, id }] : [];
+  });
   const [providerId, setProviderId] = useState(initialAgent?.provider_id ?? defaultProvider);
   const [model, setModel] = useState(
     initialAgent?.model ??
@@ -588,9 +591,10 @@ export const AgentModal: React.FC<{
               </button>
             </div>
             <p className="mt-1 break-words text-slate-400">{additions.join(' · ') || t.hwSkillHint}</p>
-            {updatedPrompt !== systemPrompt && <button type="button" className="text-amber-300 cursor-pointer mt-2 text-left"
-              onClick={() => patchDraft({ system_prompt: updatedPrompt })}>{upgradeId === 'hw-mechanical' ? t.hwMiaPrompt : t.hwUpdatePrompt}</button>}
           </details>}
+          {initialAgent && promptChanges.map(({ id, text, label }) =>
+            <button type="button" key={id} className="text-amber-300 cursor-pointer mt-2 text-left text-xs"
+              onClick={() => patchDraft({ system_prompt: text })}>{label}</button>)}
           <input type="search" value={skillSearch} placeholder={t.findSkill} aria-label={t.findSkill}
             onChange={e => setSkillSearch(e.target.value)}
             className="w-full rounded-md border border-slate-700 bg-slate-900 px-2 py-1.5 text-slate-200" />

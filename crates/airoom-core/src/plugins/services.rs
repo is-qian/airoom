@@ -27,11 +27,25 @@ impl PluginHost {
             std::env::consts::EXE_SUFFIX
         )))
     }
+    fn contributed_tool(&self, id: &str, name: &str) -> Option<Value> {
+        let dir = enabled_dir(&self.0.root, id)?;
+        let meta = manifest(&dir, id).ok()?;
+        let asset = match meta.get("toolContributions") {
+            Some(tools) => {
+                tools.as_array()?.iter().find(|t| t["name"] == name)?["asset"].as_str()?
+            }
+            None if id == "hardware" => "tool.json",
+            _ => return None,
+        };
+        if !package::valid_file(asset) || !files(id, &meta).ok()?.iter().any(|s| s == asset) {
+            return None;
+        }
+        let tool: Value = serde_json::from_str(&checked_asset(&dir, id, asset).ok()?).ok()?;
+        (tool["function"]["name"] == name).then_some(tool)
+    }
+
     pub fn hardware_tool(&self) -> Option<Value> {
-        let dir = enabled_dir(&self.0.root, "hardware")?;
-        let tool: Value =
-            serde_json::from_str(&checked_asset(&dir, "hardware", "tool.json").ok()?).ok()?;
-        (tool["function"]["name"] == "hardware_query").then_some(tool)
+        self.contributed_tool("hardware", "hardware_query")
     }
     pub fn list_ports(&self) -> Result<Vec<SerialPortInfo>> {
         self.call("serial", "list", Value::Null)

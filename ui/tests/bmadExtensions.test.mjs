@@ -127,3 +127,10 @@ test('only compatible plugins can regenerate placement, and Batch is still incom
   link.checks.push('Batch');
   assert.equal(validLink(link, available, { regeneratePlacement: true }), false);
 });
+
+test('a workflow selects only its declared defaults and input keys', () => {
+  const spec = linkDesign(form, ['A', 'B'], 'sample', ['B', 'missing']);
+  assert.equal(spec.extension.plugin, 'sample');
+  assert.deepEqual(spec.extension.checks, ['B']);
+  assert.deepEqual(allowedInputs(spec.extension, { workflow: { inputs: { sample: 'B', other: 'A' } } }), ['sample']);
+});

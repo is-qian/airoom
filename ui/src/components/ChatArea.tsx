@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   AtSign,
+  Blocks,
   Check,
   ChevronDown,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   GitBranch,
   Hash,
   ImagePlus,
+  ListChecks,
   Pause,
   Play,
   Quote,
@@ -25,8 +27,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { HardwareTarget } from '../hardware';
-import { useExtensions } from '../extensions';
+import { WorkspacePanels } from '../extensions';
 import { TransferDialog } from './TransferDialog';
 import { BmadTaskCard } from './BmadTaskCard';
 import { parseTaskBrief } from '../taskBrief';
@@ -141,7 +142,7 @@ interface ChatAreaProps {
   ) => void;
   onSelectDmAgent: (agent: Agent) => void;
   onInspectAgent: (agent: Agent, focusMessageId?: string | null) => void;
-  onOpenHardware?: (target: HardwareTarget) => void;
+  onOpenPanel?: (id: string, target: unknown) => void;
   onOpenGitChanges?: () => void;
 }
 
@@ -183,10 +184,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onResolveApproval,
   onSelectDmAgent,
   onInspectAgent,
-  onOpenHardware,
+  onOpenPanel,
   onOpenGitChanges,
 }) => {
-  const {hardware} = useExtensions();
+  const { panels } = React.useContext(WorkspacePanels);
+  const actions = React.useMemo(() => Object.entries(panels).flatMap(([id, { info, generation, host }]) =>
+    (info.messageActions ?? []).map(action => ({
+      key: JSON.stringify([id, generation, action.id]), action, Icon: info.Icon ?? Blocks,
+      run: (messages: Message[], selection?: string) =>
+        action.run(host, messages.map(({ id, sender_name, content }) => ({ id, sender_name, content })), selection),
+    })),
+  ), [panels]);
   const t = getT(lang);
   const [imagesByRoom, setImagesByRoom] = useState<Record<string, PendingImage[]>>({});
   const [imageError, setImageError] = useState<string | null>(null);
@@ -195,6 +203,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [sending, setSending] = useState(false);
   const [mentionFilter, setMentionFilter] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [selection, setSelection] = useState<{ key: string; ids: string[] } | null>(null);
+  const selectedAction = actions.find(a => a.key === selection?.key);
   const [messageContextMenu, setMessageContextMenu] =
     useState<MessageContextMenuState | null>(null);
   const [taskSeed, setTaskSeed] = useState<{ text?: string; room: string } | null>(null);
@@ -248,6 +258,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const target = sidebarTarget ?? searchTarget;
   const visibleMessages = target?.context ?? messages;
+  const selectableMessages = selectedAction ? visibleMessages.filter(m => m.content.trim()) : [];
+  const selectedIds = React.useMemo(() => new Set(selection?.ids), [selection]);
+  const selectedMessages = selectableMessages.filter(m => selectedIds.has(m.id));
+  React.useLayoutEffect(() => {
+    setSelection(null);
+    setMessageContextMenu(null);
+  }, [workspaceId, currentRoomId, target?.context]);
+  React.useLayoutEffect(() => {
+    if (selection && !selectedAction) setSelection(null);
+  }, [selection, selectedAction]);
   const closeSearch = () => {
     setSearchOpen(false);
     setSearchTarget(null);
@@ -296,7 +316,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [target]);
 
   useEffect(() => {
-    if (!searchOpen && !target) {
+    if (!searchOpen && !target && !selection) {
       endRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages.length, currentRoomId, target, searchOpen]);
@@ -432,7 +452,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setMentionIndex(0);
     setImageError(null);
     setIsDraggingFile(false);
-    setMessageContextMenu(null);
     setTransferText(null);
   }, [workspaceId, room?.id]);
 
@@ -443,7 +462,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         setMessageContextMenu(null);
       }
     };
-    const dismiss = () => setMessageContextMenu(null);
+    const dismiss = (event: Event) => {
+      if (event.type === 'scroll' && event.target instanceof Element && event.target.closest('[data-message-menu]')) return;
+      setMessageContextMenu(null);
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('click', dismiss);
     window.addEventListener('scroll', dismiss, true);
@@ -523,10 +545,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       selection.focusNode &&
       e.currentTarget.contains(selection.focusNode) &&
       e.currentTarget.contains(selection.anchorNode)
-        ? selection.toString().trim()
+        ? selection.toString()
         : '';
 
-    const hasContent = Boolean(msg.content?.trim()) || rawSelected.length > 0;
+    const hasContent = Boolean(msg.content?.trim()) || rawSelected.trim().length > 0;
     const canMention = Boolean(room?.kind === 'group' && msg.sender_kind === 'agent' && agent);
     if (!hasContent && !canMention) return;
 
@@ -534,14 +556,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     e.stopPropagation();
 
     const menuWidth = 216;
-    const menuHeight = 248;
+    const menuHeight = 248 + actions.reduce((h, a) => h + (a.action.multiLabel ? 64 : 32), 0);
     const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
     const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
     setMessageContextMenu({
       x,
       y,
       message: msg,
-      selectedText: rawSelected,
+      selectedText: rawSelected.trim() ? rawSelected : '',
       agent,
     });
   };
@@ -888,6 +910,28 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       )}
 
+      {selectedAction && selection && (
+        <div className="flex flex-wrap items-center justify-end gap-3 px-4 py-2 bg-slate-900 text-xs">
+          <label className="mr-auto flex items-center gap-1.5 text-slate-300 cursor-pointer">
+            <input type="checkbox" className="accent-blue-500 cursor-pointer"
+              checked={!!selectedMessages.length && selectedMessages.length === selectableMessages.length}
+              onChange={e => setSelection({ ...selection, ids: e.target.checked ? selectableMessages.map(m => m.id) : [] })} />
+            {t.selectLoadedMessages}
+          </label>
+          <button onClick={() => setSelection(null)} className="text-slate-300 hover:text-white cursor-pointer">
+            {t.cancel}
+          </button>
+          <button disabled={!selectedMessages.length}
+            onClick={() => {
+              selectedAction.run(selectedMessages);
+              setSelection(null);
+            }}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 cursor-pointer">
+            <selectedAction.Icon size={14} />{selectedAction.action.label} ({selectedMessages.length})
+          </button>
+        </div>
+      )}
+
       {/* Message List */}
       <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 space-y-4">
         {visibleMessages.length === 0 ? (
@@ -908,13 +952,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             const brief = workspaceId && msg.sender_kind === 'agent' ? parseTaskBrief(msg.content) : undefined;
             const msgApprovals = roomPendingApprovals.filter((a) => a.message_id === msg.id);
 
+            const selectionCheckbox = selectedAction && selection && msg.content.trim() && (
+              <input type="checkbox" aria-label={selectedAction.action.multiLabel + ' · ' + msg.sender_name}
+                className="mr-1 shrink-0 cursor-pointer accent-blue-500" checked={selectedIds.has(msg.id)}
+                onChange={e => setSelection({ ...selection, ids: e.target.checked
+                  ? [...selection.ids, msg.id] : selection.ids.filter(id => id !== msg.id) })} />
+            );
+
             if (isSystem) {
               return (
                 <div
                   key={msg.id}
                   ref={isHighlighted ? highlightedRef : undefined}
+                  onContextMenu={actions.length ? e => handleBubbleContextMenu(e, msg) : undefined}
                   className={`mx-auto max-w-2xl px-3.5 py-2 rounded-xl bg-slate-800/50 border border-slate-700/50 text-xs text-slate-300 text-center ${isHighlighted ? 'ring-1 ring-blue-400/50' : ''}`}
                 >
+                  {selectionCheckbox}
                   {highlightMatches(msg.content, highlight)}
                 </div>
               );
@@ -968,6 +1021,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   }`}
                 >
                   <div className="flex items-center gap-2 mb-1 px-1">
+                    {selectionCheckbox}
                     <span className="text-xs font-semibold text-slate-200">
                       {highlightMatches(msg.sender_name, sidebarTarget && isHighlighted ? highlight : undefined)}
                     </span>
@@ -1007,12 +1061,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       <span className="text-xs text-slate-400 italic">{t.thinkingPlaceholder}</span>
                     )}
 
-                    {workspaceId && onOpenHardware && !brief && hardware?.hardwareTargets(msg).map((item, i) =>
-                      <button type="button" key={i} onClick={() => onOpenHardware(item)}
-                        className="flex mt-2 max-w-full gap-1.5 items-center text-xs cursor-pointer text-teal-200 bg-teal-950/60 hover:bg-teal-900 rounded-md px-2 py-1.5">
-                        <span className="shrink-0">{t.hwOpenDelivery}</span>
-                        <span className="truncate text-teal-400" title={item.file}>{item.file || t.hwFromChat}</span>
-                      </button>)}
+                    {workspaceId && onOpenPanel && !brief && Object.entries(panels).map(([id, { info }]) =>
+                      info.messageDecorations?.({ id: msg.id, sender_name: msg.sender_name, sender_kind: msg.sender_kind, content: msg.content }).map(({ label, detail, target }, i) =>
+                        <button type="button" key={id + ':' + i} onClick={() => onOpenPanel(id, target)}
+                          className="flex mt-2 max-w-full gap-1.5 items-center text-xs cursor-pointer text-teal-200 bg-teal-950/60 hover:bg-teal-900 rounded-md px-2 py-1.5">
+                          <span className="shrink-0">{label}</span>
+                          <span className="truncate text-teal-400" title={detail}>{detail}</span>
+                        </button>))}
                     {/* Attachments */}
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-2">
@@ -1328,9 +1383,32 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           style={{ left: messageContextMenu.x, top: messageContextMenu.y }}
           onClick={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
-          className="fixed z-50 w-52 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1 text-xs text-slate-200"
+          data-message-menu
+          className="fixed z-50 w-52 max-h-[calc(100vh-1rem)] overflow-y-auto rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1 text-xs text-slate-200"
         >
-          {workspaceId && (messageContextMenu.selectedText || messageContextMenu.message.content.trim()) && (
+          {workspaceId && !selection && (messageContextMenu.selectedText || messageContextMenu.message.content.trim()) &&
+            actions.map(({ key, action, Icon, run }) => (
+              <React.Fragment key={key}>
+                <button type="button" className="w-full flex items-center gap-2 px-3 py-2 text-amber-200 hover:bg-slate-800 cursor-pointer"
+                  onClick={() => {
+                    const { message, selectedText } = messageContextMenu;
+                    setMessageContextMenu(null);
+                    run([message], selectedText);
+                  }}>
+                  <Icon size={14} />{messageContextMenu.selectedText && action.selectionLabel || action.label}
+                </button>
+                {action.multiLabel && messageContextMenu.message.content.trim() && (
+                  <button type="button" className="w-full flex items-center gap-2 px-3 py-2 hover:bg-slate-800 cursor-pointer"
+                    onClick={() => {
+                      setSelection({ key, ids: [messageContextMenu.message.id] });
+                      setMessageContextMenu(null);
+                    }}>
+                    <ListChecks size={14} />{action.multiLabel}
+                  </button>
+                )}
+              </React.Fragment>
+            ))}
+          {workspaceId && messageContextMenu.message.sender_kind !== 'system' && (messageContextMenu.selectedText || messageContextMenu.message.content.trim()) && (
             <button
               type="button"
               className="w-full text-left px-3 py-2 text-sky-300 hover:bg-slate-800 cursor-pointer"

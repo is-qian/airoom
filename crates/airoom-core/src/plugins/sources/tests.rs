@@ -19,6 +19,10 @@ fn platform() -> String {
 }
 
 fn archive(id: &str, edit: impl FnOnce(Value) -> Value) -> Vec<u8> {
+    archive_with_files(id, &[], edit)
+}
+
+fn archive_with_files(id: &str, assets: &[&str], edit: impl FnOnce(Value) -> Value) -> Vec<u8> {
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
         Vec::new(),
         flate2::Compression::fast(),
@@ -32,12 +36,32 @@ fn archive(id: &str, edit: impl FnOnce(Value) -> Value) -> Vec<u8> {
             .unwrap();
     };
     let mut meta = json!({"id":id, "version":"1.0.0","api":1, "platform":platform(),"sha256":{}});
-    for file in files(id).unwrap() {
+    for file in legacy_files(id).unwrap().into_iter().chain(assets.iter().map(|s| s.to_string())) {
         meta["sha256"][&file] = json!(digest(file.as_bytes()));
         add(&file, file.as_bytes());
     }
     add("plugin.json", edit(meta).to_string().as_bytes());
     tar.into_inner().unwrap().finish().unwrap()
+}
+
+#[test]
+fn declared_resources_are_checked_against_archive_and_manifest() {
+    let declare = |mut meta: Value| {
+        meta["packageAssets"] = json!(["terms.txt"]);
+        meta
+    };
+    let good = archive_with_files("demo", &["terms.txt"], declare);
+    assert!(inspect_archive("demo", &good).is_ok());
+    let extra = archive_with_files("demo", &["terms.txt", "extra.txt"], declare);
+    assert!(inspect_archive("demo", &extra).is_err());
+    let missing = archive_with_files("demo", &[], declare);
+    assert!(inspect_archive("demo", &missing).is_err());
+    let bad = archive_with_files("demo", &["terms.txt"], |m| {
+        let mut m = declare(m);
+        m["sha256"]["terms.txt"] = json!("changed");
+        m
+    });
+    assert!(inspect_archive("demo", &bad).is_err());
 }
 
 #[test]

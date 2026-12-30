@@ -3,7 +3,7 @@ use crate::bmad::{Flow, Stage, Task};
 use serde::{Deserialize, Serialize};
 
 mod hardware;
-pub(crate) use hardware::review_page;
+pub(crate) use hardware::{legacy_inputs, review_page};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

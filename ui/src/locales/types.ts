@@ -96,6 +96,7 @@ export interface TranslationMessages {
   closePreview: string;
   dropImagesHint: string;
   imageTooLarge: (name: string) => string;
+  selectLoadedMessages: string;
   copySelection: string;
   copyFullMessage: string;
   quoteSelection: string;

@@ -1,36 +1,30 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Cable,
-  CircuitBoard,
   Blocks,
   Cpu,
-  Building2,
-  Cat,
   FolderTree,
   GitBranch,
   PanelRightClose,
   PanelRightOpen,
   ShieldCheck,
-  TerminalSquare,
 } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
 import type {
   Agent,
   Message,
   Room,
-  SerialPortInfo,
-  SerialSessionStatus,
-  TerminalStatus,
   WorkspaceInfo,
 } from '../types';
-import { api, isTauriEnv } from '../api';
-import type { Mood, projectOffice } from '../roomActivity';
-import { ExtensionCenter, type ExtensionState } from '../extensions';
+import { isTauriEnv } from '../api';
+import type { PanelActivity, PanelModule, WorkspaceExtension } from '../workspaceExtension';
+import { hasSerialAccess, panelRequest } from '../panelServices';
+import { panelMetadata } from '../panelMetadata';
+import { ExtensionCenter, WorkspacePanels, type ExtensionState } from '../extensions';
 import { GitChangesPanel } from './GitChangesPanel';
 import { usePanelTabOrder } from './usePanelTabOrder';
 import { ProjectTree } from './ProjectTree';
 
-export type RightPanelTab = 'project' | 'changes' | 'terminal' | 'serial' | 'hardware' | 'extensions' | `extension:${string}`;
+export type RightPanelTab = 'project' | 'changes' | 'extensions' | `extension:${string}`;
 
 const builtInTabs = ['project', 'changes', 'extensions'];
 
@@ -40,48 +34,75 @@ export interface RightPanelProps {
   width: number;
   collapsed: boolean;
   onToggleCollapse: () => void;
-  hardwareCompleted?: string;
-  requestedTab?: { seq: number; tab: RightPanelTab; roomId?: string; workspaceId?: string; target?: import('../hardware').HardwareTarget } | null;
+  lastCompleted?: string;
+  activity: PanelActivity;
+  extensions: ExtensionState;
+  requestedTab?: { seq: number; tab: RightPanelTab; roomId?: string; workspaceId?: string; target?: unknown } | null;
   gitRefreshSignal?: number;
   workspaceId: string | null;
   workspaces: WorkspaceInfo[];
   workspaceName: string;
   workspacePath: string;
-  defaultPort: string | null;
-  defaultBaudRate: number;
-  monitorSupported: boolean | null;
-  scanning: boolean;
-  portsFailed: boolean;
-  serialSyncFailed: boolean;
-  serialPorts: SerialPortInfo[];
-  serialStatus: SerialSessionStatus | null;
-  terminalStatus: TerminalStatus | null;
-  terminalOutput: string;
-  onTerminalStatusUpdate: (st: TerminalStatus) => void;
-  onClearTerminalOutput: () => void;
   room: Room | null;
   agents: Agent[];
-  onRefreshPorts: () => void;
-  onOpenPort: (portName: string, baudRate: number, monitor: boolean) => Promise<void>;
-  onClosePort: () => Promise<void>;
-  onWriteSerial: (data: string, hexMode: boolean, appendNewline: boolean) => Promise<void>;
-  onSetControlLines: (dtr: boolean | null, rts: boolean | null) => Promise<void>;
   onInsertProjectPath: (relPath: string) => void;
   onRoomUpdated: (room: Room) => void;
   onSendDiffFeedback: (text: string) => Promise<void>;
 }
 
-export const RightPanel: React.FC<RightPanelProps & {
-  extensions: ExtensionState;
-  petMood: Mood;
-  petNotices: import('../petNotices').PetNotices;
-  office: ReturnType<typeof projectOffice>;
-  onOpenChat: (id: string) => void;
-}> = (props) => {
+type SlotProps = {
+  id: string; generation: string | null; module: PanelModule; info: WorkspaceExtension; active: boolean;
+  context: RightPanelProps; indicate: (id: string, on: boolean) => void;
+};
+
+function PanelSlot({ id, generation, module, info, active, context, indicate }: SlotProps) {
+  const { workspaceId, room, extensions, lang, workspacePath, requestedTab, activity } = context;
+  const { panels, refresh } = React.useContext(WorkspacePanels);
+  const messages = React.useMemo(() => info.roomScoped ? context.messages.map(
+    ({ id, sender_kind, sender_name, content }) => ({ id, sender_kind, sender_name, content }),
+  ) : [], [info.roomScoped, context.messages]);
+  const current = useRef(context);
+  current.current = context;
+  const live = React.useMemo(() => ({ current: true }), [workspaceId, module]);
+  const scope = React.useMemo(() => extensions.events.session(id, workspaceId, () => live.current,
+    (method, args) => panelRequest(id, {
+      workspaceId, roomId: current.current.room?.id ?? null, workspaces: current.current.workspaces,
+    }, method, args), on => indicate(id, on), !!info.activity, generation),
+    [extensions.events, id, workspaceId, indicate, info.activity, live, generation]);
+  // The session must be active before child layout subscriptions run, including Strict Mode replays.
+  React.useInsertionEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      scope.dispose();
+    };
+  }, [scope, live]);
+  React.useLayoutEffect(() => () => indicate(id, false), [id, indicate]);
+  const query = React.useCallback((params: object) => scope.session.request('query', params), [scope]);
+  const Panel = module.Panel;
+  const target = requestedTab?.tab === `extension:${id}` && requestedTab.workspaceId === workspaceId &&
+    requestedTab.roomId === room?.id ? requestedTab.target : undefined;
+  return <Panel {...{ active, lang, workspaceId, query, target }}
+    localDesktop={isTauriEnv()} workspacePath={room?.worktree_path || workspacePath}
+    host={panels[id]?.host} refresh={refresh[id] ?? 0} session={scope.session}
+    activity={info.activity || info.workIntervalMs ? activity : undefined}
+    messages={messages}
+    completed={info.roomScoped ? context.lastCompleted : undefined}
+    roomId={room?.id ?? null} onInsert={context.onInsertProjectPath} />;
+}
+
+class PanelBoundary extends React.Component<{ children: React.ReactNode }, { error?: string }> {
+  state = { error: '' };
+  static getDerivedStateFromError(error: unknown) { return { error: String(error) }; }
+  render() {
+    return this.state.error ? <p role="alert" className="p-3 text-xs text-amber-300">{this.state.error}</p> : this.props.children;
+  }
+}
+
+export const RightPanel: React.FC<RightPanelProps> = (props) => {
   const {
-    extensions, messages, lang, width, collapsed, onToggleCollapse, hardwareCompleted,
+    extensions, lang, width, collapsed, onToggleCollapse,
     requestedTab = null, gitRefreshSignal = 0, workspaceId, workspaceName, workspacePath,
-    serialStatus, terminalStatus, terminalOutput, onTerminalStatusUpdate, onClearTerminalOutput,
     room, agents, onInsertProjectPath, onRoomUpdated, onSendDiffFeedback,
   } = props;
   const t = getT(lang);
@@ -95,21 +116,21 @@ export const RightPanel: React.FC<RightPanelProps & {
     }
   }, [requestedTab]);
 
-  const effectivePath = room?.worktree_path || workspacePath;
-  const {loaded} = extensions;
+  const { loaded } = extensions;
   const customId = panelMode.startsWith('extension:') ? panelMode.slice(10) : '';
-  const CustomPanel = loaded[customId]?.Panel;
-  const Pet = loaded['desktop-pet']?.Panel;
-  const petActive = !collapsed && customId === 'desktop-pet';
-  const petQuery = React.useCallback(
-    (params: object) => api.managePlugin('desktop-pet', 'query', JSON.stringify(params)),
-    [],
-  );
-  const {HardwarePanel} = loaded.hardware ?? {};
-  const {ProjectTerminal} = loaded.terminal ?? {};
-  const {SerialPanel} = loaded.serial ?? {};
+  const [indicators, setIndicators] = useState<Record<string, boolean>>({});
+  const indicate = React.useCallback((id: string, on: boolean) => {
+    setIndicators(prev => !!prev[id] === on ? prev : { ...prev, [id]: on });
+  }, []);
+  const slots = React.useMemo(() => extensions.items.flatMap(item => {
+    const module = loaded[item.id];
+    if (!module) return [];
+    const info = module.workspaceExtension?.(lang) ?? panelMetadata(item, lang);
+    return [{ id: item.id, module, info, generation: item.generation }];
+  }), [extensions.items, loaded, lang]);
+  const selected = slots.find(slot => slot.id === customId)?.info;
   useEffect(() => {
-    if (!builtInTabs.includes(panelMode) && !loaded[customId||panelMode]) setPanelMode('project');
+    if (!builtInTabs.includes(panelMode) && !loaded[customId]) setPanelMode('project');
   }, [loaded, panelMode, customId]);
 
   const roomMembers = room ? agents.filter((a) => room.member_ids.includes(a.id)) : [];
@@ -117,23 +138,11 @@ export const RightPanel: React.FC<RightPanelProps & {
   const tabs = [
     ['project', t.projectDirectory, FolderTree, 'text-blue-400'],
     ['changes', t.gitChangesTab, GitBranch, 'text-violet-400'],
-    ['terminal', t.terminalTab, TerminalSquare, 'text-sky-400'],
-    ['serial', t.serialTool, Cable, 'text-emerald-400'],
-    ['hardware', t.hardwareTab, CircuitBoard, 'text-teal-400'],
-    ...extensions.items.filter(item => loaded[item.id]?.Panel).map(({ id, title }) => {
-      const office = id === 'pixel-office';
-      const pet = id === 'desktop-pet';
-      const label = lang.startsWith('zh') && (office || pet)
-        ? office ? '像素办公室' : '独立桌宠'
-        : title || id;
-      return [`extension:${id}`, label, office ? Building2 : pet ? Cat : Blocks, 'text-indigo-400'] as const;
-    }),
+    ...slots.map(({ id, info }) =>
+      [`extension:${id}`, info.title, info.Icon ?? Blocks, 'text-indigo-400'] as const),
     ['extensions', lang.startsWith('zh') ? '扩展' : 'Extensions', Blocks, 'text-indigo-400'],
   ] as const;
-  const visibleTabs = tabs.filter(([tab]) =>
-    builtInTabs.includes(tab) || tab.startsWith('extension:') || !!loaded[tab],
-  );
-  const orderedTabs = usePanelTabOrder(visibleTabs, ([tab]) => {
+  const orderedTabs = usePanelTabOrder([...tabs], ([tab]) => {
     setPanelMode(tab);
     if (collapsed) onToggleCollapse();
   });
@@ -143,34 +152,19 @@ export const RightPanel: React.FC<RightPanelProps & {
   const content = (
     <div
       style={{ width, display: collapsed ? 'none' : undefined }}
-      className={`shrink-0 min-w-0 border-l border-slate-800/80 flex flex-col ${panelMode === 'serial' ? 'overflow-y-auto' : 'overflow-hidden'}`}
+      className={`shrink-0 min-w-0 border-l border-slate-800/80 flex flex-col ${selected?.scroll ? 'overflow-y-auto' : 'overflow-hidden'}`}
     >
-      {Pet && (
-        <Pet lang={lang} query={petQuery} active={petActive}
-          localDesktop={isTauriEnv()} mood={props.petMood} notices={props.petNotices} />
-      )}
-      {collapsed || petActive ? null : CustomPanel ? (
-        <CustomPanel
-          key={customId === 'pixel-office' ? JSON.stringify([customId, workspaceId]) : customId}
-          lang={lang}
-          query={params => api.managePlugin(customId, 'query', JSON.stringify(params))}
-          {...(customId === 'pixel-office' ? { ...props.office, openChat: props.onOpenChat } : {})}
-        />
-      ) : panelMode === 'hardware' && HardwarePanel && workspaceId ? (
-        <HardwarePanel
-          completed={hardwareCompleted}
-          target={requestedTab?.workspaceId === workspaceId && requestedTab?.roomId === room?.id ? requestedTab?.target : undefined}
-          messages={messages}
-          workspaceId={workspaceId}
-          roomId={room?.id ?? null}
-          key={JSON.stringify([workspaceId, room?.id, room?.worktree_path, requestedTab?.seq])}
-          lang={lang}
-          onInsert={onInsertProjectPath}
-          canInsert={!!room}
-        />
-      ) : panelMode === 'serial' && SerialPanel ? (
-        <SerialPanel {...props} />
-      ) : panelMode === 'extensions' ? (
+      {slots.map(({ id, module, generation, info }) => {
+        const active = !collapsed && id === customId;
+        if (!active && !info.resident) return null;
+        const key = JSON.stringify([id, generation, info.activity || info.workIntervalMs ? null : workspaceId,
+          info.roomScoped && room?.id, info.roomScoped && room?.worktree_path,
+          !info.resident && requestedTab?.tab === `extension:${id}` && requestedTab.seq]);
+        return <PanelBoundary key={key}>
+          <PanelSlot {...{ id, generation, module, info, active, indicate }} context={props} />
+        </PanelBoundary>;
+      })}
+      {collapsed || customId ? null : panelMode === 'extensions' ? (
         <ExtensionCenter state={extensions} lang={lang} />
       ) : panelMode === 'changes' && workspaceId ? (
         <GitChangesPanel
@@ -183,18 +177,6 @@ export const RightPanel: React.FC<RightPanelProps & {
           onRoomUpdated={onRoomUpdated}
           onSendFeedback={onSendDiffFeedback}
           onInsertFeedback={onInsertProjectPath}
-        />
-      ) : panelMode === 'terminal' && ProjectTerminal && workspaceId ? (
-        <ProjectTerminal
-          lang={lang}
-          workspaceId={workspaceId}
-          workspacePath={effectivePath}
-          roomId={room?.id ?? null}
-          active={panelMode === 'terminal'}
-          status={terminalStatus}
-          output={terminalOutput}
-          onStatusUpdate={onTerminalStatusUpdate}
-          onClearOutput={onClearTerminalOutput}
         />
       ) : workspaceId ? (
         <ProjectTree
@@ -209,7 +191,7 @@ export const RightPanel: React.FC<RightPanelProps & {
       ) : null}
 
       {/* Room Member Permissions Overview */}
-      {!collapsed && !petActive && customId !== 'pixel-office' && panelMode !== 'hardware' && panelMode !== 'extensions' && <div className={`p-3 max-h-56 overflow-y-auto space-y-2 ${panelMode === 'serial' ? 'min-h-12' : ''}`}>
+      {!collapsed && !selected?.fullHeight && panelMode !== 'extensions' && <div className={`p-3 max-h-56 overflow-y-auto space-y-2 ${selected?.scroll ? 'min-h-12' : ''}`}>
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
           <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
           <span>{t.memberPermissionsTitle}</span>
@@ -235,7 +217,7 @@ export const RightPanel: React.FC<RightPanelProps & {
               {a.can_use_shell && (
                 <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">{t.permShell}</span>
               )}
-              {loaded.serial && a.can_use_serial && (
+              {hasSerialAccess(loaded) && a.can_use_serial && (
                 <span className="px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">
                   {t.permSerial}
                 </span>
@@ -283,8 +265,8 @@ export const RightPanel: React.FC<RightPanelProps & {
                 <span className={`absolute inset-x-0 h-0.5 rounded-full bg-blue-400 ${direction < 0 ? 'top-0' : 'bottom-0'}`} />
               )}
               <Icon className={`w-4 h-4 shrink-0 ${color}`} />
-              {tab === 'terminal' && terminalStatus?.running && <span className="w-2 h-2 rounded-full bg-sky-400" />}
-              {tab === 'serial' && serialStatus?.connected && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />}
+              {tab.startsWith('extension:') && indicators[tab.slice(10)] &&
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />}
               <span className="text-[11px] tracking-wider whitespace-nowrap select-none" style={{ writingMode: 'vertical-rl' }}>{title}</span>
             </button>
           ))}

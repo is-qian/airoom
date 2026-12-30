@@ -96,6 +96,7 @@ export const zhCnMessages: TranslationMessages = {
   closePreview: '关闭预览',
   dropImagesHint: '松开鼠标添加图片',
   imageTooLarge: (name: string) => `图片 "${name}" 超过 15 MB 限制`,
+  selectLoadedMessages: '全选已加载的消息',
   copySelection: '复制选中内容',
   copyFullMessage: '复制整条消息',
   quoteSelection: '引用选中内容',

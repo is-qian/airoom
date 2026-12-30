@@ -8,6 +8,8 @@
   import { flushSync } from 'react-dom';
   import { createRoot } from 'react-dom/client';
   import { RightPanel } from '../src/components/RightPanel';
+  import { PanelEvents } from '../src/panelSessions';
+  import { fixture } from './panelFixtures';
   import { getT } from '../src/i18n';
   import '../src/index.css';
 
@@ -20,8 +22,14 @@
   const jobs = [];
   const request = (...args) => new Promise((resolve, reject) => jobs.push({ args, resolve, reject }));
   const agents = [1, 2, 3, 4].map(id => ({ id, name: 'Agent ' + id, can_use_serial: true }));
+  const { SerialPanel, panelStyles, workspaceExtension } = await fixture('serial');
+  let current;
+  const Panel = () => createElement(SerialPanel, current);
+  const extensions = { loaded: { serial: { Panel, panelStyles, workspaceExtension } },
+    items: [{ id: 'serial', generation: 'test' }], events: new PanelEvents() };
   const base = {
-    requestedTab: { seq: 1, tab: 'serial' }, lang: 'zh-CN', width: 240,
+    extensions,
+    requestedTab: { seq: 1, tab: 'extension:serial' }, lang: 'zh-CN', width: 240,
     workspaceId: 'a', defaultPort: 'SIM1', defaultBaudRate: 1500000,
     workspaces: [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }],
     serialPorts: [{ port_name: 'SIM1' }, { port_name: 'SIM2' }],
@@ -43,7 +51,8 @@
 
   async function render(props, height = 480) {
     host.style.height = height + 'px';
-    flushSync(() => root.render(createElement(RightPanel, { ...base, ...props })));
+    current = { ...base, ...props };
+    flushSync(() => root.render(createElement(RightPanel, { ...current, workspaceId: null })));
     await frame();
   }
 

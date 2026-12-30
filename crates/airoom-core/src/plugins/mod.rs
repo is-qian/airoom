@@ -27,7 +27,7 @@ fn invalid(detail: &str) -> AiRoomError {
     AiRoomError::InvalidInput(detail.into())
 }
 
-fn files(id: &str) -> Result<Vec<String>> {
+fn legacy_files(id: &str) -> Result<Vec<String>> {
     if !valid_id(id) {
         return Err(invalid("Unknown extension"));
     }
@@ -47,6 +47,29 @@ fn files(id: &str) -> Result<Vec<String>> {
         );
     }
     Ok(names)
+}
+
+fn files(id: &str, meta: &Value) -> Result<Vec<String>> {
+    let Some(assets) = meta.get("packageAssets") else {
+        return legacy_files(id);
+    };
+    let mut names = BTreeSet::from([
+        "panel.js".to_owned(),
+        format!("airoom-plugin-{id}{}", std::env::consts::EXE_SUFFIX),
+    ]);
+    let assets: Vec<String> = serde_json::from_value(assets.clone())?;
+    if !valid_id(id)
+        || assets.len() > 32
+        || assets.iter().any(|name| {
+            !package::valid_file(name) || name == "plugin.json" || !names.insert(name.clone())
+        })
+        || !meta["sha256"].as_object().is_some_and(|hashes| {
+            hashes.len() == names.len() && names.iter().all(|name| hashes.contains_key(name))
+        })
+    {
+        return Err(invalid("Invalid extension assets"));
+    }
+    Ok(names.into_iter().collect())
 }
 
 fn manifest(dir: &Path, id: &str) -> Result<Value> {
@@ -75,12 +98,13 @@ fn read_manifest(dir: &Path, id: &str, source: Option<&Source>) -> Result<Value>
     {
         return Err(invalid("Invalid extension description"));
     }
+    files(id, &m)?;
     Ok(m)
 }
 
 fn verify(dir: &Path, id: &str) -> Result<()> {
     let m = manifest(dir, id)?;
-    for name in files(id)? {
+    for name in files(id, &m)? {
         let path = dir.join(&name);
         if !path.symlink_metadata()?.is_file() {
             return Err(invalid("Invalid extension file"));
@@ -105,12 +129,6 @@ fn enabled_dir(root: &Path, id: &str) -> Option<PathBuf> {
         && dir.join("generation").is_file()
         && manifest(&dir, id).is_ok())
     .then_some(dir)
-}
-
-pub(crate) fn hardware_skills(root: &Path) -> Option<std::collections::BTreeMap<String, String>> {
-    let dir = enabled_dir(root, "hardware")?;
-    let data = checked_asset(&dir, "hardware", "skills.json").ok()?;
-    serde_json::from_str(&data).ok()
 }
 
 fn checked_asset(dir: &Path, id: &str, name: &str) -> Result<String> {
@@ -162,6 +180,17 @@ impl PluginHost {
     }
     pub fn enabled(&self, id: &str) -> bool {
         enabled_dir(&self.0.root, id).is_some()
+    }
+
+    pub(crate) fn check_workspace_records(&self, id: &str, generation: &str) -> Result<()> {
+        let dir = enabled_dir(&self.0.root, id)
+            .ok_or_else(|| invalid("Extension unavailable"))?;
+        if fs::read_to_string(dir.join("generation"))? != generation
+            || Source::read(&dir)?.is_some_and(|s| !s.allows_workspace_records())
+        {
+            return Err(invalid("Extension changed or lacks workspace access"));
+        }
+        Ok(())
     }
 
     fn local(&self, id: &str) -> Option<Value> {
@@ -219,10 +248,11 @@ impl PluginHost {
                 "latest": latest.map(|v| &v["version"]), "upgrade": upgrade,
                 "generation": fs::read_to_string(dir.join("generation")).ok(),
                 "title": meta.map(|v| &v["title"]), "description": meta.map(|v| &v["description"]),
+                "locales": meta.map(|v| &v["locales"]), "icon": meta.map(|v| &v["icon"]),
                 "source": source, "remote": remote.is_some(), "incompatible": installed && current.is_none()
             });
             if let Some(p) = self.profile(&id) {
-                row["bmad"] = json!({"checks":p.checks, "team":p.team, "tracks":p.tracks,
+                row["bmad"] = json!({"checks":p.checks, "workflow":p.workflow, "team":p.team, "tracks":p.tracks,
                     "sharedInputs":p.shared_inputs,"regeneratePlacement":p.regenerate_placement,"scopedMcp":p.scoped_mcp,
                     "skills":crate::skills::contribution_info(&id, &p.skills)});
             }
@@ -286,8 +316,8 @@ impl PluginHost {
                 if let Some(bytes) = archive {
                     package::extract(id, &bytes, stage.path())?;
                 } else {
-                    read_manifest(&source, id, None)?;
-                    for name in files(id)?.into_iter().chain(["plugin.json".into()]) {
+                    let meta = read_manifest(&source, id, None)?;
+                    for name in files(id, &meta)?.into_iter().chain(["plugin.json".into()]) {
                         let from = source.join(&name);
                         if !from.symlink_metadata()?.is_file() {
                             return Err(invalid("Invalid extension package"));

@@ -13,6 +13,19 @@ pub(super) struct Worker {
     timeout: Duration,
 }
 
+fn panel_event(source: &str, generation: &str, params: &Value) -> Option<RuntimeEvent> {
+    let name = params["name"].as_str()?;
+    if !valid_id(name) || params.as_object()?.len() != 2 {
+        return None;
+    }
+    Some(RuntimeEvent::PluginEvent {
+        plugin_id: source.to_owned(),
+        generation: generation.to_owned(),
+        name: name.to_owned(),
+        data: params.get("data")?.clone(),
+    })
+}
+
 impl Worker {
     pub(super) fn launch(
         dir: &Path,
@@ -33,6 +46,7 @@ impl Worker {
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let (tx, replies) = mpsc::sync_channel(1);
         let source = id.to_owned();
+        let origin = generation.clone();
         std::thread::spawn(move || loop {
             let mut line = String::new();
             if out
@@ -47,7 +61,15 @@ impl Worker {
             let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
                 break;
             };
-            if msg["method"] == "event" {
+            if msg["method"] == "panel_event" {
+                if line.len() > 65536 || msg["jsonrpc"] != "2.0" || msg.get("id").is_some() {
+                    break;
+                }
+                let Some(event) = panel_event(&source, &origin, &msg["params"]) else {
+                    break;
+                };
+                let _ = events.send(event);
+            } else if msg["method"] == "event" {
                 let Ok(event) = serde_json::from_value::<RuntimeEvent>(msg["params"].take()) else {
                     break;
                 };
@@ -117,5 +139,28 @@ impl Drop for Worker {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_source_is_assigned_by_the_worker() {
+        let event = panel_event("demo", "rev", &json!({"name":"updated","data":42})).unwrap();
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({
+                "type":"plugin_event","plugin_id":"demo","generation":"rev","name":"updated","data":42
+            })
+        );
+        assert!(panel_event(
+            "demo",
+            "rev",
+            &json!({"name":"updated","data":42,"plugin_id":"other"})
+        )
+        .is_none());
+        assert!(panel_event("demo", "rev", &json!({"name":"a:b","data":42})).is_none());
     }
 }

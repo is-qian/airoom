@@ -25,3 +25,8 @@ test('move a plugin in either direction while preserving the other tabs', () => 
   assert.equal(moveTab(order, 'missing', 'changes'), order);
   assert.equal(moveTab(order, 'changes', 'missing'), order);
 });
+
+test('old panel keys migrate once without reordering saved tabs', () => {
+  assert.deepEqual(parseTabOrder('["terminal","changes","serial","extension:serial","hardware"]'),
+    ['extension:terminal', 'changes', 'extension:serial', 'extension:hardware']);
+});

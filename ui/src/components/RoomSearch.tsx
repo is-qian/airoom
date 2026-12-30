@@ -13,8 +13,10 @@ export interface RoomSearchTarget {
   context?: Message[];
 }
 
+export type MessageLocation = Pick<SearchHit, 'workspace_id' | 'room_id' | 'message_id'>;
+
 export async function resolveSearchTarget(
-  hit: SearchHit, query: string, messages: Message[],
+  hit: MessageLocation, query: string, messages: Message[],
 ): Promise<RoomSearchTarget> {
   const id = hit.message_id;
   if (messages.some((m) => m.id === id)) return { id, query };

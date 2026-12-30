@@ -6,11 +6,11 @@ export function setPreference(ids: string[], id: string, mode: string) {
   return mode === 'auto' ? other : [...other, mode === 'off' ? '!' + id : id];
 }
 
-export function linkDesign(form: BmadSpec, checks: string[]): BmadSpec {
+export function linkDesign(form: BmadSpec, checks: string[], plugin = 'hardware', defaults = ['ERC', 'DRC']): BmadSpec {
   return {
     ...form, build_serial: !!form.build_serial, test_serial: !!form.test_serial,
-    extension: { plugin: 'hardware', path: '', revision: '', inputs: '', propose: false, planning_access: false,
-      checks: checks.filter(c => c === 'ERC' || c === 'DRC') },
+    extension: { plugin, path: '', revision: '', inputs: '', propose: false, planning_access: false,
+      checks: checks.filter(c => defaults.includes(c)) },
   };
 }
 
@@ -30,7 +30,7 @@ export function reviewRows(record: BmadRecord) {
     .sort((a, b) => order(a) - order(b));
 }
 
-type Options = { sharedInputs?: Record<string, string[]>; regeneratePlacement?: boolean; scopedMcp?: boolean };
+type Options = { workflow?: { inputs: Record<string, string> }; sharedInputs?: Record<string, string[]>; regeneratePlacement?: boolean; scopedMcp?: boolean };
 export type ProviderKinds = Record<string, ProviderKind>;
 
 const inputs = new Map(Object.entries({
@@ -38,7 +38,8 @@ const inputs = new Map(Object.entries({
 }));
 
 export function allowedInputs(link: BmadLink, options?: Options) {
-  return [...inputs].filter(([key, name]) => link.checks.some(c =>
+  const rules = options?.workflow ? Object.entries(options.workflow.inputs) : [...inputs];
+  return rules.filter(([key, name]) => link.checks.some(c =>
     c === name || options?.sharedInputs?.[key]?.includes(c))).map(([key]) => key);
 }
 

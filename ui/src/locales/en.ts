@@ -96,6 +96,7 @@ export const enMessages: TranslationMessages = {
   closePreview: 'Close preview',
   dropImagesHint: 'Drop image(s) to attach',
   imageTooLarge: (name: string) => `Image "${name}" exceeds the 15 MB limit`,
+  selectLoadedMessages: 'Select all loaded messages',
   copySelection: 'Copy selected text',
   copyFullMessage: 'Copy full message',
   quoteSelection: 'Quote selection',

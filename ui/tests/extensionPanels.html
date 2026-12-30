@@ -1,0 +1,81 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Panel contracts</title>
+<main style="display:flex;height:650px"></main>
+<output>Running…</output>
+<script type="module">
+  import { createElement, StrictMode } from 'react';
+  import { flushSync } from 'react-dom';
+  import { createRoot } from 'react-dom/client';
+  import { api } from '../src/api';
+  import { RightPanel } from '../src/components/RightPanel';
+  import { PanelEvents } from '../src/panelSessions';
+  import { routePanelEvent } from '../src/panelServices';
+  import { normalizePanel } from '../src/legacyPanels';
+  import { fixture } from './panelFixtures';
+  import '../src/index.css';
+
+  const host = document.querySelector('main');
+  const root = createRoot(host);
+  const output = document.querySelector('output');
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const pause = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const legacy = new URLSearchParams(location.search).has('legacy');
+  const ids = ['serial', 'terminal', 'hardware', 'pixel-office', 'desktop-pet', 'notebook'];
+  if (legacy) ids.pop();
+  const items = ids.map(id => ({ id, generation: 'test' }));
+  const events = new PanelEvents();
+  const calls = [];
+  const status = { workspace_id: 'a', running: true, recent_output: 'ready', shell: 'test', cwd: 'desk' };
+  Object.assign(api, {
+    listSerialPorts: async () => [{ port_name: 'SIM1' }],
+    serialMonitorSupported: async () => true,
+    getWorkspaceSnapshot: async () => ({ serial_status: null }),
+    getTerminalStatus: async (id, room) => { calls.push([id, room]); return status; },
+    resizeTerminal: async () => {},
+    startTerminal: async () => { throw Error('unexpected shell'); },
+    managePlugin: async () => ({}),
+    hardwareQuery: async () => ({ projects: [] }),
+  });
+  try {
+    const loaded = {};
+    for (const item of items) loaded[item.id] = normalizePanel(item, await fixture((legacy ? "legacy-" : "") + item.id));
+    const extensions = { items, loaded, events };
+    const project = { agents: [], rooms: [], pending_approvals: [], workspace: { id: 'a' } };
+    const activity = { work: {}, unread: {}, project, statuses: {}, tasks: 0, errors: 0 };
+    let seq = 0;
+    async function show(id, workspaceId = 'a') {
+      const props = { extensions: { ...extensions, loaded: { ...loaded } }, lang: 'en', width: 300,
+        requestedTab: { seq: ++seq, tab: 'extension:' + id }, room: { id: 'room', member_ids: [] },
+        workspaceId, workspaces: [{ id: workspaceId, name: 'Desk' }], agents: [], messages: [], activity, workspacePath: 'desk' };
+      flushSync(() => root.render(createElement(StrictMode, null, createElement(RightPanel, props))));
+      await pause();
+      check(!host.querySelector('[role=alert]'), id + ' ' + host.querySelector('[role=alert]')?.textContent);
+      check(host.querySelector('[aria-keyshortcuts][aria-pressed=true]')?.title === loaded[id].workspaceExtension('en').title, id);
+    }
+    await show('serial');
+    check(host.querySelector('select')?.value === 'SIM1', 'serial scan');
+    check(!calls.length, 'terminal activated in background');
+    const dot = () => host.querySelector('button[title="Terminal"] .rounded-full');
+    routePanelEvent(events, { type: 'terminal_status_changed', status });
+    await pause();
+    check(dot(), 'background event missing');
+    await show('terminal');
+    check(calls.length && calls.every(([id, room]) => id === 'a' && room === 'room'), 'terminal scope');
+    for (const id of ids.slice(2)) await show(id);
+    const info = loaded.hardware.workspaceExtension('en');
+    check(info.messageDecorations({ sender_kind: 'agent', content: 'board.kicad_pcb' })[0].target.file === 'board.kicad_pcb', 'decoration');
+    await show('serial', 'b');
+    routePanelEvent(events, { type: 'terminal_status_changed', status });
+    await pause();
+    check(!dot(), 'cross-workspace indicator');
+    delete loaded.terminal;
+    await show('serial');
+    check(!host.querySelector('button[title="Terminal"]'), 'disabled panel');
+    root.unmount();
+    output.textContent = 'PASS';
+  } catch (error) {
+    output.textContent = 'FAIL ' + error;
+    throw error;
+  }
+</script>

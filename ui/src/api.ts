@@ -1,4 +1,5 @@
 import { desktop, listenSsh, sshRequest, sshWindow, type SshConnection } from './ssh';
+import type { RecordOperation, RecordResult } from './workspaceExtension';
 import type { ActiveWork } from './agentActivity';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -674,6 +675,15 @@ export const api = {
     isTauriEnv()
       ? invoke<SearchHit[]>('search_messages', { workspaceId, query, limit })
       : apiFetch<SearchHit[]>(`/api/search${qs({ workspace_id: workspaceId, query, limit })}`),
+
+  extensionRecords: (workspaceId: string, plugin_id: string, generation: string, operation: RecordOperation) => {
+    const request = { plugin_id, generation, operation };
+    return isTauriEnv()
+      ? invoke<RecordResult>('extension_records', { workspaceId, request })
+      : apiFetch<RecordResult>(`/api/workspaces/${encodeURIComponent(workspaceId)}/extension-records`, {
+          method: 'POST', body: JSON.stringify(request),
+        });
+  },
 
   apiUsage: (workspaceId: string, since: number) =>
     isTauriEnv()

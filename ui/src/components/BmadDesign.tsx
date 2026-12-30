@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../api';
+import { projectService } from '../panelServices';
 import { useContributions } from '../extensions';
 import { allowedInputs, firmwareSnapshot, linkDesign, recommendTeam, removeInput, reviewRows, unusedInputs, validLink, type ProviderKinds } from '../bmadExtensions';
 import type { Agent, BmadLink, BmadSpec, BmadTask } from '../types';
@@ -56,7 +56,8 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
   form: BmadSpec; setEditing: (next: BmadSpec) => void; members: Agent[];
 }) {
   const { tr } = bmadLabels(lang);
-  const plugin = useContributions().find(p => p.id === 'hardware');
+  const plugin = useContributions().find(p => (!form.extension || form.extension.plugin === p.id) &&
+    (p.bmad?.workflow?.kind === 'project-review' || (!p.bmad?.workflow && p.id === 'hardware')));
   const profile = plugin?.bmad;
   const [track, setTrack] = useState('');
   const [projects, setProjects] = useState<string[]>([]);
@@ -77,7 +78,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
     if (!link || !profile) return;
     let active = true;
     setWorking(true);
-    api.hardwareQuery<{ projects: string[] }>(workspaceId, roomId, { action: 'discover' })
+    projectService<{ projects: string[] }>(plugin!.id, workspaceId, roomId, { action: 'discover' })
       .then(data => { if (active) setProjects(data.projects); })
       .catch(e => { if (active) setError(String(e)); })
       .finally(() => { if (active) setWorking(false); });
@@ -91,7 +92,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
     if (!path) return;
     setWorking(true);
     try {
-      const result = await api.hardwareQuery<{ revision: string }>(workspaceId, roomId, { action: 'inspect', path });
+      const result = await projectService<{ revision: string }>(plugin!.id, workspaceId, roomId, { action: 'inspect', path });
       if (id === request.current) {
         if (link && link.revision !== result.revision && path === link.path && link.inputs) {
           patch({ revision: result.revision, inputs: '' });
@@ -108,7 +109,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
   return <section className={panel}>
     <label className="flex items-center gap-2 cursor-pointer text-teal-200 font-medium">
       <input type="checkbox" checked={!!link} onChange={e => setEditing(e.target.checked && profile
-        ? linkDesign(form, profile.checks) : { ...form, extension: undefined })} />
+        ? linkDesign(form, profile.checks, plugin!.id, profile.workflow?.defaultChecks) : { ...form, extension: undefined })} />
       {tr('关联硬件设计', 'Link hardware design')} {plugin?.version}
     </label>
     {link && (!profile ? <p className="text-amber-300">{tr('插件不可用。重新启用或明确取消关联。', 'Extension unavailable. Enable it or unlink explicitly.')}</p> : <>
@@ -270,7 +271,7 @@ export function DesignHistory({ task, lang, workspaceId, roomId, reload }: Scope
     setBusy(true);
     setError('');
     try {
-      const response = await api.hardwareQuery<{ result: Preview; version: number }>(workspaceId, roomId, {
+      const response = await projectService<{ result: Preview; version: number }>(link!.plugin, workspaceId, roomId, {
         action: save ? 'bmad_publish' : 'bmad_preview', task: task.id, version: task.version,
         proposal: save ? current?.proposal : undefined,
       });

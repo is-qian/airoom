@@ -11,7 +11,8 @@ export function parseTabOrder(raw: string | null): string[] {
   if (!raw) return [];
   try {
     const ids = JSON.parse(raw);
-    return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === 'string'))] : [];
+    return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === 'string')
+      .map(id => ['serial', 'terminal', 'hardware'].includes(id) ? 'extension:' + id : id))] : [];
   } catch {
     return [];
   }

@@ -631,6 +631,7 @@ export interface BmadUpdate {
 }
 
 export type RuntimeEvent =
+  | { type: 'plugin_event'; plugin_id: string; generation: string; name: string; data: unknown }
   | ({ type: 'bmad_changed' } & BmadUpdate)
   | { type: 'workspace_opened'; workspace: WorkspaceInfo }
   | { type: 'message_created'; workspace_id: string; message: Message }

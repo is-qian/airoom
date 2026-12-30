@@ -11,6 +11,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+mod legacy;
+pub mod records;
+
 struct SeedLocaleCopy {
     prefixes: &'static [&'static str],
     agents: &'static [SeedAgentLocaleCopy],
@@ -253,6 +256,18 @@ impl WorkspaceDb {
                 FOREIGN KEY(room_id) REFERENCES rooms(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS extension_records (
+                plugin_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                fields TEXT NOT NULL,
+                message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+                updated_at INTEGER NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY(plugin_id, id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_extension_records_updated
+                ON extension_records(plugin_id, updated_at DESC);
+
             CREATE INDEX IF NOT EXISTS idx_messages_room_created
                 ON messages(room_id, created_at);
 
@@ -337,6 +352,7 @@ impl WorkspaceDb {
             ",
         )?;
 
+        legacy::import_records(&mut conn)?;
         let _ = conn.execute(
             "ALTER TABLE agents ADD COLUMN extra_cli_args TEXT NOT NULL DEFAULT ''",
             [],

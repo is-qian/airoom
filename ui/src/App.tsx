@@ -1,4 +1,4 @@
-import { ExtensionCatalog, ExtensionContext, useExtensionState } from './extensions';
+import { ExtensionCatalog, ExtensionContext, useExtensionState, WorkspacePanels, useWorkspacePanels } from './extensions';
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   api,
@@ -8,11 +8,10 @@ import {
   setRemoteToken,
 } from './api';
 import { BmadSync, bmadStatuses, needsBmadAction, withBmadBadges } from './bmadNotifications';
-import { addUnread, petNotices, unreadTotals, type UnreadRooms } from './petNotices';
-import { projectOffice } from './roomActivity';
-import { officeSchedules } from './officeMeetings';
-import { ActivitySync, WorkSync, applyActivityEvent, petActivity, summarizeActivity, type ActiveWork } from './agentActivity';
-import { appendSerialLogs, SerialSync, type SerialEvent } from './serialSession';
+import { addUnread, unreadTotals, type UnreadRooms } from './petNotices';
+import type { ProjectActivity } from './workspaceExtension';
+import { ActivitySync, WorkSync, applyActivityEvent, summarizeActivity, type ActiveWork } from './agentActivity';
+import { hasSerialAccess, routePanelEvent } from './panelServices';
 import { ROOM_MESSAGE_LIMIT } from './inputHistory';
 import { getNextLang, getT, normalizeLang } from './i18n';
 import {
@@ -20,8 +19,6 @@ import {
   DEMO_GLOBAL_CONFIG,
   DEMO_GROUP_MESSAGES,
   DEMO_SEARCH_HITS,
-  DEMO_SERIAL_PORTS,
-  DEMO_SERIAL_STATUS,
   DEMO_SNAPSHOT,
   DEMO_WORKSPACES,
   getDemoScene,
@@ -34,7 +31,7 @@ import { ChatArea } from './components/ChatArea';
 import { AgentModal, GroupModal, RemoteDirModal, SettingsModal } from './components/Modals';
 import { MAX_PANEL_WIDTH, MIN_PANEL_WIDTH, panelWidthLimit } from './rightPanelLayout';
 import { RightPanel, type RightPanelTab } from './components/RightPanel';
-import { resolveSearchTarget, type RoomSearchTarget } from './components/RoomSearch';
+import { resolveSearchTarget, type MessageLocation, type RoomSearchTarget } from './components/RoomSearch';
 import { Sidebar } from './components/Sidebar';
 import { SshModal } from './components/SshModal';
 import { desktop, passwordDenied, sshWindow, storagePrefix, type SshConnection } from './ssh';
@@ -76,9 +73,6 @@ import type {
   RuntimeEvent,
   SearchHit,
   SendImageInput,
-  SerialPortInfo,
-  SerialSessionStatus,
-  TerminalStatus,
   UpsertAgentInput,
   WorkspaceInfo,
   WorkspaceSnapshot,
@@ -201,20 +195,6 @@ export const App: React.FC = () => {
   const [messagesByRoom, setMessagesByRoom] = useState<Record<string, Message[]>>({});
   const [draftsByPaneRoom, setDraftsByPaneRoom] = useState<Record<string, string>>({});
   const [globalConfig, setGlobalConfig] = useState<GlobalConfig | null>(null);
-  const [monitorSupported, setMonitorSupported] = useState<boolean | null>(null);
-  const [portsFailed, setPortsFailed] = useState(false);
-  const [serialSyncFailed, setSerialSyncFailed] = useState(false);
-  const [scanning, setScanning] = useState(false);
-  const scanSeq = useRef(0);
-  const [serialSync] = useState(() => new SerialSync());
-  const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
-  const [serialStatus, setSerialStatus] = useState<SerialSessionStatus | null>(null);
-  const [terminalStatusByWs, setTerminalStatusByWs] = useState<
-    Record<string, TerminalStatus>
-  >({});
-  const [terminalOutputByWs, setTerminalOutputByWs] = useState<Record<string, string>>({});
-
-  const [schedules, updateSchedule] = useReducer(officeSchedules, new Map());
   const [activitySync] = useState(() => new ActivitySync());
   const [unreadByWsAndRoom, setUnreadByWsAndRoom] = useState<UnreadRooms>({});
   const [workSync] = useState(() => new WorkSync());
@@ -228,9 +208,15 @@ export const App: React.FC = () => {
   const approvals = snapshot?.pending_approvals;
   const turns = snapshot?.agent_activity;
   const agents = snapshot?.agents;
-  React.useLayoutEffect(() => {
-    if (snapshot) updateSchedule(snapshot);
-  }, [snapshotWs, rooms, agents, turns, approvals]);
+  const project = useMemo<ProjectActivity | null>(() => snapshotWs && rooms && agents && approvals ? ({
+    workspace: { id: snapshotWs },
+    rooms: rooms.map(({ id, name, kind, member_ids }) => ({ id, name, kind, member_ids })),
+    agents: agents.map(({ id, name, role, group_id, dm_room_id }) => ({ id, name, role, group_id, dm_room_id })),
+    agent_groups: snapshot?.agent_groups?.map(({ id, name }) => ({ id, name })),
+    agent_activity: turns,
+    pending_approvals: approvals.map(({ id, workspace_id, room_id, agent_id, status }) =>
+      ({ id, workspace_id, room_id, agent_id, status })),
+  }) : null, [snapshotWs, rooms, agents, turns, approvals, snapshot?.agent_groups]);
   useEffect(() => {
     if (!snapshotWs || !approvals) return;
     setWork(workSync.seed(snapshotWs, { agent_activity: turns, pending_approvals: approvals }));
@@ -281,11 +267,11 @@ export const App: React.FC = () => {
   const [requestedRightTab, setRequestedRightTab] = useState<{
     seq: number;
     tab: RightPanelTab;
-    target?: import('./hardware').HardwareTarget;
+    target?: unknown;
     roomId?: string;
     workspaceId?: string;
   } | null>(null);
-  const [hardwareCompleted, setHardwareCompleted] = useState<Record<string, string>>({});
+  const [lastCompleted, setLastCompleted] = useState<Record<string, string>>({});
   const rightTabSeqRef = useRef(0);
   const [bmadSync] = useState(() => new BmadSync());
   const [bmadUpdates, setBmadUpdates] = useState(bmadSync.rooms);
@@ -319,25 +305,27 @@ export const App: React.FC = () => {
     () => !desktop && !getDemoScene() && !getRemoteToken(),
   );
   const extensions = useExtensionState(!!globalConfig && !remoteAuthRequired && !getDemoScene());
-  const activePlugins = useRef(extensions.loaded);
-  activePlugins.current = extensions.loaded;
+  const { events } = extensions;
+  const interval = Math.min(...Object.values(extensions.loaded).map(mod =>
+    mod?.workspaceExtension?.(lang).workIntervalMs ?? Infinity));
+  const workEnabled = useRef(false);
+  workEnabled.current = Number.isFinite(interval) && !remoteAuthRequired;
   const refreshWork = useCallback(() => {
-    if (!activePlugins.current['desktop-pet']?.Panel) return;
+    if (!workEnabled.current) return;
     void workSync.restore(api.activeWork).then(next => {
       if (next) setWork(next);
     }).catch(() => { /* Older hosts still supply workspace snapshots and events. */ });
   }, [workSync]);
-  const petLoaded = !!extensions.loaded['desktop-pet']?.Panel;
   useEffect(() => {
-    if (!petLoaded || remoteAuthRequired) return;
+    if (!Number.isFinite(interval) || remoteAuthRequired) return;
     refreshWork();
-    const timer = window.setInterval(refreshWork, 15000);
+    const timer = window.setInterval(refreshWork, interval);
     document.addEventListener('visibilitychange', refreshWork);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refreshWork);
     };
-  }, [petLoaded, remoteAuthRequired, refreshWork]);
+  }, [interval, remoteAuthRequired, refreshWork]);
   const [remoteTokenInput, setRemoteTokenInput] = useState('');
   const [remoteLoginError, setRemoteLoginError] = useState<string | null>(null);
   const [remoteConnecting, setRemoteConnecting] = useState(false);
@@ -411,62 +399,12 @@ export const App: React.FC = () => {
     setUnreadByWsAndRoom(prev => addUnread(prev, wsId, roomId, approval ? 'approval' : kind));
   }, []);
 
-  const refreshPorts = useCallback(async () => {
-    if (!activePlugins.current.serial) return;
-    const seq = ++scanSeq.current;
-    setScanning(true);
-    const [ports, supported] = await Promise.allSettled([
-      api.listSerialPorts(),
-      api.serialMonitorSupported(),
-    ]);
-    if (scanSeq.current !== seq) return;
-    setPortsFailed(ports.status === 'rejected');
-    setSerialPorts(ports.status === 'fulfilled' ? ports.value : []);
-    setMonitorSupported(supported.status === 'fulfilled' ? supported.value : null);
-    setScanning(false);
-  }, []);
-
-  useEffect(() => {
-    if (extensions.loaded.serial) void refreshPorts();
-    else {
-      scanSeq.current++;
-      setScanning(false);
-      setSerialPorts([]);
-      setSerialStatus(null);
-    }
-  }, [extensions.loaded.serial, refreshPorts]);
-  useEffect(() => {
-    if (!extensions.loaded.terminal) {
-      setTerminalStatusByWs({});
-      setTerminalOutputByWs({});
-    }
-  }, [extensions.loaded.terminal]);
-
-  const refreshSerial = useCallback(async (wsId: string, request = api.getWorkspaceSnapshot(wsId)) => {
-    const read = serialSync.begin(wsId);
-    try {
-      const snap = await request;
-      if (snap.workspace.id !== wsId) {
-        serialSync.cancel(read);
-        return;
-      }
-      const status = serialSync.finish(read, activeWsRef.current, snap.serial_status);
-      if (status === undefined) return;
-      setSerialStatus(status);
-      setSerialSyncFailed(false);
-    } catch {
-      if (serialSync.cancel(read) && activeWsRef.current === wsId) setSerialSyncFailed(true);
-    }
-  }, [serialSync]);
-
   const refreshAgentActivity = useCallback(async (reconnected = false) => {
     const wsId = activeWsRef.current;
     if (!wsId || getDemoScene()) return;
     try {
       if (reconnected) {
         const request = api.getWorkspaceSnapshot(wsId);
-        void refreshSerial(wsId, request);
-        void refreshPorts();
         if (activitySync.isReading(wsId)) return;
         const snap = await activitySync.read(wsId, () => request);
         if (snap) setSnapshot((prev) => prev?.workspace.id === wsId ? snap : prev);
@@ -487,7 +425,7 @@ export const App: React.FC = () => {
     } catch {
       // Keep the last known state until the next refresh.
     }
-  }, [activitySync, refreshPorts, refreshSerial]);
+  }, [activitySync]);
 
   useEffect(() => {
     if (!activeWorkspaceId || remoteAuthRequired || getDemoScene()) return;
@@ -512,27 +450,10 @@ export const App: React.FC = () => {
     clearSidebarTarget();
     const searchSeq = sidebarRequest.current;
     setInsertTextRequest(null);
-    const switching = wsId !== activeWsRef.current;
-    const read = switching ? serialSync.begin(wsId) : null;
-    let snap: WorkspaceSnapshot | undefined;
-    try {
-      const request = api.getWorkspaceSnapshot(wsId);
-      if (!switching) void refreshSerial(wsId, request);
-      snap = await activitySync.read(wsId, () => request);
-      if (!snap || snap.workspace.id !== wsId || seq !== loadSeqRef.current) return;
-      if (preferredRoomId && searchSeq !== sidebarRequest.current) return;
-
-      if (read) {
-        void refreshPorts();
-        const status = serialSync.finish(read, wsId, snap.serial_status);
-        serialSync.invalidate(activeWsRef.current);
-        activeWsRef.current = wsId;
-        setSerialStatus(status ?? null);
-        setSerialSyncFailed(status === undefined);
-      }
-    } finally {
-      if (read) serialSync.cancel(read);
-    }
+    const snap = await activitySync.read(wsId, api.getWorkspaceSnapshot);
+    if (!snap || snap.workspace.id !== wsId || seq !== loadSeqRef.current) return;
+    if (preferredRoomId && searchSeq !== sidebarRequest.current) return;
+    activeWsRef.current = wsId;
     setSnapshot(snap);
     setActiveWorkspaceId(wsId);
     saveStoredValue(LAST_WORKSPACE_STORAGE_KEY, wsId);
@@ -594,7 +515,7 @@ export const App: React.FC = () => {
     } else {
       setMessagesByRoom({});
     }
-  }, [clearRoomUnread, rememberWorkspaceRoom, activitySync, clearSidebarTarget, refreshPorts, refreshSerial, serialSync]);
+  }, [clearRoomUnread, rememberWorkspaceRoom, activitySync, clearSidebarTarget]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -632,9 +553,6 @@ export const App: React.FC = () => {
       setWorkspaces(DEMO_WORKSPACES);
       setSnapshot(DEMO_SNAPSHOT);
       setActiveWorkspaceId(DEMO_WORKSPACES[0].id);
-      setSerialPorts(DEMO_SERIAL_PORTS);
-      setMonitorSupported(false);
-      setSerialStatus(DEMO_SERIAL_STATUS);
       const group = (total: number) => ({ total, chats: total, kind: 'group' as const });
       setUnreadByWsAndRoom({
         'ws-esp32': demoScene === 'dm' ? { 'rm-group-all': group(3), 'rm-group-uart': group(1) } : { 'rm-group-uart': group(2) },
@@ -691,8 +609,6 @@ export const App: React.FC = () => {
         if (sshWindow && !targetId) setShowRemoteDirModal(true);
         if (targetId) {
           await loadWorkspace(targetId);
-        } else {
-          void refreshPorts();
         }
       } catch (err) {
         if (!desktop && String(err).includes('Unauthorized')) {
@@ -704,8 +620,6 @@ export const App: React.FC = () => {
     };
     if (!sshWindow) void init();
 
-    let logFrame: number | undefined;
-    let pendingLogs: SerialEvent[] = [];
     let unlistenEvents: (() => void) | undefined;
     let unlistenSwitch: (() => void) | undefined;
 
@@ -747,54 +661,7 @@ export const App: React.FC = () => {
           return;
         }
 
-        if ((ev.type === 'serial_status_changed' || ev.type === 'serial_log') && !activePlugins.current.serial) return;
-        if ((ev.type === 'terminal_status_changed' || ev.type === 'terminal_output') && !activePlugins.current.terminal) return;
-        if (ev.type === 'serial_status_changed') {
-          void refreshPorts();
-          if (serialSync.statusChanged(ev.status, activeWsRef.current)) {
-            setSerialSyncFailed(false);
-            setSerialStatus((prev) => {
-              if (!ev.status.connected && prev && prev.session_id !== ev.status.session_id) return prev;
-              return ev.status;
-            });
-          }
-          return;
-        }
-
-        if (ev.type === 'terminal_status_changed') {
-          const st = ev.status;
-          setTerminalStatusByWs((prev) => ({ ...prev, [st.workspace_id]: st }));
-          return;
-        }
-
-        if (ev.type === 'terminal_output') {
-          setTerminalOutputByWs((prev) => {
-            const combined = (prev[ev.workspace_id] ?? '') + ev.data;
-            return {
-              ...prev,
-              [ev.workspace_id]:
-                combined.length > 65536 ? combined.slice(-65536) : combined,
-            };
-          });
-          return;
-        }
-
-        if (ev.type === 'serial_log') {
-          serialSync.record(ev);
-          if (ev.workspace_id === activeWsRef.current) {
-            pendingLogs.push(ev);
-            if (pendingLogs.length > 300) pendingLogs.shift();
-            if (logFrame === undefined) {
-              logFrame = window.requestAnimationFrame(() => {
-                const batch = pendingLogs;
-                pendingLogs = [];
-                logFrame = undefined;
-                setSerialStatus((prev) => appendSerialLogs(prev, batch));
-              });
-            }
-          }
-          return;
-        }
+        if (routePanelEvent(events, ev)) return;
 
         const isViewingRoom = (wsId: string, roomId: string) =>
           !document.hidden &&
@@ -834,7 +701,6 @@ export const App: React.FC = () => {
           ev.type === 'approval_resolved'
         ) {
           const wsId = activitySync.record(ev);
-          updateSchedule(ev);
           setWork(workSync.record({ id: wsId, event: ev }));
           if (ev.type === 'approval_resolved') refreshWork();
           setSnapshot((prev) =>
@@ -916,8 +782,8 @@ export const App: React.FC = () => {
             break;
           }
           case 'message_completed': {
-            if (activePlugins.current.hardware && ev.message.sender_kind === 'agent') {
-              setHardwareCompleted(prev => ({ ...prev, [ev.message.room_id]: ev.message.id }));
+            if (ev.message.sender_kind === 'agent') {
+              setLastCompleted(prev => ({ ...prev, [ev.message.room_id]: ev.message.id }));
             }
             setGitRefreshSignal((n) => n + 1);
             const rid = ev.message.room_id;
@@ -987,6 +853,7 @@ export const App: React.FC = () => {
         }
       }, (connection) => {
         if (disposed) return;
+        events.emit('', null, 'reconnect');
         restoreBmad();
         refreshWork();
         if (connection) {
@@ -1018,11 +885,10 @@ export const App: React.FC = () => {
     return () => {
       disposed = true;
       unsubAuth();
-      if (logFrame !== undefined) window.cancelAnimationFrame(logFrame);
       unlistenEvents?.();
       unlistenSwitch?.();
     };
-  }, [loadWorkspace, refreshPorts, bumpRoomUnread, activitySync, refreshAgentActivity, workSync, refreshWork, remoteAuthRequired, serialSync, bmadSync, restoreBmad, reportError]);
+  }, [loadWorkspace, events, bumpRoomUnread, activitySync, refreshAgentActivity, workSync, refreshWork, remoteAuthRequired, bmadSync, restoreBmad, reportError]);
 
   const t = getT(lang);
   const searchWorkspaceId = searchAllWorkspaces ? null : activeWorkspaceId;
@@ -1166,7 +1032,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSelectSearchHit = async (hit: SearchHit) => {
+  const openMessage = async (hit: MessageLocation, query = searchQuery.trim()) => {
     clearSidebarTarget();
     const roomMessages = hit.workspace_id !== activeWorkspaceId
       ? loadWorkspace(hit.workspace_id, hit.room_id)
@@ -1177,7 +1043,7 @@ export const App: React.FC = () => {
     try {
       const latest = await roomMessages;
       if (seq !== sidebarRequest.current) return;
-      const target = await resolveSearchTarget(hit, searchQuery.trim(), latest ?? []);
+      const target = await resolveSearchTarget(hit, query, latest ?? []);
       if (seq === sidebarRequest.current) {
         setSidebarTarget({ ...target, workspaceId: hit.workspace_id, roomId: hit.room_id });
       }
@@ -1388,11 +1254,6 @@ export const App: React.FC = () => {
 
   const { agentStatuses, runningRooms } = useMemo(() => summarizeActivity(snapshot), [snapshot]);
 
-  const meetings = snapshotWs ? schedules.get(snapshotWs)?.meetings : undefined;
-  const officeUnread = snapshotWs ? unreadByWsAndRoom[snapshotWs] : undefined;
-  const office = useMemo(() => projectOffice(snapshot, agentStatuses, meetings, officeUnread),
-    [snapshot, agentStatuses, meetings, officeUnread]);
-
   const pendingApprovalRoomIds = useMemo(() => {
     const map: Record<string, number> = {};
     for (const app of snapshot?.pending_approvals ?? []) {
@@ -1404,12 +1265,8 @@ export const App: React.FC = () => {
   }, [snapshot?.pending_approvals]);
 
   const badges = useMemo(() => withBmadBadges(unreadTotals(unreadByWsAndRoom), bmadUpdates), [unreadByWsAndRoom, bmadUpdates]);
-  const pet = useMemo(() => petActivity(work), [work]);
-  const notices = useMemo(() => {
-    const tasks = Object.values(bmadUpdates).reduce((n, rooms) =>
-      n + Object.values(rooms).filter(u => needsBmadAction(u.status)).length, 0);
-    return petNotices(unreadByWsAndRoom, pet.waiting, tasks, errors.unread);
-  }, [unreadByWsAndRoom, pet.waiting, bmadUpdates, errors.unread]);
+  const tasks = useMemo(() => Object.values(bmadUpdates).reduce((n, rooms) =>
+    n + Object.values(rooms).filter(u => needsBmadAction(u.status)).length, 0), [bmadUpdates]);
   const bmadPending = useMemo(() => new Set(
     Object.values(bmadUpdates[activeWorkspaceId ?? ''] ?? {}).filter(u => needsBmadAction(u.status)).map(u => u.room_id),
   ), [activeWorkspaceId, bmadUpdates]);
@@ -1443,6 +1300,18 @@ export const App: React.FC = () => {
       void api.syncUnreadBadge(totalUnread);
     }
   }, [totalUnread]);
+
+  const workspacePanels = useWorkspacePanels(extensions, activeWorkspaceId, lang,
+    (room_id, message_id) => {
+      if (!activeWorkspaceId || !snapshot?.rooms.some(r => r.id === room_id)) return showHistoryError();
+      void openMessage({ workspace_id: activeWorkspaceId, room_id, message_id }, '');
+    },
+    id => {
+      setRightPanelCollapsed(false);
+      saveStoredValue('airoom_right_panel_open', 'true');
+      setRequestedRightTab({ seq: ++rightTabSeqRef.current, tab: `extension:${id}` });
+    },
+  );
 
   if (!desktop && !getDemoScene() && remoteAuthRequired) {
     return (
@@ -1531,7 +1400,7 @@ export const App: React.FC = () => {
         room={paneRoom}
         agents={snapshot?.agents ?? []}
         providerKinds={Object.fromEntries(globalConfig?.providers.map(p => [p.id, p.kind]) ?? [])}
-        serialProviders={!extensions.loaded.serial ? [] : globalConfig?.providers.filter(p => p.kind === 'open_ai_compatible' || p.kind === 'codex_cli').map(p => p.id) ?? []}
+        serialProviders={!hasSerialAccess(extensions.loaded) ? [] : globalConfig?.providers.filter(p => p.kind === 'open_ai_compatible' || p.kind === 'codex_cli').map(p => p.id) ?? []}
         messages={paneMessages}
         pendingApprovals={(snapshot?.pending_approvals ?? []) as ApprovalRequest[]}
         roomAgentStats={snapshot?.room_agent_stats ?? []}
@@ -1591,12 +1460,12 @@ export const App: React.FC = () => {
         onInspectAgent={(agent, focusMsgId) =>
           setInspecting({ agent, focusMessageId: focusMsgId ?? null })
         }
-        onOpenHardware={!extensions.loaded.hardware ? undefined : target => {
+        onOpenPanel={(id, target) => {
           if (!activeWorkspaceId || !paneRoomId) return;
           setFocusedPaneId(node.paneId);
           setRightPanelCollapsed(false);
           saveStoredValue('airoom_right_panel_open', 'true');
-          setRequestedRightTab({ seq: ++rightTabSeqRef.current, tab: 'hardware', target,
+          setRequestedRightTab({ seq: ++rightTabSeqRef.current, tab: `extension:${id}`, target,
             roomId: paneRoomId, workspaceId: activeWorkspaceId });
         }}
         onOpenGitChanges={() => {
@@ -1613,6 +1482,7 @@ export const App: React.FC = () => {
   return (
     <ExtensionCatalog.Provider value={extensions.items}>
     <ExtensionContext.Provider value={extensions.loaded}>
+    <WorkspacePanels.Provider value={workspacePanels}>
     <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden relative">
       {sshWindow && (
         <div className={`flex items-center gap-3 px-4 py-1 text-xs shrink-0 w-full ${sshError ? 'bg-amber-950 text-amber-200' : 'bg-teal-950 text-teal-100'}`}>
@@ -1630,6 +1500,7 @@ export const App: React.FC = () => {
         </div>
       )}
       <div className="flex flex-1 min-h-0">
+      {workspacePanels.dialog}
       {errors.unread > 0 && (
         <ErrorToast key={errors.items[0].id} lang={lang} notice={errors.items[0]} onOpen={openErrors} />
       )}
@@ -1702,7 +1573,7 @@ export const App: React.FC = () => {
           clearSidebarTarget();
           setSearchAllWorkspaces(all);
         }}
-        onSelectSearchHit={(hit) => void handleSelectSearchHit(hit)}
+        onSelectSearchHit={(hit) => void openMessage(hit)}
         onSelectRoom={(id) => void handleSelectRoom(id)}
         onOpenCreateGroup={() => setEditingGroup(null)}
         onOpenAddAgent={(group) => setAgentModal({ agent: null, group })}
@@ -1761,13 +1632,12 @@ export const App: React.FC = () => {
 
       <RightPanel
         extensions={extensions}
-        office={office}
-        petMood={pet.mood}
-        petNotices={notices}
-        onOpenChat={id => {
-          if (!snapshot || snapshot.workspace.id !== activeWsRef.current) return;
-          const member = snapshot.agents.find(a => a.id === id);
-          if (member?.dm_room_id) void handleSelectRoom(member.dm_room_id).catch(e => reportError(String(e)));
+        activity={{ project, statuses: agentStatuses, work, tasks, unread: unreadByWsAndRoom, errors: errors.unread,
+          openChat: id => {
+            if (!snapshot || snapshot.workspace.id !== activeWsRef.current) return;
+            const member = snapshot.agents.find(a => a.id === id);
+            if (member?.dm_room_id) void handleSelectRoom(member.dm_room_id).catch(e => reportError(String(e)));
+          },
         }}
         messages={activeRoom ? messagesByRoom[activeRoom.id] ?? [] : []}
         lang={lang}
@@ -1780,87 +1650,15 @@ export const App: React.FC = () => {
             return nextCollapsed;
           })
         }
-        hardwareCompleted={activeRoom ? hardwareCompleted[activeRoom.id] : undefined}
+        lastCompleted={activeRoom ? lastCompleted[activeRoom.id] : undefined}
         requestedTab={requestedRightTab}
         gitRefreshSignal={gitRefreshSignal}
         workspaceId={activeWorkspaceId}
         workspaces={workspaces}
         workspaceName={snapshot?.workspace.name ?? ''}
         workspacePath={snapshot?.workspace.path ?? ''}
-        defaultPort={snapshot?.workspace.default_serial_port ?? null}
-        defaultBaudRate={snapshot?.workspace.default_baud_rate ?? 115200}
-        monitorSupported={monitorSupported}
-        scanning={scanning}
-        portsFailed={portsFailed}
-        serialSyncFailed={serialSyncFailed}
-        serialPorts={serialPorts}
-        serialStatus={serialStatus}
-        terminalStatus={
-          activeWorkspaceId ? (terminalStatusByWs[activeWorkspaceId] ?? null) : null
-        }
-        terminalOutput={
-          activeWorkspaceId ? (terminalOutputByWs[activeWorkspaceId] ?? '') : ''
-        }
-        onTerminalStatusUpdate={(st) => {
-          setTerminalStatusByWs((prev) => ({ ...prev, [st.workspace_id]: st }));
-          if (st.recent_output) {
-            setTerminalOutputByWs((prev) =>
-              prev[st.workspace_id] ? prev : { ...prev, [st.workspace_id]: st.recent_output },
-            );
-          }
-        }}
-        onClearTerminalOutput={() => {
-          if (!activeWorkspaceId) return;
-          setTerminalOutputByWs((prev) => ({ ...prev, [activeWorkspaceId]: '' }));
-        }}
         room={activeRoom}
         agents={snapshot?.agents ?? []}
-        onRefreshPorts={() => {
-          void refreshPorts();
-          if (activeWorkspaceId && serialSyncFailed) void refreshSerial(activeWorkspaceId);
-        }}
-        onOpenPort={async (port, baud, monitor) => {
-          if (!activeWorkspaceId) return;
-          const revision = serialSync.revision;
-          const open = monitor ? api.startSerialMonitor : api.openSerialPort;
-          const st = await open(activeWorkspaceId, port, baud).catch((err) => {
-            void refreshPorts();
-            throw err;
-          });
-          if (activeWsRef.current === activeWorkspaceId && revision === serialSync.revision) {
-            serialSync.invalidate(activeWorkspaceId);
-            setSerialSyncFailed(false);
-            setSerialStatus(st);
-          }
-        }}
-        onClosePort={async () => {
-          if (!activeWorkspaceId || !serialStatus?.connected) return;
-          const revision = serialSync.revision;
-          try {
-            if (serialStatus.virtual_port) {
-              await api.stopSerialMonitor(activeWorkspaceId, serialStatus.session_id);
-            } else {
-              await api.closeSerialPort(activeWorkspaceId);
-            }
-          } catch (err) {
-            if (activeWsRef.current !== activeWorkspaceId || serialSync.revision !== revision) return;
-            await refreshSerial(activeWorkspaceId);
-            throw err;
-          }
-          if (activeWsRef.current !== activeWorkspaceId || serialSync.revision !== revision) return;
-          serialSync.invalidate(activeWorkspaceId);
-          setSerialStatus((prev) => prev?.session_id === serialStatus.session_id
-            ? { ...prev, connected: false }
-            : prev);
-        }}
-        onWriteSerial={async (data, hex, nl) => {
-          if (!activeWorkspaceId) return;
-          await api.writeSerialPort(activeWorkspaceId, data, hex, nl);
-        }}
-        onSetControlLines={async (dtr, rts) => {
-          if (!activeWorkspaceId) return;
-          await api.setSerialControlLines(activeWorkspaceId, dtr, rts);
-        }}
         onInsertProjectPath={(relPath) => {
           insertSeqRef.current += 1;
           setInsertTextRequest({
@@ -1974,6 +1772,7 @@ export const App: React.FC = () => {
       )}
       </div>
     </div>
+    </WorkspacePanels.Provider>
     </ExtensionContext.Provider>
     </ExtensionCatalog.Provider>
   );

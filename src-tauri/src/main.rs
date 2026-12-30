@@ -801,6 +801,15 @@ fn search_messages(
 }
 
 #[tauri::command]
+fn extension_records(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+    request: airoom_core::db::records::RecordRequest,
+) -> Result<airoom_core::db::records::RecordResponse, String> {
+    state.runtime.extension_records(&workspace_id, request).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn api_usage(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -1401,6 +1410,7 @@ fn main() {
             resolve_interaction,
             search_messages,
             search_room_messages,
+            extension_records,
             api_usage,
             list_agent_traces,
             cancel_agent_trace,

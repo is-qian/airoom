@@ -3,6 +3,7 @@ use crate::models::ToolCallRecord;
 use crate::plugins::contributions::Profile;
 use std::path::Component;
 
+#[cfg(test)]
 const ID: &str = "hardware";
 const INVALID: &str =
     "工程、批次或插件已变化，请重新关联 / Project, batch or extension changed. Rebind the task";
@@ -14,6 +15,14 @@ const INPUTS: [(&str, &str); 6] = [
     ("mosfet", "MOSFET"),
     ("i2c", "I2C"),
 ];
+
+pub(crate) fn legacy_inputs(checks: &[String]) -> std::collections::BTreeMap<String, String> {
+    INPUTS
+        .iter()
+        .filter(|(_, check)| checks.iter().any(|s| s == check))
+        .map(|(key, check)| (key.to_string(), check.to_string()))
+        .collect()
+}
 
 impl Link {
     fn plan(&self) -> Result<Value> {
@@ -39,8 +48,11 @@ impl Link {
 
     fn validate(&self, flow: Flow, profile: &Profile) -> Result<()> {
         let path = Path::new(&self.path);
-        if self.plugin != ID
-            || self.path.is_empty()
+        let workflow = profile
+            .workflow
+            .as_ref()
+            .ok_or_else(|| invalid("Missing workflow"))?;
+        if self.path.is_empty()
             || self.path.len() > 1024
             || self.path.contains(['\\', ':'])
             || self.path.chars().any(char::is_control)
@@ -75,16 +87,22 @@ impl Link {
                 "另存后复验贴装需要更新插件 / Update the plugin to regenerate placement",
             ));
         }
-        for (key, name) in INPUTS {
-            if plan.get(key).is_some()
-                && !self.checks.iter().any(|c| {
-                    c == name
-                        || profile
-                            .shared_inputs
-                            .get(key)
-                            .is_some_and(|allowed| allowed.contains(c))
-                })
-            {
+        for key in plan
+            .as_object()
+            .ok_or_else(|| invalid("Invalid review inputs"))?
+            .keys()
+        {
+            let name = workflow
+                .inputs
+                .get(key)
+                .ok_or_else(|| invalid("Unknown workflow input"))?;
+            if !self.checks.iter().any(|c| {
+                c == name
+                    || profile
+                        .shared_inputs
+                        .get(key)
+                        .is_some_and(|allowed| allowed.contains(c))
+            }) {
                 return Err(invalid(&format!(
                     "请移除未使用的输入 / Remove unused input: {key}"
                 )));
@@ -116,7 +134,6 @@ impl PluginHost {
             .spec
             .extension
             .as_ref()
-            .filter(|l| l.plugin == ID)
             .ok_or_else(|| invalid("Unsupported workflow extension"))?;
         let mut p = self
             .profile(&link.plugin)
@@ -142,7 +159,7 @@ impl PluginHost {
             pending: None,
         };
         let batch = link.checks.iter().any(|s| s == "Batch");
-        let result = self.inspect(root, &task.room_id, &state, batch)?;
+        let result = self.inspect(&link.plugin, root, &task.room_id, &state, batch)?;
         if batch {
             state.batch = Some(
                 result["batchRevision"]
@@ -156,10 +173,17 @@ impl PluginHost {
         Ok(())
     }
 
-    fn inspect(&self, root: &Path, room: &str, state: &Binding, batch: bool) -> Result<Value> {
+    fn inspect(
+        &self,
+        id: &str,
+        root: &Path,
+        room: &str,
+        state: &Binding,
+        batch: bool,
+    ) -> Result<Value> {
         let request = json!({"action":"inspect","path":state.path,"revision":state.revision,"index":usize::from(batch)});
         let result: Value = self.call(
-            ID,
+            id,
             "query",
             json!({"root":root,"room":room,"request":request}),
         )?;
@@ -175,12 +199,18 @@ impl PluginHost {
     }
 
     pub(crate) fn check_design(&self, task: &Task, root: &Path) -> Result<Profile> {
-        let (_, state) = task.binding()?;
+        let (link, state) = task.binding()?;
         let p = self.active_profile(task)?;
         if root_id(root)? != state.root_id || p.fingerprint != state.package {
             return Err(invalid(INVALID));
         }
-        self.inspect(root, &task.room_id, state, state.batch.is_some())?;
+        self.inspect(
+            &link.plugin,
+            root,
+            &task.room_id,
+            state,
+            state.batch.is_some(),
+        )?;
         Ok(p)
     }
 
@@ -190,7 +220,7 @@ impl PluginHost {
         let request =
             json!({"action":"review","path":state.path,"revision":state.revision,"plan":plan});
         let report: Value = self.call(
-            ID,
+            &link.plugin,
             "query",
             json!({"root":root,"room":task.room_id,"request":request}),
         )?;
