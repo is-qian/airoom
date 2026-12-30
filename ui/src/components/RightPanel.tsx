@@ -27,9 +27,12 @@ import { api, isTauriEnv } from '../api';
 import type { Mood, roomActivity } from '../roomActivity';
 import { ExtensionCenter, type ExtensionState } from '../extensions';
 import { GitChangesPanel } from './GitChangesPanel';
+import { usePanelTabOrder } from './usePanelTabOrder';
 import { ProjectTree } from './ProjectTree';
 
 export type RightPanelTab = 'project' | 'changes' | 'terminal' | 'serial' | 'hardware' | 'extensions' | `extension:${string}`;
+
+const builtInTabs = ['project', 'changes', 'extensions'];
 
 export interface RightPanelProps {
   messages: Message[];
@@ -106,7 +109,7 @@ export const RightPanel: React.FC<RightPanelProps & {
   const {ProjectTerminal} = loaded.terminal ?? {};
   const {SerialPanel} = loaded.serial ?? {};
   useEffect(() => {
-    if (panelMode !== 'project' && panelMode !== 'changes' && panelMode !== 'extensions' && !loaded[customId||panelMode]) setPanelMode('project');
+    if (!builtInTabs.includes(panelMode) && !loaded[customId||panelMode]) setPanelMode('project');
   }, [loaded, panelMode, customId]);
 
   const roomMembers = room ? agents.filter((a) => room.member_ids.includes(a.id)) : [];
@@ -127,6 +130,13 @@ export const RightPanel: React.FC<RightPanelProps & {
     }),
     ['extensions', lang.startsWith('zh') ? '扩展' : 'Extensions', Blocks, 'text-indigo-400'],
   ] as const;
+  const visibleTabs = tabs.filter(([tab]) =>
+    builtInTabs.includes(tab) || tab.startsWith('extension:') || !!loaded[tab],
+  );
+  const orderedTabs = usePanelTabOrder(visibleTabs, ([tab]) => {
+    setPanelMode(tab);
+    if (collapsed) onToggleCollapse();
+  });
   const ToggleIcon = collapsed ? PanelRightOpen : PanelRightClose;
   const toggleLabel = collapsed ? t.expandRightPanel : t.collapseRightPanel;
 
@@ -259,18 +269,19 @@ export const RightPanel: React.FC<RightPanelProps & {
         </button>
         <div className="w-6 h-px shrink-0 bg-slate-800" />
         <div className="w-full flex flex-col items-center gap-2 overflow-y-auto">
-          {tabs.filter(([tab]) => tab === 'project' || tab === 'changes' || tab === 'extensions' || tab.startsWith('extension:') || !!loaded[tab]).map(([tab, title, Icon, color]) => (
+          {orderedTabs.map(({ tab: [tab, title, Icon, color], direction, dragging, handlers }) => (
             <button
               key={tab}
               type="button"
-              onClick={() => {
-                setPanelMode(tab);
-                if (collapsed) onToggleCollapse();
-              }}
+              {...handlers}
+              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
               title={title}
               aria-pressed={panelMode === tab}
-              className="w-8 shrink-0 flex flex-col items-center gap-1.5 py-2 px-1 rounded-lg cursor-pointer transition-colors text-slate-400 hover:bg-slate-800/60 aria-pressed:bg-slate-800/80 aria-pressed:text-slate-200"
+              className={`relative w-8 shrink-0 flex flex-col items-center gap-1.5 py-2 px-1 rounded-lg touch-none select-none transition-colors text-slate-400 hover:bg-slate-800/60 aria-pressed:bg-slate-800/80 aria-pressed:text-slate-200 ${dragging ? 'opacity-50 cursor-grabbing' : 'cursor-grab'}`}
             >
+              {direction !== 0 && (
+                <span className={`absolute inset-x-0 h-0.5 rounded-full bg-blue-400 ${direction < 0 ? 'top-0' : 'bottom-0'}`} />
+              )}
               <Icon className={`w-4 h-4 shrink-0 ${color}`} />
               {tab === 'terminal' && terminalStatus?.running && <span className="w-2 h-2 rounded-full bg-sky-400" />}
               {tab === 'serial' && serialStatus?.connected && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />}

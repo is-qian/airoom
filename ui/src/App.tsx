@@ -31,6 +31,7 @@ import {
 } from './components/AgentInspectorModal';
 import { ChatArea } from './components/ChatArea';
 import { AgentModal, GroupModal, RemoteDirModal, SettingsModal } from './components/Modals';
+import { MAX_PANEL_WIDTH, MIN_PANEL_WIDTH, panelWidthLimit } from './rightPanelLayout';
 import { RightPanel, type RightPanelTab } from './components/RightPanel';
 import { resolveSearchTarget, type RoomSearchTarget } from './components/RoomSearch';
 import { Sidebar } from './components/Sidebar';
@@ -236,9 +237,17 @@ export const App: React.FC = () => {
   const [sidebarWidth, setSidebarWidth] = useState(() =>
     loadStoredNumber('airoom_sidebar_width', 256, 200, 480),
   );
-  const [rightPanelWidth, setRightPanelWidth] = useState(() =>
-    loadStoredNumber('airoom_right_panel_width', 320, 240, 560),
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const resize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  const [preferredPanelWidth, setRightPanelWidth] = useState(() =>
+    loadStoredNumber('airoom_right_panel_width', 320, MIN_PANEL_WIDTH, MAX_PANEL_WIDTH),
   );
+  const panelLimit = panelWidthLimit(windowWidth, sidebarWidth);
+  const rightPanelWidth = Math.min(preferredPanelWidth, panelLimit);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(
     () => !loadStoredBool('airoom_right_panel_open', false),
   );
@@ -1730,7 +1739,7 @@ export const App: React.FC = () => {
               e,
               'x',
               (deltaX) => {
-                const next = clampNumber(startW - deltaX, 240, 560);
+                const next = clampNumber(startW - deltaX, MIN_PANEL_WIDTH, panelLimit);
                 setRightPanelWidth(next);
                 return next;
               },
