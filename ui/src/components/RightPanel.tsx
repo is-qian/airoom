@@ -24,7 +24,7 @@ import type {
   WorkspaceInfo,
 } from '../types';
 import { api, isTauriEnv } from '../api';
-import type { Mood, roomActivity } from '../roomActivity';
+import type { Mood, projectOffice } from '../roomActivity';
 import { ExtensionCenter, type ExtensionState } from '../extensions';
 import { GitChangesPanel } from './GitChangesPanel';
 import { usePanelTabOrder } from './usePanelTabOrder';
@@ -75,7 +75,7 @@ export const RightPanel: React.FC<RightPanelProps & {
   extensions: ExtensionState;
   petMood: Mood;
   petNotices: import('../petNotices').PetNotices;
-  roomView: ReturnType<typeof roomActivity>;
+  office: ReturnType<typeof projectOffice>;
   onOpenChat: (id: string) => void;
 }> = (props) => {
   const {
@@ -151,10 +151,10 @@ export const RightPanel: React.FC<RightPanelProps & {
       )}
       {collapsed || petActive ? null : CustomPanel ? (
         <CustomPanel
-          key={customId === 'pixel-office' ? JSON.stringify([customId, workspaceId, room?.id]) : customId}
+          key={customId === 'pixel-office' ? JSON.stringify([customId, workspaceId]) : customId}
           lang={lang}
           query={params => api.managePlugin(customId, 'query', JSON.stringify(params))}
-          {...(customId === 'pixel-office' ? { team: props.roomView.team, openChat: props.onOpenChat } : {})}
+          {...(customId === 'pixel-office' ? { ...props.office, openChat: props.onOpenChat } : {})}
         />
       ) : panelMode === 'hardware' && HardwarePanel && workspaceId ? (
         <HardwarePanel

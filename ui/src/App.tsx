@@ -9,7 +9,8 @@ import {
 } from './api';
 import { BmadSync, bmadStatuses, needsBmadAction, withBmadBadges } from './bmadNotifications';
 import { addUnread, petNotices, unreadTotals, type UnreadRooms } from './petNotices';
-import { roomActivity } from './roomActivity';
+import { projectOffice } from './roomActivity';
+import { officeSchedules } from './officeMeetings';
 import { ActivitySync, WorkSync, applyActivityEvent, petActivity, summarizeActivity, type ActiveWork } from './agentActivity';
 import { appendSerialLogs, SerialSync, type SerialEvent } from './serialSession';
 import { ROOM_MESSAGE_LIMIT } from './inputHistory';
@@ -213,6 +214,7 @@ export const App: React.FC = () => {
   >({});
   const [terminalOutputByWs, setTerminalOutputByWs] = useState<Record<string, string>>({});
 
+  const [schedules, updateSchedule] = useReducer(officeSchedules, new Map());
   const [activitySync] = useState(() => new ActivitySync());
   const [unreadByWsAndRoom, setUnreadByWsAndRoom] = useState<UnreadRooms>({});
   const [workSync] = useState(() => new WorkSync());
@@ -225,6 +227,10 @@ export const App: React.FC = () => {
   }, [snapshotWs, rooms]);
   const approvals = snapshot?.pending_approvals;
   const turns = snapshot?.agent_activity;
+  const agents = snapshot?.agents;
+  React.useLayoutEffect(() => {
+    if (snapshot) updateSchedule(snapshot);
+  }, [snapshotWs, rooms, agents, turns, approvals]);
   useEffect(() => {
     if (!snapshotWs || !approvals) return;
     setWork(workSync.seed(snapshotWs, { agent_activity: turns, pending_approvals: approvals }));
@@ -828,6 +834,7 @@ export const App: React.FC = () => {
           ev.type === 'approval_resolved'
         ) {
           const wsId = activitySync.record(ev);
+          updateSchedule(ev);
           setWork(workSync.record({ id: wsId, event: ev }));
           if (ev.type === 'approval_resolved') refreshWork();
           setSnapshot((prev) =>
@@ -1381,8 +1388,8 @@ export const App: React.FC = () => {
 
   const { agentStatuses, runningRooms } = useMemo(() => summarizeActivity(snapshot), [snapshot]);
 
-  const roomView = useMemo(() => roomActivity(activeRoom, snapshot?.agents ?? [], snapshot),
-    [activeRoom, snapshot]);
+  const meetings = snapshotWs ? schedules.get(snapshotWs)?.meetings : undefined;
+  const office = useMemo(() => projectOffice(snapshot, agentStatuses, meetings), [snapshot, agentStatuses, meetings]);
 
   const pendingApprovalRoomIds = useMemo(() => {
     const map: Record<string, number> = {};
@@ -1752,11 +1759,12 @@ export const App: React.FC = () => {
 
       <RightPanel
         extensions={extensions}
-        roomView={roomView}
+        office={office}
         petMood={pet.mood}
         petNotices={notices}
         onOpenChat={id => {
-          const member = snapshot?.agents.find(a => a.id === id && activeRoom?.member_ids.includes(id));
+          if (!snapshot || snapshot.workspace.id !== activeWsRef.current) return;
+          const member = snapshot.agents.find(a => a.id === id);
           if (member?.dm_room_id) void handleSelectRoom(member.dm_room_id).catch(e => reportError(String(e)));
         }}
         messages={activeRoom ? messagesByRoom[activeRoom.id] ?? [] : []}

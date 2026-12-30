@@ -14,7 +14,8 @@ import { compareOffer, sourceIdentity, type Confirmation, type PluginSource } fr
 import type { Message, TerminalStatus } from './types';
 import type { HardwareTarget } from './hardware';
 import type { RightPanelProps } from './components/RightPanel';
-import type { Mood, Teammate } from './roomActivity';
+import type { OfficeMeeting } from './officeMeetings';
+import type { Mood, OfficeGroup, Teammate } from './roomActivity';
 
 type Id = string;
 type Action = 'install' | 'upgrade' | 'enable' | 'disable' | 'uninstall';
@@ -24,6 +25,8 @@ type PanelModule = {
     lang: string;
     query: (params: object) => Promise<unknown>;
     team?: Teammate[];
+    groups?: OfficeGroup[];
+    meetings?: (OfficeMeeting | null)[];
     openChat?: (id: string) => void;
     mood?: Mood;
     notices?: import('./petNotices').PetNotices;
@@ -276,8 +279,8 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
   };
   const desc: Record<string, string> = {
     'pixel-office': tr(
-      '查看当前房间的工作状态，点选成员进入私聊。',
-      'See team activity and chat with a teammate.',
+      '查看项目员工、分组和群聊会议，点选员工进入私聊。',
+      'See project employees, groups and meetings, or open a private chat.',
     ),
     'desktop-pet': tr(
       '在面板里逗猫，或在本机 Linux 桌面打开悬浮窗。',
