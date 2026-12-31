@@ -121,6 +121,7 @@ export interface TranslationMessages {
   quotaError: string;
   quotaHint: string;
   usageToday: string;
+  usageLast24h: string;
   usageWeek: string;
   usageMonth: string;
   usageAll: string;

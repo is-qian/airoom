@@ -79,7 +79,9 @@ Click the gauge above the language switcher in the bottom-left corner to open **
 - Antigravity requires a version that supports `agy usage --json`. Limits appear by model group.
 - For Claude Code or API key balances, check the provider dashboard. airoom does not estimate balances from local token counts.
 
-Switch to **Project usage**. Choose a date range and expand an agent or model to see the breakdown for the current project. Each turn counts on its local start date and may include several requests. Input includes cache hits. Mock turns are excluded and estimates appear separately. Costs cover only turns with a reported USD amount. Check your provider for account balances and actual charges.
+Switch to **Project usage**. The default **Today** view starts at local midnight. Select **Last 24h** for a rolling 24-hour window that refreshes every minute while open. Expand an agent or model to see the breakdown for the current project.
+
+Usage is grouped by turn start time and excludes Mock and ongoing turns. Each turn may include several requests. Input includes cache hits. Estimates appear separately. Costs cover only turns with a reported USD amount. Check your provider for account balances and actual charges.
 
 The upgrade imports only the execution traces still available. Clearing traces keeps the usage records in the project database. The usage table stores no message content or API keys.
 

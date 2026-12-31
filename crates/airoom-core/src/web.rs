@@ -872,6 +872,11 @@ async fn dispatch_api(
             let result = runtime.extension_records(ws_id, parse_json_body(body)?)?;
             Ok((200, serde_json::to_value(result)?))
         }
+        ("GET", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "usage" && e == "24h" =>
+        {
+            Ok((200, serde_json::to_value(runtime.api_usage_24h(ws_id)?)?))
+        }
         ("GET", [a, b, ws_id, d]) if a == "api" && b == "workspaces" && d == "usage" => {
             let since = query.get("since").map(|s| s.parse::<i64>()).transpose()
                 .map_err(|_| AiRoomError::InvalidInput("Invalid usage timestamp".into()))?

@@ -2236,6 +2236,35 @@ async fn remote_web_server_enforces_token_and_serves_api_and_sse() {
     assert_eq!(usage.status().as_u16(), 200);
     assert_eq!(usage.json::<serde_json::Value>().await.unwrap(), serde_json::json!([]));
 
+    let usage_url = format!("{base}/api/workspaces/{}/usage/24h", snap.workspace.id);
+    assert_eq!(client.get(&usage_url).send().await.unwrap().status().as_u16(), 401);
+    let db = rusqlite::Connection::open(ConfigStore::workspace_db_path(&snap.workspace.path)).unwrap();
+    db.execute_batch(
+        "INSERT INTO api_usage VALUES
+         ('old', unixepoch() - 86401, 'a', 'CLI', 'm', 0, 100, 2, 5, 102, NULL),
+         ('recent', unixepoch() - 86340, 'a', 'CLI', 'm', 0, 10, 2, 5, 12, NULL),
+         ('latest', unixepoch(), 'a', 'CLI', 'm', 0, 20, 4, 8, 24, 0.01),
+         ('future', unixepoch() + 3600, 'a', 'CLI', 'm', 0, 50, 2, 5, 52, NULL);",
+    )
+    .unwrap();
+    let usage = client
+        .get(&usage_url)
+        .bearer_auth(&srv.status.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Vec<serde_json::Value>>()
+        .await
+        .unwrap();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0]["turns"], 2);
+    assert_eq!(usage[0]["total_tokens"], 36);
+    assert_eq!(usage[0]["cached_input_tokens"], 13);
+    assert_eq!(usage[0]["priced_turns"], 1);
+    assert_eq!(rt.api_usage(&snap.workspace.id, 0).unwrap()[0].turns, 4);
+
     let models = client
         .get(format!("{base}/api/providers/mock/models"))
         .bearer_auth(&srv.status.token)

@@ -819,6 +819,14 @@ fn api_usage(
 }
 
 #[tauri::command]
+fn api_usage_24h(
+    state: State<'_, DesktopState>,
+    workspace_id: String,
+) -> Result<Vec<airoom_core::models::ApiUsageRow>, String> {
+    state.runtime.api_usage_24h(&workspace_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn list_agent_traces(
     state: State<'_, DesktopState>,
     workspace_id: String,
@@ -1412,6 +1420,7 @@ fn main() {
             search_room_messages,
             extension_records,
             api_usage,
+            api_usage_24h,
             list_agent_traces,
             cancel_agent_trace,
             clear_agent_traces,

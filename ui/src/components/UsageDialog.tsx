@@ -55,7 +55,8 @@ export function UsageDialog({ providers, onClose, ...props }: Props & {
 
 function ProjectUsage({ workspaceId, workspaceName, lang, agents, roomAgentStats }: Props) {
   const t = getT(lang);
-  const [days, setDays] = useState(1);
+  const ranges = [[1, t.usageToday], ['24h', t.usageLast24h], [7, t.usageWeek], [30, t.usageMonth], [0, t.usageAll]] as const;
+  const [range, setRange] = useState<typeof ranges[number][0]>(1);
   const [by, setBy] = useState<'agent' | 'model'>('agent');
   const [refresh, setRefresh] = useState(0);
   const [rows, setRows] = useState<ApiUsageRow[]>([]);
@@ -63,18 +64,20 @@ function ProjectUsage({ workspaceId, workspaceName, lang, agents, roomAgentStats
   const [error, setError] = useState(false);
 
   useEffect(() => {
-    if (days === 0) return;
+    if (range === 0) return;
     const midnight = new Date();
     midnight.setHours(24, 0, 0, 0);
-    const timer = window.setTimeout(() => setRefresh(n => n + 1), midnight.getTime() - Date.now());
+    const delay = range === '24h' ? 60_000 : midnight.getTime() - Date.now();
+    const timer = window.setTimeout(() => setRefresh(n => n + 1), delay);
     return () => window.clearTimeout(timer);
-  }, [days, refresh]);
+  }, [range, refresh]);
 
   useEffect(() => {
     let disposed = false;
     setLoading(true);
     setError(false);
-    const request = getDemoScene() ? Promise.resolve([]) : api.apiUsage(workspaceId, usageSince(days));
+    const request = getDemoScene() ? Promise.resolve([]) :
+      range === '24h' ? api.apiUsage24h(workspaceId) : api.apiUsage(workspaceId, usageSince(range));
     request.then((data) => {
       if (!disposed) setRows(data);
     }).catch(() => {
@@ -83,12 +86,11 @@ function ProjectUsage({ workspaceId, workspaceName, lang, agents, roomAgentStats
       if (!disposed) setLoading(false);
     });
     return () => { disposed = true; };
-  }, [workspaceId, days, refresh, roomAgentStats]);
+  }, [workspaceId, range, refresh, roomAgentStats]);
 
   const total = usageTotals(rows);
   const number = (n: number) => n.toLocaleString(lang);
   const usd = new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
-  const ranges = [[1, t.usageToday], [7, t.usageWeek], [30, t.usageMonth], [0, t.usageAll]] as const;
 
   function breakdown(sum: ReturnType<typeof usageTotals>) {
     return (
@@ -119,9 +121,9 @@ function ProjectUsage({ workspaceId, workspaceName, lang, agents, roomAgentStats
         </div>
         <div className="flex bg-slate-900 rounded-lg p-0.5">
           {ranges.map(([value, label]) => (
-            <button type="button" key={value} aria-pressed={days === value}
-              onClick={() => { if (days !== value) { setRows([]); setLoading(true); setDays(value); } }}
-              className="flex-1 py-1.5 text-[11px] text-slate-400 rounded-md hover:text-white aria-pressed:bg-slate-700 aria-pressed:text-white cursor-pointer">
+            <button type="button" key={value} aria-pressed={range === value}
+              onClick={() => { if (range !== value) { setRows([]); setLoading(true); setRange(value); } }}
+              className="flex-1 whitespace-nowrap py-1.5 text-[11px] text-slate-400 rounded-md hover:text-white aria-pressed:bg-slate-700 aria-pressed:text-white cursor-pointer">
               {label}
             </button>
           ))}

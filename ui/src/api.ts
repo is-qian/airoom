@@ -690,6 +690,11 @@ export const api = {
       ? invoke<ApiUsageRow[]>('api_usage', { workspaceId, since })
       : apiFetch<ApiUsageRow[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/usage${qs({ since })}`),
 
+  apiUsage24h: (workspaceId: string) =>
+    isTauriEnv()
+      ? invoke<ApiUsageRow[]>('api_usage_24h', { workspaceId })
+      : apiFetch<ApiUsageRow[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/usage/24h`),
+
   listAgentTraces: (
     workspaceId: string,
     agentId: string,

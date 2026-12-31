@@ -921,6 +921,12 @@ impl AppRuntime {
         self.get_or_load_workspace(workspace_id)?.db.api_usage(since)
     }
 
+    pub fn api_usage_24h(&self, workspace_id: &str) -> Result<Vec<crate::models::ApiUsageRow>> {
+        let workspace = self.get_or_load_workspace(workspace_id)?;
+        let now = chrono::Utc::now().timestamp();
+        workspace.db.api_usage_between(now - 24 * 60 * 60, now)
+    }
+
     pub fn list_agent_traces(
         &self,
         workspace_id: &str,

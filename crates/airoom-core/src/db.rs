@@ -1869,15 +1869,19 @@ impl WorkspaceDb {
     }
 
     pub fn api_usage(&self, since: i64) -> Result<Vec<ApiUsageRow>> {
+        self.api_usage_between(since, i64::MAX)
+    }
+
+    pub(crate) fn api_usage_between(&self, since: i64, through: i64) -> Result<Vec<ApiUsageRow>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT agent_id, provider_kind, model, is_estimated, COUNT(*),
                     SUM(input_tokens), SUM(output_tokens), SUM(cached_input_tokens),
                     SUM(total_tokens), SUM(cost_usd), COUNT(cost_usd)
-             FROM api_usage WHERE started_at >= ?1
+             FROM api_usage WHERE started_at BETWEEN ?1 AND ?2
              GROUP BY agent_id, provider_kind, model, is_estimated",
         )?;
-        let rows = stmt.query_map([since], |row| {
+        let rows = stmt.query_map([since, through], |row| {
             Ok(ApiUsageRow {
                 agent_id: row.get(0)?,
                 provider_kind: row.get(1)?,
