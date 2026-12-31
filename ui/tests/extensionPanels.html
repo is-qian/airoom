@@ -20,20 +20,24 @@
   const output = document.querySelector('output');
   const check = (ok, message) => { if (!ok) throw Error(message); };
   const pause = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  const ids = ['serial', 'terminal', 'hardware', 'pixel-office', 'desktop-pet', 'notebook'];
-  const items = ids.map(id => ({ id, generation: 'test' }));
+  const ids = ['serial', 'terminal', 'hardware', 'pixel-office', 'desktop-pet', 'notebook', 'cli-switch'];
+  const items = ids.map(id => ({ id, generation: 'test', panelProtocol: 1 }));
   const events = new PanelEvents();
   const calls = [];
   const status = { workspace_id: 'a', running: true, recent_output: 'ready', shell: 'test', cwd: 'desk' };
   Object.assign(api, {
-    listSerialPorts: async () => [{ port_name: 'SIM1' }],
-    serialMonitorSupported: async () => true,
-    getWorkspaceSnapshot: async () => ({ serial_status: null }),
-    getTerminalStatus: async (id, room) => { calls.push([id, room]); return status; },
-    resizeTerminal: async () => {},
-    startTerminal: async () => { throw Error('unexpected shell'); },
-    managePlugin: async () => ({}),
-    hardwareQuery: async () => ({ projects: [] }),
+    panelRequest: async (id, { generation, workspaceId, roomId, method, args }) => {
+      check(generation === 'test' && Array.isArray(args), 'panel request envelope');
+      if (id === 'serial' && method === 'ports') return {
+        serialPorts: [{ port_name: 'SIM1' }], monitorSupported: true,
+        workspaces: [{ id: workspaceId, name: 'Desk' }], defaultBaudRate: 115200,
+      };
+      if (id === 'serial' && method === 'status') return null;
+      if (id === 'terminal' && method === 'status') { calls.push([workspaceId, roomId]); return status; }
+      if (id === 'terminal' && method === 'start') throw Error('unexpected shell');
+      if (id === 'cli-switch') return { profiles: [], backups: [], revision: 1 };
+      return { projects: [] };
+    },
   });
   try {
     for (const version of [undefined, null, 1, '2', 3]) {
@@ -66,7 +70,8 @@
     check(host.querySelector('select')?.value === 'SIM1', 'serial scan');
     check(!calls.length, 'terminal activated in background');
     const dot = () => host.querySelector('button[title="Terminal"] .rounded-full');
-    routePanelEvent(events, { type: 'terminal_status_changed', status });
+    routePanelEvent(events, { type: 'workspace_plugin_event', plugin_id: 'terminal',
+      generation: 'test', workspace_id: 'a', name: 'status', data: status });
     await pause();
     check(dot(), 'background event missing');
     await show('terminal');
@@ -98,7 +103,8 @@
     const info = loaded.hardware.workspaceExtension('en');
     check(info.messageDecorations({ sender_kind: 'agent', content: 'board.kicad_pcb' })[0].target.file === 'board.kicad_pcb', 'decoration');
     await show('serial', 'b');
-    routePanelEvent(events, { type: 'terminal_status_changed', status });
+    routePanelEvent(events, { type: 'workspace_plugin_event', plugin_id: 'terminal',
+      generation: 'test', workspace_id: 'a', name: 'status', data: status });
     await pause();
     check(!dot(), 'cross-workspace indicator');
     delete loaded.terminal;

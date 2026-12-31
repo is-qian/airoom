@@ -58,16 +58,17 @@ export function removeInput(raw: string, key: string) {
 
 export function validLink(link: BmadLink | undefined, checks?: string[], options?: Options) {
   if (!link) return true;
+  const kicad = !link.plugin || link.plugin === 'hardware';
   if (!link.path || !link.revision || !link.checks.length || !link.checks.every(c => checks?.includes(c))
-    || (link.propose && (link.checks.includes('Batch') || (link.checks.includes('Placement') && !options?.regeneratePlacement)))) return false;
+    || (link.propose && (!kicad || link.checks.includes('Batch') || (link.checks.includes('Placement') && !options?.regeneratePlacement)))) return false;
   try {
     const data = JSON.parse(link.inputs.trim() || '{}');
     const allowed = allowedInputs(link, options);
     return !!data && typeof data === 'object' && !Array.isArray(data) && new TextEncoder().encode(link.inputs).length <= 65536
       && Object.entries(data).every(([k, v]) => allowed.includes(k) && !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0)
-      && (!link.checks.includes('Simulation') || !!data.simulation)
-      && (!link.checks.includes('Assembly') || !!data.assembly)
-      && (!link.checks.includes('CubeMX') || (typeof data.firmware?.ioc === 'string' && !!data.firmware.ioc.trim()
+      && (!kicad || !link.checks.includes('Simulation') || !!data.simulation)
+      && (!kicad || !link.checks.includes('Assembly') || !!data.assembly)
+      && (!kicad || !link.checks.includes('CubeMX') || (typeof data.firmware?.ioc === 'string' && !!data.firmware.ioc.trim()
         && typeof data.firmware.ref === 'string' && !!data.firmware.ref.trim()));
   } catch {
     return false;

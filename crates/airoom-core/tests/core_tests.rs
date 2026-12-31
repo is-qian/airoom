@@ -2679,13 +2679,15 @@ async fn workspace_terminal_runs_in_project_dir_and_streams_output() {
     let expected = ws1.path().file_name().unwrap().to_string_lossy().to_string();
     let found = timeout(Duration::from_secs(5), async {
         loop {
-            if let Ok(RuntimeEvent::TerminalOutput { workspace_id, data }) = rx.recv().await {
-                if workspace_id == snap.workspace.id {
-                    collected.push_str(&data);
-                    if collected.contains(&expected) && collected.contains("AIROOM_PTY_OK") {
-                        return true;
-                    }
-                }
+            match rx.recv().await {
+                Ok(RuntimeEvent::TerminalOutput { workspace_id, data }) if workspace_id == snap.workspace.id => collected.push_str(&data),
+                Ok(RuntimeEvent::WorkspacePluginEvent { plugin_id, workspace_id, name, data, .. })
+                    if plugin_id == "terminal" && workspace_id == snap.workspace.id && name == "output" =>
+                    collected.push_str(data.as_str().unwrap()),
+                _ => continue,
+            }
+            if collected.contains(&expected) && collected.contains("AIROOM_PTY_OK") {
+                return true;
             }
         }
     })

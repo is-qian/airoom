@@ -11,6 +11,8 @@ pub(super) struct Worker {
     seq: u64,
     generation: String,
     timeout: Duration,
+    workspaces: Arc<Mutex<BTreeSet<String>>>,
+    pub(super) resources: resources::Resources,
 }
 
 fn panel_event(source: &str, generation: &str, params: &Value) -> Option<RuntimeEvent> {
@@ -26,6 +28,30 @@ fn panel_event(source: &str, generation: &str, params: &Value) -> Option<Runtime
     })
 }
 
+fn workspace_event(
+    source: &str,
+    generation: &str,
+    params: &Value,
+    names: &[String],
+    workspaces: &Mutex<BTreeSet<String>>,
+) -> Option<RuntimeEvent> {
+    let name = params["name"].as_str()?;
+    let ws = params["workspace"].as_str()?;
+    if params.as_object()?.len() != 3
+        || !names.iter().any(|n| n == name)
+        || !workspaces.lock().ok()?.contains(ws)
+    {
+        return None;
+    }
+    Some(RuntimeEvent::WorkspacePluginEvent {
+        plugin_id: source.to_owned(),
+        generation: generation.to_owned(),
+        workspace_id: ws.to_owned(),
+        name: name.to_owned(),
+        data: params.get("data")?.clone(),
+    })
+}
+
 impl Worker {
     pub(super) fn launch(
         dir: &Path,
@@ -33,10 +59,17 @@ impl Worker {
         events: broadcast::Sender<RuntimeEvent>,
     ) -> Result<Self> {
         let generation = fs::read_to_string(dir.join("generation"))?;
+        let (_, caps) = verified_manifest(dir, id, Source::read(dir)?.as_ref())?;
+        let workspaces = Arc::new(Mutex::new(BTreeSet::new()));
+        let active = workspaces.clone();
         let mut child = Command::new(dir.join(format!(
             "airoom-plugin-{id}{}",
             std::env::consts::EXE_SUFFIX
         )))
+        .env(
+            "AIROOM_WORKSPACE_EVENTS",
+            if caps.events.is_empty() { "0" } else { "1" },
+        )
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -61,7 +94,19 @@ impl Worker {
             let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
                 break;
             };
-            if msg["method"] == "panel_event" {
+            if msg["method"] == "workspace_event" {
+                if line.len() > 8 * 1024 * 1024
+                    || msg["jsonrpc"] != "2.0"
+                    || msg.get("id").is_some()
+                {
+                    break;
+                }
+                if let Some(event) =
+                    workspace_event(&source, &origin, &msg["params"], &caps.events, &active)
+                {
+                    let _ = events.send(event);
+                }
+            } else if msg["method"] == "panel_event" {
                 if line.len() > 65536 || msg["jsonrpc"] != "2.0" || msg.get("id").is_some() {
                     break;
                 }
@@ -96,6 +141,8 @@ impl Worker {
             input,
             replies,
             generation,
+            workspaces,
+            resources: resources::Resources::new(caps.exclusive),
             seq: 0,
             timeout: Duration::from_secs(5),
         };
@@ -103,8 +150,26 @@ impl Worker {
         if reply["result"] != json!({"api":1,"id":id}) {
             return Err(invalid("Extension handshake failed"));
         }
-        worker.timeout = Duration::from_secs(if id == "hardware" { 600 } else { 20 });
+        worker.timeout = Duration::from_secs(caps.timeout_seconds);
         Ok(worker)
+    }
+    pub(super) fn generation(&self) -> &str {
+        &self.generation
+    }
+    pub(super) fn release_workspace(&mut self, ws: &str, method: Option<&str>) -> Result<()> {
+        if !self.workspaces.lock().unwrap().remove(ws) {
+            return Ok(());
+        }
+        let Some(method) = method else { return Ok(()) };
+        let result = self.call(method, json!({"workspace":ws}))?;
+        if result.get("error").is_some() {
+            return Err(invalid("Workspace release failed"));
+        }
+        self.resources.commit(resources::Change::Release(ws.into()));
+        Ok(())
+    }
+    pub(super) fn bind_workspace(&mut self, ws: &str) {
+        self.workspaces.lock().unwrap().insert(ws.to_owned());
     }
     pub(super) fn matches(&self, dir: &Path) -> bool {
         fs::read_to_string(dir.join("generation")).is_ok_and(|id| id == self.generation)

@@ -63,12 +63,13 @@ function PanelSlot({ id, generation, module, info, active, context, indicate }: 
   ) : [], [info.roomScoped, context.messages]);
   const current = useRef(context);
   current.current = context;
+  const plugin = extensions.items.find(p => p.id === id)!;
   const live = React.useMemo(() => ({ current: true }), [workspaceId, module]);
   const scope = React.useMemo(() => extensions.events.session(id, workspaceId, () => live.current,
-    (method, args) => panelRequest(id, {
+    (method, args) => panelRequest(plugin, {
       workspaceId, roomId: current.current.room?.id ?? null, workspaces: current.current.workspaces,
     }, method, args), on => indicate(id, on), !!info.activity, generation),
-    [extensions.events, id, workspaceId, indicate, info.activity, live, generation]);
+    [extensions.events, id, workspaceId, indicate, info.activity, live, generation, plugin.panelProtocol]);
   // The session must be active before child layout subscriptions run, including Strict Mode replays.
   React.useInsertionEffect(() => {
     live.current = true;

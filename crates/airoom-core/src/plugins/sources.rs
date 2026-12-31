@@ -1,6 +1,9 @@
 use super::*;
+
 use catalog::{download_from, MAX_INDEX, MAX_PACKAGE, TRUST};
 use serde::{Deserialize, Serialize};
+
+const OFFICIAL_IDS: [&str; 3] = ["serial", "terminal", "hardware"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -43,7 +46,7 @@ impl Source {
     }
 
     pub fn verify(&self, id: &str, raw: &[u8]) -> Result<Value> {
-        if !self.official() && IDS.contains(&id) {
+        if !self.official() && OFFICIAL_IDS.contains(&id) {
             return Err(invalid("This extension requires an official signature"));
         }
         match (&self.public_key, &self.manifest_hash) {
@@ -136,7 +139,7 @@ fn inspect_archive(id: &str, bytes: &[u8]) -> Result<Offer> {
     }
     let raw = fs::read(path)?;
     let doc: Value = serde_json::from_slice(&raw)?;
-    let source = if IDS.contains(&id) {
+    let source = if OFFICIAL_IDS.contains(&id) {
         None
     } else if ["payload", "signature", "publicKey"]
         .iter()
@@ -188,7 +191,7 @@ impl Repository {
         };
         catalog
             .items
-            .retain(|id, _| source.official() || !IDS.contains(&id.as_str()));
+            .retain(|id, _| source.official() || !OFFICIAL_IDS.contains(&id.as_str()));
         if catalog.items.is_empty() {
             return Err(invalid("No compatible extensions in this GitHub release"));
         }

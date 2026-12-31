@@ -142,6 +142,15 @@ export const api = {
   listPlugins: () => isTauriEnv()
     ? invoke<import('./extensions').PluginInfo[]>('list_plugins')
     : apiFetch<import('./extensions').PluginInfo[]>('/api/plugins'),
+  panelRequest: <T,>(id: string, request: {
+    generation: string; workspaceId: string | null; roomId: string | null; method: string; args: unknown[];
+  }) => isTauriEnv()
+    ? invoke<T>('panel_request', { id, request })
+    : apiFetch<T>(`/api/plugins/${encodeURIComponent(id)}/request`, { method: 'POST', body: JSON.stringify(request) }),
+  pickPluginFile: isTauriEnv()
+    ? (id: string, generation: string, workspaceId: string, roomId: string | null) =>
+        invoke<{ name: string; source: string } | null>('pick_plugin_file', { id, generation, workspaceId, roomId })
+    : undefined,
   managePlugin: <T,>(id: string, action: string, data?: string) => isTauriEnv()
     ? invoke<T>('manage_plugin', {id, action, package: data ?? null})
     : apiFetch<T>(`/api/plugins/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method: 'POST', body: data && JSON.stringify(data) }),

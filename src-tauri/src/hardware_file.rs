@@ -13,12 +13,12 @@ pub(crate) struct HardwareFile {
     source: String,
 }
 
-async fn read_selection(path: &Path) -> Result<HardwareFile, &'static str> {
+async fn read_selection(path: &Path, extensions: &[&str]) -> Result<HardwareFile, &'static str> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
-    if !EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)) || !path.is_file() {
+    if !extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)) || !path.is_file() {
         return Err("invalid_file");
     }
     let file = tokio::fs::File::open(path)
@@ -49,14 +49,47 @@ pub(crate) async fn pick_hardware_file(
     workspace_id: String,
     room_id: Option<String>,
 ) -> Result<Option<HardwareFile>, &'static str> {
+    select_file(&window, &state, workspace_id, room_id, EXTENSIONS).await
+}
+
+#[tauri::command]
+pub(crate) async fn pick_plugin_file(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    id: String,
+    generation: String,
+    workspace_id: String,
+    room_id: Option<String>,
+) -> Result<Option<HardwareFile>, &'static str> {
+    let types = || {
+        state
+            .runtime
+            .plugins()
+            .picker_types(&id, &generation)
+            .map_err(|_| "unavailable")
+    };
+    let filters = types()?;
+    let extensions = filters.iter().map(String::as_str).collect::<Vec<_>>();
+    let selected = select_file(&window, &state, workspace_id, room_id, &extensions).await?;
+    types()?;
+    Ok(selected)
+}
+
+async fn select_file(
+    window: &WebviewWindow,
+    state: &DesktopState,
+    workspace_id: String,
+    room_id: Option<String>,
+    extensions: &[&str],
+) -> Result<Option<HardwareFile>, &'static str> {
     if window.label() != "main" {
         return Err("local_only");
     }
     let mut dialog = window
         .dialog()
         .file()
-        .set_parent(&window)
-        .add_filter("KiCad", EXTENSIONS);
+        .set_parent(window)
+        .add_filter("Project", extensions);
     if let Ok(root) =
         state
             .runtime
@@ -72,7 +105,7 @@ pub(crate) async fn pick_hardware_file(
         return Ok(None);
     };
     let path = selected.into_path().map_err(|_| "invalid_file")?;
-    read_selection(&path).await.map(Some)
+    read_selection(&path, extensions).await.map(Some)
 }
 
 #[cfg(all(test, unix))]
@@ -85,7 +118,7 @@ mod tests {
         for name in ["板卡.KICAD_PCB", "design.kicad_sch", "other.txt"] {
             let path = dir.path().join(name);
             std::fs::write(&path, "design").unwrap();
-            let result = read_selection(&path).await;
+            let result = read_selection(&path, EXTENSIONS).await;
             if name == "other.txt" {
                 assert_eq!(result.err(), Some("invalid_file"));
             } else {
@@ -103,10 +136,17 @@ mod tests {
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(MAX_BYTES).unwrap();
         assert_eq!(
-            read_selection(&path).await.unwrap().source.len() as u64,
+            read_selection(&path, EXTENSIONS)
+                .await
+                .unwrap()
+                .source
+                .len() as u64,
             MAX_BYTES
         );
         file.set_len(MAX_BYTES + 1).unwrap();
-        assert_eq!(read_selection(&path).await.err(), Some("too_large"));
+        assert_eq!(
+            read_selection(&path, EXTENSIONS).await.err(),
+            Some("too_large")
+        );
     }
 }

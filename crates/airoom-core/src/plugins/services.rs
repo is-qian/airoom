@@ -2,30 +2,88 @@ use super::*;
 use crate::models::{SerialLogEntry, SerialPortInfo, SerialSessionStatus};
 
 impl PluginHost {
-    pub async fn agent_query(&self, root: &Path, args: &Value) -> Result<String> {
-        self.request("hardware", "agent", json!({"root":root,"request":args}))
-            .await
+    pub(crate) fn project_generation(&self, id: &str) -> Result<String> {
+        let (caps, generation) = self.capabilities(id)?;
+        if !caps.project {
+            return Err(invalid("Project service unavailable"));
+        }
+        Ok(generation)
     }
-    pub async fn hardware_query(
-        &self,
-        root: &Path,
-        room: Option<&str>,
-        args: Value,
-    ) -> Result<Value> {
-        self.request(
-            "hardware",
-            "query",
-            json!({"root":root,"room":room,"request":args}),
+
+    pub(super) fn installed_ids(&self) -> Vec<String> {
+        let mut ids = fs::read_dir(self.0.root.join("plugins"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|id| valid_id(id))
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    }
+
+    pub(crate) fn query_plugins(&self) -> Vec<String> {
+        self.installed_ids()
+            .into_iter()
+            .filter(|id| self.query_tool(id).is_some())
+            .collect()
+    }
+
+    pub(crate) fn cli_query_enabled(&self, id: &str, skills: &[String]) -> bool {
+        if id == "hardware" {
+            return skills.iter().any(|skill| {
+                skill.starts_with("hardware-")
+                    || skill.starts_with("kicad-")
+                    || matches!(
+                        skill.as_str(),
+                        "mechanical-design"
+                            | "component-selection"
+                            | "datasheet-review"
+                            | "dfm-review"
+                            | "power-integrity"
+                            | "signal-integrity"
+                    )
+            });
+        }
+        let tool = format!("{id}_query");
+        self.profile(id).is_some_and(|p| {
+            p.skills.iter().any(|s| {
+                s.chat
+                    && s.tool.as_ref() == Some(&tool)
+                    && skills
+                        .iter()
+                        .any(|skill| skill == &s.id || s.bind.contains(skill))
+            })
+        })
+    }
+
+    pub(crate) fn query_tool(&self, id: &str) -> Option<Value> {
+        let (caps, _) = self.capabilities(id).ok()?;
+        if !caps.agent_query {
+            return None;
+        }
+        self.contributed_tool(id, &format!("{id}_query"))
+    }
+
+    pub(crate) async fn agent_query(&self, id: &str, root: &Path, args: &Value) -> Result<String> {
+        let (caps, generation) = self.capabilities(id)?;
+        if !caps.agent_query || self.query_tool(id).is_none() {
+            return Err(invalid("Agent tool unavailable"));
+        }
+        self.scoped_call(
+            id,
+            &generation,
+            "agent",
+            json!({"root":root,"request":args}),
         )
         .await
     }
-    pub fn hardware_mcp(&self) -> Option<PathBuf> {
-        let dir = enabled_dir(&self.0.root, "hardware")?;
-        verify(&dir, "hardware").ok()?;
-        Some(dir.join(format!(
-            "airoom-hardware-mcp{}",
-            std::env::consts::EXE_SUFFIX
-        )))
+
+    pub(crate) fn mcp_helper(&self, id: &str) -> Option<PathBuf> {
+        let dir = enabled_dir(&self.0.root, id)?;
+        let name = self.capabilities(id).ok()?.0.mcp?;
+        verify(&dir, id).ok()?;
+        Some(dir.join(name))
     }
     fn contributed_tool(&self, id: &str, name: &str) -> Option<Value> {
         let dir = enabled_dir(&self.0.root, id)?;
@@ -42,9 +100,6 @@ impl PluginHost {
         (tool["function"]["name"] == name).then_some(tool)
     }
 
-    pub fn hardware_tool(&self) -> Option<Value> {
-        self.contributed_tool("hardware", "hardware_query")
-    }
     pub fn list_ports(&self) -> Result<Vec<SerialPortInfo>> {
         self.call("serial", "list", Value::Null)
     }
@@ -92,9 +147,28 @@ impl PluginHost {
             .await
     }
     pub fn cancel_workspace(&self, ws: &str) {
-        for (id, method) in [("serial", "cancel"), ("terminal", "close")] {
-            if self.slot(id).unwrap().lock().is_ok_and(|g| g.is_some()) {
-                let _ = self.call::<Value>(id, method, json!({"workspace":ws}));
+        let slots: Vec<_> = self
+            .0
+            .slots
+            .iter()
+            .map(|e| (e.key().clone(), e.value().clone()))
+            .collect();
+        for (id, slot) in slots {
+            let Ok((caps, generation)) = self.capabilities(&id) else {
+                continue;
+            };
+            if caps.release.is_none() && caps.events.is_empty() {
+                continue;
+            }
+            let Ok(mut guard) = slot.lock() else { continue };
+            let Some(worker) = guard.as_mut().filter(|w| w.generation() == generation) else {
+                continue;
+            };
+            if worker
+                .release_workspace(ws, caps.release.as_deref())
+                .is_err()
+            {
+                guard.take();
             }
         }
     }

@@ -175,6 +175,16 @@ impl PluginHost {
         action: String,
         package: Option<String>,
     ) -> Result<Value> {
+        self.dispatch_from(id, action, package, false).await
+    }
+
+    pub async fn dispatch_from(
+        &self,
+        id: String,
+        action: String,
+        package: Option<String>,
+        local: bool,
+    ) -> Result<Value> {
         if action == "refresh" && id == "catalog" {
             let bytes = download("latest/download/catalog.json", MAX_INDEX).await?;
             Catalog::parse(&bytes)?;
@@ -212,15 +222,19 @@ impl PluginHost {
                 archive = Some(bytes);
                 expected = Some(meta);
             }
-        } else if action == "query" && !IDS.contains(&id.as_str()) && valid_id(&id) {
+        } else if action == "query" {
             let raw = package.unwrap_or_default();
-            if raw.len() > 65536 || !self.enabled(&id) {
+            let (caps, generation) = self.capabilities(&id)?;
+            caps.authorize(local)?;
+            if raw.len() > 65536 || !caps.query {
                 return Err(invalid("Invalid panel request"));
             }
             let params: Value = serde_json::from_str(&raw)?;
-            return tokio::task::spawn_blocking(move || host.call(&id, "query", params))
-                .await
-                .map_err(|_| invalid("Extension request failed"))?;
+            return tokio::task::spawn_blocking(move || {
+                host.call_generation(&id, Some(&generation), "query", params)
+            })
+            .await
+            .map_err(|_| invalid("Extension request failed"))?;
         }
         tokio::task::spawn_blocking(move || host.apply(&id, &action, archive, expected, None))
             .await

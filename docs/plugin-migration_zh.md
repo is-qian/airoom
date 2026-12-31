@@ -15,13 +15,21 @@
 | 5 | 硬件设计 1.2.5 提供交付按钮、提示词建议、检查项、工具描述和包资源 | 点击交付跳转到同项目同房间，核对提示词后手动应用。切换工作树、修改版本、缺审批或缺证据时必须拒绝发布 |
 | 6 | 仅接受面板 API 2 | 缺少版本、版本为 1 或未知版本时拒绝安装和加载。已安装的不兼容插件仍可卸载 |
 
+## 通用插件接口
+
+先更新客户端和工作区服务，再部署声明新方法的插件。进程 API 1 和面板 API 2 保持不变。兼容面板 API 2 的旧包缺少 `host` 时，服务端按原有能力加载。旧服务未返回 `panelProtocol` 时，客户端通过 `legacyPanel.ts` 使用原接口。旧服务无法识别新增的自定义方法，旧客户端也无法接收新版的项目事件。
+
+1. 在独立插件仓库的 `plugin.toml` 中填写 `[host]`，按需声明方法、事件、清理方法和独占资源。打包时声明进入签名清单。宿主按来源核验允许的能力，拒绝未知字段和未授权的声明。
+2. 面板通过 `session.request(method, ...args)` 调用插件。支持 `panelProtocol: 1` 的桌面端使用 `panel_request`，Web 使用 `POST /api/plugins/<id>/request`。两者传递 `generation`、`workspaceId`、`roomId`、`method` 和 `args`，由同一个 Rust 入口检查安装代次、调用来源、参数个数和工作区。业务参数的类型和值由插件校验。
+3. 使用 `workspace_event` 发送项目事件。面板按插件、安装代次和项目订阅。全局通知使用 `panel_event`。已发出的操作可能在断线前执行，重连后先查询状态。
+4. 禁用、升级、卸载后重新获取插件列表并建立新会话。移除工作区时，已绑定的插件进程可通过 `host.release` 释放资源。进程退出后需要重新获取独占资源。
+
 ## 接口边界
 
-- `ui/src/workspaceExtension.ts` 与独立插件仓库的 `sdk/react/workspace.ts` 定义相同。静态元数据来自插件清单，启用后的交互由 `workspaceExtension(lang)` 提供。
-- `panelSessions.ts` 隔离订阅和请求结果。终端和串口事件按插件与项目分发。普通插件通知按插件和安装代次分发，适用于全局状态。会话释放后移除订阅并拒绝过期结果。已发出的后端操作可能已经执行，恢复前先读取状态。
-- `panelServices.ts` 将允许的操作映射到现有桌面和 Web 接口。服务端保留设备权限、进程回收、项目工作树、工具审批和证据检查。添加需要新系统权限的服务仍须单独实现并审查后端授权。
-- `plugins/contributions.rs` 读取工作流声明。当前只有已授权的硬件服务支持项目审查，KiCad 文件类型、预演、发布与证据规则仍有专用实现。仅声明同名工具或检查项无法获得权限。
-- 面板与宿主共享 JavaScript 环境。插件进程使用当前系统账户。只加载可信代码。
+- `ui/src/workspaceExtension.ts` 与独立插件仓库的 `sdk/react/workspace.ts` 提供相同的面板契约。静态元数据来自插件清单，启用后的交互由 `workspaceExtension(lang)` 提供。
+- 普通插件可以使用全局查询或声明工作区方法。宿主仅向通过官方签名校验的插件开放工作树、文件选择、员工工具和工程审查等受保护能力。新系统权限需要单独实现并审查授权。
+- `plugins/contributions.rs` 按 `project-review` 声明加载工程审查。宿主核验工程范围、版本和证据。KiCad 预演与发布、串口默认设置与员工授权保留专用规则。
+- `host.exclusive` 约束同一插件进程内不同项目的访问。跨进程独占仍需设备或插件支持。面板共享宿主 JavaScript 环境，进程使用当前系统账户。只加载可信代码。
 
 ## 复测
 
@@ -35,6 +43,10 @@ cargo check --locked --workspace
 (cd ui && node tests/preparePanels.mjs ../plugins && npm run dev)
 ```
 
-在本机开发服务器打开 `tests/extensionPanels.html` 和 `tests/serialPanel.html`，等待页面输出 PASS。前者使用实际插件面板和模拟设备服务，后者覆盖串口组件交互与窄栏布局。
+在本机开发服务器打开 `tests/extensionPanels.html`、`tests/serialPanel.html` 和 `tests/bmadTeam.html`，等待页面输出 PASS。三者分别使用真实面板与模拟服务、检查串口窄栏交互、检查 BMAD 分工。
+
+在安装 Python 3 的 Linux 环境执行 `cargo test --locked -p airoom-core --test plugins`。测试在临时目录生成独立插件，检查 Web 调用、本机访问限制、项目间互斥、异常退出恢复和旧会话失效。删除项目后，即使插件未声明清理方法，事件也应停止转发。
+
+如需在隔离环境验证签名包，先在插件仓库运行 `./plugin pack --all`，再在宿主仓库运行 `bash scripts/test-macos-extensions.sh plugins`。脚本在临时目录中使用测试密钥，仅替换临时宿主的信任配置。需要工程样例的测试按脚本中的环境变量配置。
 
 发布前用正式签名包验证安装与升级、真实串口、SSH 和 KiCad 工作流。出现回归时先禁用对应插件并保留项目数据。如需回退，保存未完成工作、卸载当前插件，再安装相同来源且支持面板 API 2 的可信包。

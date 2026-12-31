@@ -94,18 +94,20 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     );
     let cli_command = format!("{raw_bin} {}", args.join(" "));
     let relay = Relay::configure(&ctx, &mut args)?;
-    if ctx.hardware_enabled
+    if !ctx.chat_plugins.is_empty()
         && ctx.bmad.is_none()
         && !args
             .iter()
             .any(|a| a.starts_with("--mcp-config") || a == "--strict-mcp-config")
     {
-        if let Some(bin) = ctx
-            .plugins
-            .hardware_mcp()
-            .filter(|_| ctx.workspace_root.is_absolute())
-        {
-            let config = json!({"mcpServers":{"airoom":{"type":"stdio","command":bin,"args":[ctx.workspace_root]}}});
+        let mut config = json!({"mcpServers":{}});
+        for id in &ctx.chat_plugins {
+            if let Some(bin) = ctx.plugins.mcp_helper(id).filter(|_|ctx.workspace_root.is_absolute()) {
+                let name = if ctx.chat_plugins.len() == 1 { "airoom".into() } else { format!("airoom-{id}") };
+                config["mcpServers"][name] = json!({"type":"stdio","command":bin,"args":[ctx.workspace_root]});
+            }
+        }
+        if config["mcpServers"].as_object().is_some_and(|m| !m.is_empty()) {
             args.splice(1..1, ["--mcp-config".into(), config.to_string()]);
         }
     }
@@ -312,7 +314,9 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     .await;
 
                     let response_payload = if linked && tool_name != "AskUserQuestion" {
-                        let allowed = relay.is_some() && tool_name == "mcp__airoom__hardware_query";
+                        let allowed = relay.is_some() && ctx.bmad.as_ref().and_then(|t|t.extension.as_ref())
+                            .and_then(|q|q.task.binding().ok()).is_some_and(|(link,_)|
+                                tool_name == format!("mcp__airoom__{}_query",link.plugin));
                         send_trace_step(
                             &ctx,
                             trace_key,

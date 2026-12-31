@@ -30,6 +30,7 @@ export interface SkillContribution {
   tool?: string;
 }
 export type PluginInfo = {
+  panelProtocol?: number;
   source?: PluginSource | null;
   bmad?: {
     stages?: StageCatalog;

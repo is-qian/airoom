@@ -6,7 +6,14 @@ export class PanelEvents {
   private channels = new Map<string, Set<Listener>>();
 
   emit(owner: string, workspace: string | null, event: string, data?: unknown) {
-    const key = JSON.stringify([owner, workspace, event]);
+    this.deliver(JSON.stringify([owner, workspace, event]), data);
+  }
+
+  emitScoped(owner: string, generation: string, workspace: string, event: string, data: unknown) {
+    this.deliver(JSON.stringify([owner, generation, workspace, event]), data);
+  }
+
+  private deliver(key: string, data: unknown) {
     for (const listener of this.channels.get(key) ?? []) {
       try {
         listener(data);
@@ -35,14 +42,23 @@ export class PanelEvents {
         const shared = event === 'reconnect' || (activity && event === 'activity');
         const key = JSON.stringify(shared ? ['', null, event]
           : [id, event.startsWith('plugin:') ? generation : workspace, event]);
-        const channel = channels.get(key) ?? new Set<Listener>();
-        channels.set(key, channel);
+        const keys = [key];
+        if (!shared && !event.startsWith('plugin:') && generation && workspace) {
+          keys.push(JSON.stringify([id, generation, workspace, event]));
+        }
         const receive = (data: unknown) => { if (active()) listener(data as T); };
-        channel.add(receive);
+        for (const channelKey of keys) {
+          const channel = channels.get(channelKey) ?? new Set<Listener>();
+          channels.set(channelKey, channel);
+          channel.add(receive);
+        }
         const off = () => {
           if (!cleanup.delete(off)) return;
-          channel.delete(receive);
-          if (!channel.size) channels.delete(key);
+          for (const channelKey of keys) {
+            const channel = channels.get(channelKey);
+            channel?.delete(receive);
+            if (!channel?.size) channels.delete(channelKey);
+          }
         };
         cleanup.add(off);
         return off;

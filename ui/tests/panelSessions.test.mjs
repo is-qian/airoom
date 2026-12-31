@@ -55,3 +55,17 @@ test('plugin notifications follow the installed generation and disposal is final
   assert.deepEqual(events, [3]);
   await assert.rejects(scope.session.request('query'), /Inactive/);
 });
+
+test('workspace events require the same installation, workspace, channel and owner', () => {
+  const bus = new PanelEvents();
+  const calls = [];
+  const scope = bus.session('sample', 'a', () => true, async () => {}, () => {}, false, 'v2');
+  const off = scope.session.subscribe('tick', n => calls.push(n));
+  bus.emitScoped('sample', 'v1', 'a', 'tick', 1);
+  bus.emitScoped('sample', 'v2', 'b', 'tick', 2);
+  bus.emitScoped('other', 'v2', 'a', 'tick', 3);
+  bus.emitScoped('sample', 'v2', 'a', 'tick', 4);
+  off();
+  bus.emitScoped('sample', 'v2', 'a', 'tick', 5);
+  assert.deepEqual(calls, [4]);
+});

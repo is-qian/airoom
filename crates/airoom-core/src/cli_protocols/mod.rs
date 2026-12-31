@@ -57,7 +57,7 @@ pub struct BmadTurn<'a> {
 
 pub struct CliTurnContext<'a> {
     pub plugins: &'a crate::plugins::PluginHost,
-    pub hardware_enabled: bool,
+    pub chat_plugins: Vec<String>,
     pub bmad: Option<BmadTurn<'a>>,
     pub provider: &'a ProviderConfig,
     pub model: &'a str,

@@ -1,8 +1,8 @@
-import { Blocks, Building2, Cat, Cable, CircuitBoard, TerminalSquare, NotebookPen } from 'lucide-react';
+import { Blocks, ArrowLeftRight, Building2, Cat, Cable, CircuitBoard, TerminalSquare, NotebookPen } from 'lucide-react';
 import type { PluginInfo } from './extensions';
 import type { WorkspaceExtension } from './workspaceExtension';
 
-const icons: Record<string, typeof Blocks> = { Building2, Cat, Cable, CircuitBoard, TerminalSquare, NotebookPen };
+const icons: Record<string, typeof Blocks> = { ArrowLeftRight, Building2, Cat, Cable, CircuitBoard, TerminalSquare, NotebookPen };
 
 export function panelMetadata(item: PluginInfo, lang: string): WorkspaceExtension {
   const { id, locales } = item;

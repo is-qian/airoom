@@ -295,18 +295,29 @@ impl AppRuntime {
         room_id: Option<&str>,
         request: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        let ws = self.get_or_load_workspace(workspace_id)?;
-        let mut root = PathBuf::from(&ws.info.path);
+        let generation = self.plugins.project_generation("hardware")?;
+        self.project_query("hardware", &generation, workspace_id, room_id, request).await
+    }
+
+    pub(crate) fn panel_root(&self, ws: &WorkspaceRuntime, room_id: Option<&str>) -> Result<PathBuf> {
         if let Some(id) = room_id {
             let room = ws.db.get_room(id)?
                 .ok_or_else(|| AiRoomError::NotFound("Room unavailable".into()))?;
-            if let Some(path) = room.worktree_path {
-                root = PathBuf::from(path);
-                if !root.is_dir() {
-                    return Err(AiRoomError::NotFound("Worktree unavailable".into()));
-                }
-            }
+            return ws.orchestrator.extension_root(&room);
         }
+        let root = PathBuf::from(&ws.info.path);
+        if !root.is_dir() {
+            return Err(AiRoomError::NotFound("Workspace unavailable".into()));
+        }
+        Ok(root)
+    }
+
+    pub(crate) async fn project_query(
+        &self, plugin: &str, generation: &str, workspace_id: &str,
+        room_id: Option<&str>, request: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let ws = self.get_or_load_workspace(workspace_id)?;
+        let root = self.panel_root(&ws, room_id)?;
         if matches!(
             request["action"].as_str(),
             Some("bmad_preview" | "bmad_publish")
@@ -315,13 +326,15 @@ impl AppRuntime {
                 .ok_or_else(|| AiRoomError::InvalidInput("Group required".into()))?
                 .to_owned();
             let orchestrator = ws.orchestrator.clone();
+            let (plugin, generation) = (plugin.to_owned(), generation.to_owned());
             return tokio::task::spawn_blocking(move || {
-                orchestrator.proposal_action(&room, &request)
+                orchestrator.proposal_action(&plugin, &generation, &room, &request)
             })
             .await
             .map_err(|_| AiRoomError::Other("Check the output before retrying".into()))?;
         }
-        self.plugins.hardware_query(&root, room_id, request).await
+        self.plugins.scoped_call(plugin, generation, "query",
+            serde_json::json!({"root":root,"room":room_id,"request":request})).await
     }
 
     fn resolve_effective_root(
@@ -1466,12 +1479,16 @@ impl AppRuntime {
             .plugins
             .open_port(workspace_id, port_name, baud_rate, None)
             .await?;
+        self.remember_serial_defaults(workspace_id, port_name, baud_rate);
+        Ok(status)
+    }
+
+    pub(crate) fn remember_serial_defaults(&self, workspace_id: &str, port_name: &str, baud_rate: u32) {
         let _ = self.config_store.update_workspace_serial_defaults(
             workspace_id,
             Some(port_name.to_string()),
             baud_rate,
         );
-        Ok(status)
     }
 
     pub async fn close_serial_port(&self, workspace_id: &str) -> Result<()> {

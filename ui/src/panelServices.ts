@@ -1,5 +1,7 @@
 import { api } from './api';
-import type { RuntimeEvent, WorkspaceInfo } from './types';
+import { legacyEvent, legacyPanelRequest, legacyProjectService, type Scope } from './legacyPanel';
+import type { PluginInfo } from './extensions';
+import type { RuntimeEvent } from './types';
 import type { PanelEvents } from './panelSessions';
 
 export function hasSerialAccess(loaded: Record<string, unknown>) {
@@ -11,18 +13,9 @@ export function routePanelEvent(bus: PanelEvents, ev: RuntimeEvent) {
     case 'plugin_event':
       bus.emit(ev.plugin_id, ev.generation, 'plugin:' + ev.name, ev.data);
       return true;
-    case 'serial_status_changed':
-      bus.emit('serial', ev.status.workspace_id, 'status', ev.status);
-      break;
-    case 'serial_log':
-      bus.emit('serial', ev.workspace_id, 'log', ev);
-      break;
-    case 'terminal_status_changed':
-      bus.emit('terminal', ev.status.workspace_id, 'status', ev.status);
-      break;
-    case 'terminal_output':
-      bus.emit('terminal', ev.workspace_id, 'output', ev.data);
-      break;
+    case 'workspace_plugin_event':
+      bus.emitScoped(ev.plugin_id, ev.generation, ev.workspace_id, ev.name, ev.data);
+      return true;
     case 'agent_status_changed':
     case 'approval_resolved':
       bus.emit('', null, 'activity', ev);
@@ -32,57 +25,27 @@ export function routePanelEvent(bus: PanelEvents, ev: RuntimeEvent) {
       bus.emit('', null, 'activity', { type: ev.type, approval: { id, workspace_id, room_id, agent_id, status } });
       break;
     }
-    default: return false;
+    default: return legacyEvent(bus, ev);
   }
-  return ev.type.startsWith('serial_') || ev.type.startsWith('terminal_');
+  return false;
 }
 
-export function projectService<T>(plugin: string, ws: string, room: string | null, request: Record<string, unknown>) {
-  if (plugin !== 'hardware') return Promise.reject(new Error('Unavailable project service'));
-  return api.hardwareQuery<T>(ws, room, request);
+export function projectService<T>(plugin: PluginInfo | undefined, workspaceId: string, roomId: string | null, request: Record<string, unknown>) {
+  if (!plugin?.generation) return Promise.reject(new Error('Unavailable project service'));
+  if (plugin.panelProtocol == null) return legacyProjectService<T>(plugin.id, workspaceId, roomId, request);
+  return api.panelRequest<T>(plugin.id, {
+    generation: plugin.generation, workspaceId, roomId, method: 'project', args: [request],
+  });
 }
 
-type Scope = { workspaceId: string | null; roomId: string | null; workspaces: WorkspaceInfo[] };
-
-export async function panelRequest(id: string, { workspaceId: ws, roomId, workspaces }: Scope,
-  method: string, args: unknown[]) {
-  if (method === 'query') return api.managePlugin(id, 'query', JSON.stringify(args[0]));
-  if (id === 'serial' && method === 'ports') {
-    const project = workspaces.find(w => w.id === ws);
-    const [serialPorts, monitorSupported] = await Promise.all([
-      api.listSerialPorts(), api.serialMonitorSupported().catch(() => null),
-    ]);
-    return {
-      serialPorts, monitorSupported, workspaces: workspaces.map(({ id, name }) => ({ id, name })),
-      defaultPort: project?.default_serial_port ?? null, defaultBaudRate: project?.default_baud_rate ?? 115200,
-    };
+export async function panelRequest(plugin: PluginInfo, scope: Scope, method: string, args: unknown[]) {
+  const { id, generation } = plugin;
+  if (plugin.panelProtocol == null) return legacyPanelRequest(id, scope, method, args);
+  if (!generation || plugin.panelProtocol !== 1) throw new Error('Unsupported panel protocol');
+  const { workspaceId, roomId } = scope;
+  if (method === 'pick') {
+    if (!workspaceId || !api.pickPluginFile || args.length) throw new Error('File picker unavailable');
+    return api.pickPluginFile(id, generation, workspaceId, roomId);
   }
-  if (!ws) throw new Error('No active project');
-  const [a, b, c] = args;
-  switch (id) {
-    case 'terminal':
-      switch (method) {
-        case 'status': return api.getTerminalStatus(ws, roomId);
-        case 'start': return api.startTerminal(ws, a as number, b as number, roomId);
-        case 'write': return api.writeTerminal(ws, a as string);
-        case 'resize': return api.resizeTerminal(ws, a as number, b as number);
-        case 'close': return api.closeTerminal(ws, roomId);
-      }
-      break;
-    case 'serial':
-      switch (method) {
-        case 'status': return (await api.getWorkspaceSnapshot(ws)).serial_status;
-        case 'monitor': return api.startSerialMonitor(ws, a as string, b as number);
-        case 'open': return api.openSerialPort(ws, a as string, b as number);
-        case 'stop': return api.stopSerialMonitor(ws, a as string);
-        case 'close': return api.closeSerialPort(ws);
-        case 'write': return api.writeSerialPort(ws, a as string, b as boolean, c as boolean);
-        case 'lines': return api.setSerialControlLines(ws, a as boolean | null, b as boolean | null);
-      }
-      break;
-    case 'hardware':
-      if (method === 'project') return projectService(id, ws, roomId, a as Record<string, unknown>);
-      if (method === 'pick' && api.pickHardwareFile) return api.pickHardwareFile(ws, roomId);
-  }
-  throw new Error('Unsupported extension request');
+  return api.panelRequest(id, { generation, workspaceId, roomId, method, args });
 }

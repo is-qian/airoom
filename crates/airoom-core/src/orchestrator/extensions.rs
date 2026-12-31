@@ -52,22 +52,23 @@ impl ScopedQuery<'_> {
 
     pub(crate) async fn query(&self, args: &Value) -> Result<String> {
         let request = self.task.scoped_request(args)?;
+        let (link, state) = self.task.binding()?;
         let root = self.current_root()?;
+        let plugins = &self.host.plugins;
         let output = if request["action"] == "review" {
             if let Some(record) = self.task.last_check(self.task.stage()) {
-                let inspect = json!({"action":"inspect","path":request["path"],"revision":request["revision"]});
-                self.host.plugins.agent_query(&root, &inspect).await?;
+                let inspect = json!({"action":"inspect","path":state.path,"revision":state.revision});
+                plugins.scoped_call::<String>(&link.plugin, &state.generation, "agent",
+                    json!({"root":root,"request":inspect})).await?;
                 review_page(&record.result, &request)?
             } else {
-                let report = self
-                    .host
-                    .plugins
-                    .hardware_query(&root, Some(&self.task.room_id), request.clone())
-                    .await?;
+                let report = plugins.scoped_call(&link.plugin, &state.generation, "query",
+                    json!({"root":root,"room":self.task.room_id,"request":request})).await?;
                 review_page(&report, &request)?
             }
         } else {
-            self.host.plugins.agent_query(&root, &request).await?
+            plugins.scoped_call(&link.plugin, &state.generation, "agent",
+                json!({"root":root,"request":request})).await?
         };
         self.current_root()?;
         Ok(output)
@@ -75,7 +76,7 @@ impl ScopedQuery<'_> {
 }
 
 impl RoomOrchestrator {
-    pub(super) fn extension_root(&self, room: &Room) -> Result<PathBuf> {
+    pub(crate) fn extension_root(&self, room: &Room) -> Result<PathBuf> {
         let path = room
             .worktree_path
             .as_ref()
@@ -266,7 +267,7 @@ impl RoomOrchestrator {
 }
 
 impl RoomOrchestrator {
-    pub(crate) fn proposal_action(&self, room_id: &str, req: &Value) -> Result<Value> {
+    pub(crate) fn proposal_action(&self, plugin: &str, generation: &str, room_id: &str, req: &Value) -> Result<Value> {
         let stale = || invalid("预览已失效，请刷新 / Preview expired. Refresh the task");
         let load = || {
             self.db
@@ -285,6 +286,9 @@ impl RoomOrchestrator {
         let _guard = self.task_lock(&task)?.ok_or_else(stale)?;
         let mut task = load()?;
         let (link, state) = task.binding()?;
+        if link.plugin != plugin || self.plugins.project_generation(plugin)? != generation {
+            return Err(stale());
+        }
         let placement = link.checks.iter().any(|c| c == "Placement");
         let pending = state.pending.as_ref().ok_or_else(stale)?;
         let room = self.db.get_room(room_id)?.ok_or_else(stale)?;
@@ -301,8 +305,8 @@ impl RoomOrchestrator {
                 if placement {
                     request["regeneratePlacement"] = json!(true);
                 }
-                let preview: Value = self.plugins.call(
-                    "hardware",
+                let preview: Value = self.plugins.call_generation(
+                    plugin, Some(generation),
                     "query",
                     json!({"root":root,"room":scope,"request":request}),
                 )?;
@@ -360,8 +364,8 @@ impl RoomOrchestrator {
                     })
                     .ok_or_else(stale)?;
                 let request = json!({"action":"publish","proposal":info.id});
-                let result: Value = self.plugins.call(
-                    "hardware",
+                let result: Value = self.plugins.call_generation(
+                    plugin, Some(generation),
                     "query",
                     json!({"root":root,"room":scope,"request":request}),
                 )?;
@@ -369,8 +373,8 @@ impl RoomOrchestrator {
                 if result["published"] != true || !info.project.starts_with(&format!("{folder}/")) {
                     return Err(stale());
                 }
-                let snapshot: Value = self.plugins.call(
-                    "hardware",
+                let snapshot: Value = self.plugins.call_generation(
+                    plugin, Some(generation),
                     "query",
                     json!({"root":root,"room":room_id,
                     "request":{"action":"inspect","path":info.project}}),

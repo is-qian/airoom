@@ -502,49 +502,30 @@ impl RoomOrchestrator {
         res
     }
 
-    fn chat_hardware(
+    fn chat_plugins(
         &self,
         room: &Room,
         agent: &Agent,
         provider: &ProviderConfig,
         task: Option<&crate::bmad::Task>,
-    ) -> bool {
-        if task.is_some()
-            || !agent.can_use_fs
-            || !self.plugins.enabled("hardware")
-            || self.extension_root(room).is_err()
-        {
-            return false;
+    ) -> Vec<String> {
+        if task.is_some() || !agent.can_use_fs || self.extension_root(room).is_err() {
+            return vec![];
         }
         if matches!(provider.kind, ProviderKind::OpenAiCompatible) {
-            return self.plugins.hardware_tool().is_some();
+            return self.plugins.query_plugins();
         }
-        if !matches!(
-            provider.kind,
-            ProviderKind::CodexCli | ProviderKind::ClaudeCli
-        ) {
-            return false;
-        }
-        if matches!(provider.kind, ProviderKind::ClaudeCli)
-            && crate::cli_protocols::effective_cli_tokens(provider, &agent.extra_cli_args)
-                .iter()
-                .any(|arg| arg.starts_with("--mcp-config") || arg == "--strict-mcp-config")
+        if !matches!(provider.kind, ProviderKind::CodexCli | ProviderKind::ClaudeCli)
+            || (matches!(provider.kind, ProviderKind::ClaudeCli)
+                && crate::cli_protocols::effective_cli_tokens(provider, &agent.extra_cli_args)
+                    .iter().any(|arg| arg.starts_with("--mcp-config") || arg == "--strict-mcp-config"))
         {
-            return false;
+            return vec![];
         }
-        agent.skill_ids.iter().any(|id| {
-            id.starts_with("hardware-")
-                || id.starts_with("kicad-")
-                || matches!(
-                    id.as_str(),
-                    "mechanical-design"
-                        | "component-selection"
-                        | "datasheet-review"
-                        | "dfm-review"
-                        | "power-integrity"
-                        | "signal-integrity"
-                )
-        })
+        self.plugins.query_plugins().into_iter().filter(|id| {
+            self.plugins.cli_query_enabled(id, &agent.skill_ids)
+                && (!matches!(provider.kind, ProviderKind::ClaudeCli) || self.plugins.mcp_helper(id).is_some())
+        }).collect()
     }
 
     async fn execute_agent_with_tools(
@@ -592,7 +573,7 @@ impl RoomOrchestrator {
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
         let catalog = SkillCatalog::load(self.config_store.global_dir());
         let linked = task.is_some_and(|t| t.spec.extension.is_some());
-        let hardware = self.chat_hardware(room, agent, &provider, task);
+        let chat_plugins = self.chat_plugins(room, agent, &provider, task);
         let plugin_step = task.and_then(|t| t.spec.plugin_step(t.stage()));
         let profiles = match task {
             None => self.plugins.profiles(),
@@ -647,17 +628,15 @@ impl RoomOrchestrator {
                 .unwrap_or("specialist")
                 .to_string()
         });
-        let tools = if scoped.is_some() || hardware {
-            &["hardware_query"][..]
-        } else {
-            &[]
-        };
+        let names: Vec<_> = chat_plugins.iter().map(|id| format!("{id}_query")).collect();
+        let tools: Vec<_> = names.iter().map(String::as_str)
+            .chain(scoped.as_ref().and_then(|t| t["function"]["name"].as_str())).collect();
         let mut skill_prompt = catalog.render_scoped(
             &ids,
             &agent.skill_ids,
             &contributions,
             stage.as_deref(),
-            tools,
+            &tools,
         );
         if task.is_none()
             && ids
@@ -709,13 +688,18 @@ impl RoomOrchestrator {
             tools::tool_definitions_for_agent(agent, &self.plugins)
         };
 
-        if task.is_some() {
+        if task.is_none() {
+            tool_defs.retain(|tool| {
+                let name = tool["function"]["name"].as_str().unwrap_or_default();
+                !name.ends_with("_query") || tools.contains(&name)
+            });
+        } else {
             tool_defs.retain(|tool| {
                 let name = tool["function"]["name"].as_str().unwrap_or_default();
                 if linked {
                     name.starts_with("serial_")
                 } else {
-                    name != "hardware_query"
+                    !name.ends_with("_query") && !name.starts_with("plugin_")
                 }
             });
             tool_defs.extend(scoped);
@@ -1102,8 +1086,7 @@ impl RoomOrchestrator {
                     status: "running".to_string(),
                 };
 
-                let denied = (task.is_some() || tc.function.name.starts_with("serial_") || tc.function.name=="hardware_query")
-                    && !tool_defs.iter().any(|t| t["function"]["name"] == tc.function.name);
+                let denied = !tool_defs.iter().any(|t| t["function"]["name"] == tc.function.name);
                 let approved = if denied {
                     accumulated_tool_records.push(record.clone());
                     false
@@ -1198,7 +1181,7 @@ impl RoomOrchestrator {
                     } else {
                         "Error: User rejected this tool call.".to_string()
                     }
-                } else if tc.function.name == "hardware_query"
+                } else if (tc.function.name.ends_with("_query") || tc.function.name.starts_with("plugin_"))
                     && !self.db.get_room(&room.id)?.is_some_and(|current| {
                         current.worktree_path == room.worktree_path
                             && current.worktree_path.as_deref().map_or(true, |path| {
@@ -1213,7 +1196,7 @@ impl RoomOrchestrator {
                     "Error: Room or worktree changed".to_string()
                 } else {
                     let result = match task {
-                        Some(task) if tc.function.name == "hardware_query" => {
+                        Some(task) if tc.function.name.ends_with("_query") => {
                             ScopedQuery {
                                 host: self,
                                 task,
@@ -1586,7 +1569,7 @@ impl RoomOrchestrator {
         let effective_root = resolve_room_effective_path(&self.workspace_root, Some(room));
         let cli_res = run_bidirectional_cli_turn(CliTurnContext {
             plugins: &self.plugins,
-            hardware_enabled: self.chat_hardware(room, agent, provider, task),
+            chat_plugins: self.chat_plugins(room, agent, provider, task),
             provider,
             model: &agent.model,
             extra_cli_args: &agent.extra_cli_args,

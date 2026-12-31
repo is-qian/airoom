@@ -1,6 +1,13 @@
+mod agent_tools;
+mod capabilities;
+mod dispatcher;
+mod legacy_serial;
+use capabilities::Capabilities;
+pub use dispatcher::PanelRequest;
 mod catalog;
 pub(crate) mod contributions;
 mod package;
+mod resources;
 mod rpc;
 mod services;
 mod sources;
@@ -22,7 +29,7 @@ use std::{
 use tokio::sync::broadcast;
 
 type Slot = Arc<Mutex<Option<rpc::Worker>>>;
-const IDS: [&str; 3] = ["serial", "terminal", "hardware"];
+
 fn invalid(detail: &str) -> AiRoomError {
     AiRoomError::InvalidInput(detail.into())
 }
@@ -58,6 +65,14 @@ fn manifest(dir: &Path, id: &str) -> Result<Value> {
 }
 
 fn read_manifest(dir: &Path, id: &str, source: Option<&Source>) -> Result<Value> {
+    verified_manifest(dir, id, source).map(|(meta, _)| meta)
+}
+
+fn verified_manifest(
+    dir: &Path,
+    id: &str,
+    source: Option<&Source>,
+) -> Result<(Value, Capabilities)> {
     let path = dir.join("plugin.json");
     if !path.symlink_metadata()?.is_file() || path.metadata()?.len() > 65536 {
         return Err(invalid("Invalid plugin metadata"));
@@ -78,7 +93,8 @@ fn read_manifest(dir: &Path, id: &str, source: Option<&Source>) -> Result<Value>
         return Err(invalid("Invalid extension description"));
     }
     files(id, &m)?;
-    Ok(m)
+    let caps = Capabilities::parse(id, &m, source.is_none_or(Source::official))?;
+    Ok((m, caps))
 }
 
 fn verify(dir: &Path, id: &str) -> Result<()> {
@@ -99,14 +115,17 @@ fn verify(dir: &Path, id: &str) -> Result<()> {
 }
 
 fn enabled_dir(root: &Path, id: &str) -> Option<PathBuf> {
+    enabled_path(root, id).filter(|dir| manifest(dir, id).is_ok())
+}
+
+fn enabled_path(root: &Path, id: &str) -> Option<PathBuf> {
     if !valid_id(id) {
         return None;
     }
     let dir = root.join("plugins").join(id);
     (dir.symlink_metadata().ok()?.is_dir()
         && !dir.join("disabled").exists()
-        && dir.join("generation").is_file()
-        && manifest(&dir, id).is_ok())
+        && dir.join("generation").is_file())
     .then_some(dir)
 }
 
@@ -221,7 +240,7 @@ impl PluginHost {
             let upgrade = latest.zip(current.as_ref())
                 .is_some_and(|(a,b)| version(a).unwrap() > version(b).unwrap());
             let mut row = json!({
-                "id": id, "installed": installed, "enabled": self.enabled(&id),
+                "id": id, "panelProtocol": 1, "installed": installed, "enabled": self.enabled(&id),
                 "available": latest.is_some(), "version": displayed.map(|v| &v["version"]),
                 "latest": latest.map(|v| &v["version"]), "upgrade": upgrade,
                 "generation": fs::read_to_string(dir.join("generation")).ok(),
@@ -394,6 +413,16 @@ impl PluginHost {
         method: &str,
         params: Value,
     ) -> Result<T> {
+        self.call_generation(id, None, method, params)
+    }
+
+    pub(crate) fn call_generation<T: DeserializeOwned>(
+        &self,
+        id: &str,
+        generation: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<T> {
         let handle = self.slot(id)?;
         let mut slot = handle
             .lock()
@@ -402,6 +431,11 @@ impl PluginHost {
             slot.take();
             return Err(invalid(&format!("Enable the {id} extension first")));
         };
+        if let Some(expected) = generation {
+            if fs::read_to_string(dir.join("generation"))? != expected {
+                return Err(invalid("Extension changed. Refresh the panel"));
+            }
+        }
         if slot
             .as_mut()
             .is_some_and(|w| !w.alive() || !w.matches(&dir))
@@ -412,7 +446,17 @@ impl PluginHost {
             verify(&dir, id)?;
             *slot = Some(rpc::Worker::launch(&dir, id, self.0.events.clone())?);
         }
-        let reply = match slot.as_mut().unwrap().call(method, params) {
+        let worker = slot.as_mut().unwrap();
+        if generation.is_some_and(|g| g != worker.generation()) {
+            return Err(invalid("Extension generation changed"));
+        }
+        if method != "query" && method != "agent" {
+            if let Some(ws) = params["workspace"].as_str() {
+                worker.bind_workspace(ws);
+            }
+        }
+        let change = worker.resources.check(method, &params)?;
+        let reply = match worker.call(method, params) {
             Ok(reply) => reply,
             Err(err) => {
                 slot.take();
@@ -425,6 +469,13 @@ impl PluginHost {
             } else {
                 AiRoomError::Other(err.into())
             });
+        }
+        if !reply.is_object() || reply.get("error").is_some() || reply.get("result").is_none() {
+            slot.take();
+            return Err(invalid("Invalid extension response"));
+        }
+        if let Some(change) = change {
+            worker.resources.commit(change);
         }
         Ok(serde_json::from_value(reply["result"].clone())?)
     }

@@ -140,3 +140,9 @@ test('a workflow selects only its declared defaults and input keys', () => {
   assert.deepEqual(spec.extension.checks, ['B']);
   assert.deepEqual(allowedInputs(spec.extension, { workflow: { inputs: { sample: 'B', other: 'A' } } }), ['sample']);
 });
+
+test('a project review provider only exposes its own checks and cannot publish a design', () => {
+  const link = { plugin: 'sample', path: 'model.txt', revision: 'rev', checks: ['Simulation'], inputs: '' };
+  assert.equal(validLink(link, ['Simulation']), true);
+  assert.equal(validLink({ ...link, propose: true }, ['Simulation']), false);
+});

@@ -234,9 +234,20 @@ fn list_plugins(state:State<'_, DesktopState>)->serde_json::Value {
 }
 
 #[tauri::command]
-async fn manage_plugin(state:State<'_, DesktopState>, id:String,action:String,package:Option<String>)->Result<serde_json::Value,String>{
+async fn panel_request(
+    window: tauri::WebviewWindow,
+    state: State<'_, DesktopState>,
+    id: String,
+    request: airoom_core::plugins::PanelRequest,
+) -> Result<serde_json::Value, String> {
+    state.runtime.panel_request(&id, request, window.label() == "main")
+        .await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn manage_plugin(window:tauri::WebviewWindow,state:State<'_, DesktopState>, id:String,action:String,package:Option<String>)->Result<serde_json::Value,String>{
     let host=state.runtime.plugins().clone();
-    host.dispatch(id, action, package).await.map_err(|e| e.to_string())
+    host.dispatch_from(id, action, package, window.label() == "main").await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1372,6 +1383,8 @@ fn main() {
             hardware_file::pick_hardware_file,
             list_plugins,
             manage_plugin,
+            panel_request,
+            hardware_file::pick_plugin_file,
             hardware_query,
             read_project_file,
             import_project_paths,

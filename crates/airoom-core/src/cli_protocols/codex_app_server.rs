@@ -144,8 +144,8 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
             let f = &tool["function"];
             turn_tools.push(json!({"type":"function","name":f["name"],"description":f["description"],"inputSchema":f["parameters"]}));
         }
-    } else if ctx.hardware_enabled && ctx.bmad.is_none() {
-        if let Some(tool) = ctx.plugins.hardware_tool() {
+    } else if ctx.bmad.is_none() {
+        for tool in ctx.chat_plugins.iter().filter_map(|id|ctx.plugins.query_tool(id)) {
             let f=&tool["function"];
             turn_tools.push(json!({"type":"function","name":f["name"],"description":f["description"],"inputSchema":f["parameters"]}));
         }
@@ -311,18 +311,17 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         && args.is_object()
                         && turn_tools.iter().any(|spec| spec["name"] == name);
                     let (status, text) = if allowed
-                        && name == "hardware_query"
-                        && ctx.hardware_enabled
+                        && name.strip_suffix("_query").is_some_and(|id| ctx.chat_plugins.iter().any(|p|p==id))
                         && ctx.bmad.is_none()
                     {
                         tokio::select! {
                             _ = ctx.cancel.cancelled()=>("rejected","Turn canceled".into()),
-                            result=ctx.plugins.agent_query(ctx.workspace_root,args)=>match result{
+                            result=ctx.plugins.agent_query(name.trim_end_matches("_query"),ctx.workspace_root,args)=>match result{
                                 Ok(text)=>("completed",text),
                                 Err(error)=>("error",error.to_string()),
                             }
                         }
-                    } else if allowed && name == "hardware_query" {
+                    } else if allowed && name.ends_with("_query") {
                         match ctx.bmad.as_ref().and_then(|turn| turn.extension.as_ref()) {
                             Some(query) => tokio::select! {
                                 _ = ctx.cancel.cancelled()=>("rejected","Turn canceled".into()),
@@ -340,14 +339,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         }
                     };
                     let rec = ToolCallRecord {
-                        id: format!(
-                            "codex:{}:{req_id}",
-                            if name == "hardware_query" {
-                                "hardware"
-                            } else {
-                                "serial"
-                            }
-                        ),
+                        id: format!("codex:{}:{req_id}", name.strip_suffix("_query").unwrap_or("serial")),
                         name: name.into(),
                         arguments: args.clone(),
                         result: Some(text.clone()),

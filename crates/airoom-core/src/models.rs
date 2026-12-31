@@ -1235,6 +1235,13 @@ pub struct WorkspaceSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RuntimeEvent {
+    WorkspacePluginEvent {
+        plugin_id: String,
+        generation: String,
+        workspace_id: String,
+        name: String,
+        data: serde_json::Value,
+    },
     PluginEvent {
         plugin_id: String,
         generation: String,

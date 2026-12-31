@@ -56,8 +56,11 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
   form: BmadSpec; setEditing: (next: BmadSpec) => void; members: Agent[];
 }) {
   const { tr } = bmadLabels(lang);
-  const plugin = useContributions().find(p => (!form.extension || form.extension.plugin === p.id) &&
-    p.bmad?.workflow?.kind === 'project-review');
+  const providers = useContributions().filter(p => p.bmad?.workflow?.kind === 'project-review');
+  const [preferred, setPreferred] = useState('');
+  const plugin = form.extension ? providers.find(p => form.extension?.plugin === p.id)
+    : providers.find(p => p.id === preferred) ?? providers[0];
+  const kicad = plugin?.id === 'hardware';
   const profile = plugin?.bmad;
   const [track, setTrack] = useState('');
   const [projects, setProjects] = useState<string[]>([]);
@@ -78,7 +81,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
     if (!link || !profile) return;
     let active = true;
     setWorking(true);
-    projectService<{ projects: string[] }>(plugin!.id, workspaceId, roomId, { action: 'discover' })
+    projectService<{ projects: string[] }>(plugin, workspaceId, roomId, { action: 'discover' })
       .then(data => { if (active) setProjects(data.projects); })
       .catch(e => { if (active) setError(String(e)); })
       .finally(() => { if (active) setWorking(false); });
@@ -92,7 +95,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
     if (!path) return;
     setWorking(true);
     try {
-      const result = await projectService<{ revision: string }>(plugin!.id, workspaceId, roomId, { action: 'inspect', path });
+      const result = await projectService<{ revision: string }>(plugin, workspaceId, roomId, { action: 'inspect', path });
       if (id === request.current) {
         if (link && link.revision !== result.revision && path === link.path && link.inputs) {
           patch({ revision: result.revision, inputs: '' });
@@ -107,17 +110,21 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
   }
   if (!profile && !link) return null;
   return <section className={panel}>
+    {!link && providers.length > 1 && <select aria-label={tr('工程插件', 'Project extension')} className={field}
+      value={plugin?.id} onChange={e => { setPreferred(e.target.value); setTrack(''); }}>
+      {providers.map(p => <option key={p.id} value={p.id}>{p.title ?? p.id}</option>)}
+    </select>}
     <label className="flex items-center gap-2 cursor-pointer text-teal-200 font-medium">
       <input type="checkbox" checked={!!link} onChange={e => setEditing(e.target.checked && profile?.workflow
         ? linkDesign(form, profile.checks, plugin!.id, profile.workflow.defaultChecks) : { ...form, extension: undefined })} />
-      {tr('关联硬件设计', 'Link hardware design')} {plugin?.version}
+      {kicad ? tr('关联硬件设计', 'Link hardware design') : tr('关联工程', 'Link project') + ' · ' + (plugin?.title ?? link?.plugin)} {plugin?.version}
     </label>
     {link && (!profile ? <p className="text-amber-300">{tr('插件不可用。重新启用或明确取消关联。', 'Extension unavailable. Enable it or unlink explicitly.')}</p> : <>
       <p className="text-slate-400">{tr('限定本群工作树。禁用 airoom 写文件和命令工具，串口另行授权。', 'Bound to this room’s worktree. airoom write and command tools are off. Serial access is separate.')}</p>
       <div className="flex gap-2">
-        <select className={field + ' min-w-0 !mt-0'} aria-label={tr('硬件工程', 'Hardware project')} disabled={working}
+        <select className={field + ' min-w-0 !mt-0'} aria-label={tr('工程', 'Project')} disabled={working}
           value={link.path} onChange={e => void select(e.target.value)}>
-          <option value="">{working ? tr('读取中…', 'Loading…') : tr('选择 KiCad 工程', 'Select a KiCad project')}</option>
+          <option value="">{working ? tr('读取中…', 'Loading…') : tr('选择工程', 'Select a project')}</option>
           {Array.from(new Set([...projects, link.path].filter(Boolean))).map(path => <option key={path}>{path}</option>)}
         </select>
         <button type="button" className={action + ' shrink-0'} disabled={!link.path || working}
@@ -134,7 +141,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
           </label>;
         })}</div>
       </fieldset>
-      {link.checks.includes('CubeMX') && <label className="block">
+      {kicad && link.checks.includes('CubeMX') && <label className="block">
         {tr('导入 .ioc 引脚快照，再核对位号及预期功能', 'Import .ioc pins, then verify the reference and expected signals')}
         <span className={action + ' block mt-2 w-fit'}>{tr('选择配置文件', 'Choose .ioc file')}</span>
         <input type="file" accept=".ioc" className="sr-only" onChange={async e => {
@@ -149,15 +156,15 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
           } catch (e) { setError(String(e)); }
         }} />
       </label>}
-      {link.checks.includes('CubeMX') && <FirmwareInputs key={link.path} lang={lang} inputs={link.inputs} onChange={inputs => patch({ inputs })} />}
+      {kicad && link.checks.includes('CubeMX') && <FirmwareInputs key={link.path} lang={lang} inputs={link.inputs} onChange={inputs => patch({ inputs })} />}
       {(accepted.length > 0 || link.inputs) && <label className="block">
         {tr('审查参数 JSON', 'Review inputs in JSON')}
         <textarea rows={link.inputs ? 5 : 2} className={field + ' font-mono !text-xs'} value={link.inputs}
-          placeholder={'{"firmware":{"ref":"U1","ioc":"…","expected":{}}}'}
+          placeholder={kicad ? '{"firmware":{"ref":"U1","ioc":"…","expected":{}}}' : '{}'}
           onChange={e => patch({ inputs: e.target.value })} />
         <span className="text-slate-400">{tr('请勿粘贴凭据。可用参数', 'Omit credentials. Allowed inputs')} · {accepted.join(', ') || '—'}</span>
       </label>}
-      {accepted.includes('power') && !link.checks.includes('Power') && <p className="text-teal-200">
+      {kicad && accepted.includes('power') && !link.checks.includes('Power') && <p className="text-teal-200">
         {tr('可填写 power 提供电源轨电压，整板 Power 不参与验收。', 'Use power to supply rail voltages without requiring the full Power check.')}
       </p>}
       {unusedInputs(link, profile).map(key => <p key={key} className="text-amber-300">
@@ -170,7 +177,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
         <input type="checkbox" checked={link.planning_access} onChange={e => patch({ planning_access: e.target.checked })} />
         {tr('允许需求、方案、专业人员及插件阶段只读查询工程', 'Allow project queries during analysis, design, specialist and plugin stages')}
       </label>}
-      {form.flow !== 'review' && <label className="flex gap-2">
+      {kicad && form.flow !== 'review' && <label className="flex gap-2">
         <input type="checkbox" checked={link.propose} onChange={e => patch({ propose: e.target.checked })} />
         {tr('允许开发阶段预演原理图或 PCB 修改，人工批准另存后再复验', 'Allow schematic or PCB previews during Build. Verify the copy after manual approval.')}
       </label>}
@@ -179,7 +186,7 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
           : tr('当前插件无法重建贴装表。请更新插件或单独复验贴装。', 'Update the plugin or verify placement separately.')}
       </p>}
       {!validLink(link, profile.checks, profile) && link.path && !working && <p className="text-amber-300">
-        {tr('核对版本、必检项和 JSON。CubeMX、装配和仿真需要输入，另存不能沿用原批次。', 'Check the baseline, checks and JSON. CubeMX, assembly and simulation require inputs. A new copy cannot reuse Batch.')}
+        {!kicad ? tr('核对版本、必检项和 JSON。', 'Check the baseline, checks and JSON.') : tr('核对版本、必检项和 JSON。CubeMX、装配和仿真需要输入，另存不能沿用原批次。', 'Check the baseline, checks and JSON. CubeMX, assembly and simulation require inputs. A new copy cannot reuse Batch.')}
       </p>}
       <p className="text-slate-400">{form.flow === 'review'
         ? tr('仅验收审查报告。即使报告已验收，设计缺陷仍会保留。', 'Accepting the review acknowledges the report. Design findings remain open.')
@@ -271,7 +278,7 @@ export function DesignHistory({ task, lang, workspaceId, roomId, reload }: Scope
     setBusy(true);
     setError('');
     try {
-      const response = await projectService<{ result: Preview; version: number }>(link!.plugin, workspaceId, roomId, {
+      const response = await projectService<{ result: Preview; version: number }>(active, workspaceId, roomId, {
         action: save ? 'bmad_publish' : 'bmad_preview', task: task.id, version: task.version,
         proposal: save ? current?.proposal : undefined,
       });

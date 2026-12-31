@@ -35,9 +35,9 @@ pub(crate) struct Workflow {
 }
 
 impl Workflow {
-    fn parse(id: &str, spec: &Value, checks: &[String]) -> Option<Self> {
+    fn parse(registered: bool, spec: &Value, checks: &[String]) -> Option<Self> {
         let value = serde_json::from_value::<Self>(spec.get("workflow")?.clone()).ok()?;
-        if id != "hardware"
+        if !registered
             || value.kind != "project-review"
             || value
                 .default_checks
@@ -143,9 +143,6 @@ impl PluginHost {
         if spec["schema"] != 1 {
             return None;
         }
-        if id == "hardware" {
-            self.hardware_tool()?;
-        }
         let docs: BTreeMap<String, String> = if meta["sha256"].get("skills.json").is_some() {
             serde_json::from_str(&checked_asset(&dir, id, "skills.json").ok()?).ok()?
         } else {
@@ -192,14 +189,19 @@ impl PluginHost {
         {
             return None;
         }
-        let workflow = Workflow::parse(id, spec, &checks);
+        let registered = spec.get("workflow").is_some()
+            && self.project_generation(id).is_ok()
+            && self.query_tool(id).is_some();
+        let workflow = Workflow::parse(registered, spec, &checks);
         if spec.get("workflow").is_some() && workflow.is_none() {
             return None;
         }
         Some(Profile {
             stages: parse_stages(id, spec)?,
             workflow,
-            scoped_mcp: cfg!(unix) && spec["scopedMcp"] == 1,
+            scoped_mcp: cfg!(unix)
+                && spec["scopedMcp"] == 1
+                && self.capabilities(id).ok()?.0.mcp.is_some(),
             regenerate_placement: spec["regeneratePlacement"] == true,
             shared_inputs,
             generation: fs::read_to_string(dir.join("generation")).ok()?,
@@ -337,10 +339,10 @@ mod tests {
     fn workflow_requires_registered_service_and_declared_checks() {
         let checks = vec!["DRC".to_string(), "Power".to_string()];
         let spec = json!({"workflow":{"kind":"project-review","defaultChecks":["DRC"],"inputs":{"power":"Power"}}});
-        assert!(Workflow::parse("other", &spec, &checks).is_none());
-        assert!(Workflow::parse("hardware", &spec, &checks[..1]).is_none());
-        assert!(Workflow::parse("hardware", &spec, &checks[1..]).is_none());
-        assert!(Workflow::parse("hardware", &spec, &checks).is_some());
-        assert!(Workflow::parse("hardware", &Value::Null, &checks).is_none());
+        assert!(Workflow::parse(false, &spec, &checks).is_none());
+        assert!(Workflow::parse(true, &spec, &checks[..1]).is_none());
+        assert!(Workflow::parse(true, &spec, &checks[1..]).is_none());
+        assert!(Workflow::parse(true, &spec, &checks).is_some());
+        assert!(Workflow::parse(true, &Value::Null, &checks).is_none());
     }
 }

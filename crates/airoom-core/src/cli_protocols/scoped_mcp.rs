@@ -34,7 +34,7 @@ impl Relay {
             if profile.scoped_mcp {
                 let bin = ctx
                     .plugins
-                    .hardware_mcp()
+                    .mcp_helper(&scope.task.binding()?.0.plugin)
                     .ok_or_else(|| AiRoomError::InvalidInput("MCP helper unavailable".into()))?;
                 let dir = tempfile::tempdir()?;
                 std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
@@ -44,7 +44,7 @@ impl Relay {
                     json!({"type":"stdio","command":bin,"args":["--bmad",socket]});
                 args.extend([
                     "--allowedTools".into(),
-                    "mcp__airoom__hardware_query".into(),
+                    format!("mcp__airoom__{}", tool["function"]["name"].as_str().unwrap()),
                 ]);
                 relay = Some(Self {
                     _dir: dir,
@@ -106,7 +106,7 @@ impl Relay {
                         let text = result.unwrap_or_else(|e| e.to_string());
                         let record = ToolCallRecord {
                             id: uuid::Uuid::new_v4().to_string(),
-                            name: "hardware_query".into(),
+                            name: definition["name"].as_str().unwrap().into(),
                             arguments: arguments.clone(),
                             result: Some(text.clone()),
                             status: if failed { "error" } else { "completed" }.into(),
