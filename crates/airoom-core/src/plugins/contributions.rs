@@ -1,4 +1,5 @@
 use super::*;
+use crate::bmad::{Spec, StageDefinition};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -51,7 +52,44 @@ impl Workflow {
     }
 }
 
+pub(crate) type Stages = BTreeMap<String, StageDefinition>;
+
+fn parse_stages(plugin: &str, spec: &Value) -> Option<Stages> {
+    let Some(raw) = spec.get("stages") else {
+        return Some(Stages::new());
+    };
+    let entries = serde_json::from_value::<Stages>(raw.clone()).ok()?;
+    if entries.len() > 24 {
+        return None;
+    }
+    let line = |s: &str, max| {
+        !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
+    };
+    entries
+        .into_iter()
+        .map(|(id, stage)| {
+            if !valid_id(&id)
+                || !line(&stage.title, 80)
+                || !line(&stage.title_zh, 80)
+                || !line(&stage.description, 500)
+                || stage.flows.is_empty()
+                || stage
+                    .flows
+                    .iter()
+                    .enumerate()
+                    .any(|(i, f)| stage.flows[..i].contains(f))
+                || stage.skills.len() > 24
+                || stage.skills.iter().any(|s| !line(s, 128))
+            {
+                return None;
+            }
+            Some((format!("{plugin}:{id}"), stage))
+        })
+        .collect()
+}
+
 pub(crate) struct Profile {
+    pub stages: Stages,
     pub workflow: Option<Workflow>,
     pub scoped_mcp: bool,
     pub regenerate_placement: bool,
@@ -66,6 +104,26 @@ pub(crate) struct Profile {
 }
 
 impl PluginHost {
+    pub(crate) fn resolve_stages(&self, spec: &mut Spec, configuring: bool) -> Result<()> {
+        if spec.plugin_stages.is_empty() {
+            return Ok(());
+        }
+        if spec.plugin_stages.len() > 24 {
+            return Err(invalid("最多添加 24 个插件阶段"));
+        }
+        let plugins = spec
+            .plugin_stages
+            .iter()
+            .filter_map(|step| step.id.split_once(':').map(|(id, _)| id))
+            .collect::<BTreeSet<_>>();
+        let available = plugins
+            .into_iter()
+            .filter_map(|id| self.profile(id))
+            .flat_map(|p| p.stages)
+            .collect();
+        resolve_stages(spec, &available, configuring)
+    }
+
     pub(crate) fn profiles(&self) -> BTreeMap<String, Profile> {
         fs::read_dir(self.0.root.join("plugins"))
             .into_iter()
@@ -93,7 +151,10 @@ impl PluginHost {
         } else {
             BTreeMap::new()
         };
-        let mut skills: Vec<Contribution> = serde_json::from_value(spec["skills"].clone()).ok()?;
+        let mut skills: Vec<Contribution> = match spec.get("skills") {
+            Some(value) => serde_json::from_value(value.clone()).ok()?,
+            None => Vec::new(),
+        };
         let mut ids = BTreeSet::new();
         for rule in &mut skills {
             if !ids.insert(rule.id.clone()) {
@@ -136,6 +197,7 @@ impl PluginHost {
             return None;
         }
         Some(Profile {
+            stages: parse_stages(id, spec)?,
             workflow,
             scoped_mcp: cfg!(unix) && spec["scopedMcp"] == 1,
             regenerate_placement: spec["regeneratePlacement"] == true,
@@ -151,9 +213,125 @@ impl PluginHost {
     }
 }
 
+fn resolve_stages(spec: &mut Spec, available: &Stages, configuring: bool) -> Result<()> {
+    for step in &mut spec.plugin_stages {
+        let definition = available
+            .get(&step.id)
+            .filter(|d| d.flows.contains(&spec.flow))
+            .filter(|_| {
+                spec.extension.as_ref().is_none_or(|link| {
+                    step.id
+                        .split_once(':')
+                        .is_some_and(|(plugin, _)| plugin == link.plugin)
+                })
+            })
+            .ok_or_else(|| {
+                invalid(
+                    "插件阶段不可用，请启用对应插件并检查流程及关联工程 / Plugin stage unavailable",
+                )
+            })?;
+        if configuring {
+            step.definition = Some(definition.clone());
+        } else if step.definition.as_ref() != Some(definition) {
+            return Err(invalid(
+                "插件阶段已变化，请编辑任务核对分工 / Plugin stage changed",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_stages_are_namespaced_and_reject_invalid_metadata() {
+        assert!(parse_stages("boards", &json!({})).unwrap().is_empty());
+        let def =
+            json!({"title":"Layout","titleZh":"布局","description":"核对间距","flows":["fix"]});
+        for id in ["", "other:layout", "../layout", "Layout"] {
+            assert!(parse_stages("boards", &json!({"stages":{(id):def}})).is_none());
+        }
+        for (field, value) in [
+            ("title", json!(" ")),
+            ("flows", json!(["other"])),
+            ("flows", json!([])),
+            ("description", json!("x\ny")),
+            ("write", json!(true)),
+        ] {
+            let mut bad = def.clone();
+            bad[field] = value;
+            assert!(parse_stages("boards", &json!({"stages":{"layout":bad}})).is_none());
+        }
+        let stages = parse_stages("boards", &json!({"stages":{"layout":def}})).unwrap();
+        assert!(stages.contains_key("boards:layout"));
+    }
+
+    #[test]
+    fn plugin_stages_keep_their_identity_on_resume_and_review_rework() {
+        use crate::bmad::{Action, Stage, Status, Task};
+        let design =
+            json!({"title":"Layout","titleZh":"布局布线","description":"核对间距","flows":["fix"]});
+        let mut review = design.clone();
+        review["titleZh"] = json!("硬件审查");
+        review["review"] = json!(true);
+        let mut available = parse_stages(
+            "boards",
+            &json!({"stages":{"layout":design,"review":review}}),
+        )
+        .unwrap();
+        let mut spec: Spec = serde_json::from_value(json!({
+            "flow":"fix","goal":"Board","criteria":["Check"],
+            "members":["a","b","c","d","a","e"],
+            "specialist_roles":["Structure"],"specialist_positions":[1],
+            "plugin_stages":[{"id":"boards:layout","position":0,"definition":review},{"id":"boards:review","position":4}]
+        })).unwrap();
+        assert!(resolve_stages(&mut spec, &Stages::new(), true).is_err());
+        resolve_stages(&mut spec, &available, true).unwrap();
+        spec.validate(&spec.members).unwrap();
+        let mut bad = spec.clone();
+        bad.plugin_stages[1].position = 1;
+        assert!(bad.validate(&bad.members).is_err());
+        bad = spec.clone();
+        bad.plugin_stages[1].id = "boards:layout".into();
+        assert!(bad.validate(&bad.members).is_err());
+        let mut task = Task::new("room", spec);
+        task.apply(Action::Start).unwrap();
+        assert_eq!(task.stage(), Stage::Plugin(0));
+        assert!(!task.stage().allows_file_write());
+        assert!(!task.spec.serial_enabled(task.stage()));
+        assert!(task.prompt().contains("boards:layout"));
+        assert!(!task.prompt().contains("[BMAD_FIX]"));
+        for stage in [
+            Stage::Plugin(0),
+            Stage::Specialist(0),
+            Stage::Build,
+            Stage::Test,
+        ] {
+            assert_eq!(task.stage(), stage);
+            task.finish("agent".into(), "report\n[BMAD_OK]");
+        }
+        let mut task: Task = serde_json::from_value(json!(task)).unwrap();
+        resolve_stages(&mut task.spec, &available, false).unwrap();
+        assert_eq!(task.stage(), Stage::Plugin(1));
+        assert!(task.prompt().contains("布局布线"));
+        assert!(task.prompt().contains("[BMAD_FIX]"));
+        task.finish("agent".into(), "incorrect spacing\n[BMAD_FIX]");
+        assert_eq!(task.status, Status::Changes);
+        task.apply(Action::Rework {
+            reason: "spacing".into(),
+        })
+        .unwrap();
+        task.apply(Action::Start).unwrap();
+        for stage in [Stage::Build, Stage::Test, Stage::Plugin(1), Stage::Review] {
+            assert_eq!(task.stage(), stage);
+            task.finish("agent".into(), "report\n[BMAD_OK]");
+        }
+        assert_eq!(task.status, Status::Acceptance);
+        available.get_mut("boards:review").unwrap().title = "Updated".into();
+        assert!(resolve_stages(&mut task.spec, &available, false).is_err());
+    }
 
     #[test]
     fn workflow_requires_registered_service_and_declared_checks() {

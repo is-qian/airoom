@@ -1,3 +1,4 @@
+import type { StageCatalog } from './types';
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import * as jsx from 'react/jsx-runtime';
 import { Blocks, RefreshCw } from 'lucide-react';
@@ -31,6 +32,7 @@ export interface SkillContribution {
 export type PluginInfo = {
   source?: PluginSource | null;
   bmad?: {
+    stages?: StageCatalog;
     checks: string[];
     workflow?: { kind: string; defaultChecks: string[]; inputs: Record<string, string> };
     sharedInputs?: Record<string, string[]>;
@@ -57,6 +59,8 @@ export type PluginInfo = {
 };
 export const ExtensionCatalog = createContext<PluginInfo[]>([]);
 export const useContributions = () => useContext(ExtensionCatalog).filter((p) => p.enabled && p.bmad);
+export const useStageCatalog = (): StageCatalog =>
+  Object.assign({}, ...useContributions().map(p => p.bmad?.stages));
 export const ExtensionContext = createContext<Partial<Panels>>({});
 export const useExtensions = () => useContext(ExtensionContext);
 

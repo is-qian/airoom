@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>BMAD candidate matching</title>
+<main></main>
+<output>Running…</output>
+<script type="module">
+  import { createElement } from 'react';
+  import { flushSync } from 'react-dom';
+  import { createRoot } from 'react-dom/client';
+  import { api } from '../src/api';
+  import { BmadTaskCard } from '../src/components/BmadTaskCard';
+  import { TransferDialog } from '../src/components/TransferDialog';
+  import '../src/index.css';
+
+  const host = document.querySelector('main');
+  const root = createRoot(host);
+  const output = document.querySelector('output');
+  const agents = ['Alice', 'Bob', 'Carol', 'Leo'].map((name, i) => ({
+    name, id: 'm' + i, role: name, provider_id: 'mock', skill_ids: [],
+  }));
+  const rooms = [['m1', 'm2'], ['m0', 'm1', 'm2'], agents.map(a => a.id)]
+    .map((member_ids, i) => ({ id: String(i), name: 'Group ' + i, kind: 'group', member_ids }));
+  const spec = { flow: 'fix', goal: '修正布局', criteria: ['确认间距'], team: [
+    { stage: 'specialist', role: '结构工程师', task: '核对外壳', candidates: [] },
+    { stage: 'build', role: 'PCB 工程师', task: '调整间距', candidates: ['m3', 'm0'] },
+    { stage: 'test', role: '测试', task: '检查间距', candidates: ['m1'] },
+    { stage: 'review', role: '审查', task: '核对结果', candidates: ['m2'] },
+  ] };
+  let saved;
+  api.bmadTasks = async () => [];
+  api.bmadCommand = async (_, id, command) => { saved = { id, ...command }; };
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const select = (el, value) => flushSync(() => {
+    el.value = value;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  try {
+    flushSync(() => root.render(createElement(BmadTaskCard, { agents, spec, lang: 'zh', dm: true })));
+    check(host.textContent.includes('Leo → Alice') && host.textContent.includes('暂无候选'), 'Card order and vacancy');
+    flushSync(() => root.render(createElement(TransferDialog, {
+      lang: 'zh', workspaceId: 'ws', agents, rooms, serialProviders: [], onCreated() {},
+      text: '```bmad-task\n' + JSON.stringify(spec) + '\n```',
+    })));
+    const group = host.querySelector('select');
+    const save = host.querySelector('footer button:last-child');
+    const build = host.querySelector('[aria-label^="开发实现"]');
+    select(group, '0');
+    check(!build.value && host.textContent.includes('本群缺少可用候选'), 'Out of group');
+    select(group, '1');
+    check(build.value === 'm0', 'Fallback candidate');
+    select(group, '2');
+    await new Promise(resolve => setTimeout(resolve, 80));
+    check(build.value === 'm3' && save.disabled && host.textContent.includes('暂无候选'), 'Missing role blocks creation');
+    select(host.querySelector('[aria-label^="结构工程师"]'), 'm0');
+    check(!save.disabled, 'Manual assignment');
+    flushSync(() => save.click());
+    check(saved.id === '2' && saved.spec.members.join() === 'm0,m3,m1,m2', 'Confirmed members');
+    check(saved.spec.duties[0].task === '核对外壳' && !JSON.stringify(saved).includes('candidates'), 'Confirmed duties only');
+    output.textContent = 'PASS';
+  } catch (error) {
+    output.textContent = String(error);
+    throw error;
+  }
+</script>

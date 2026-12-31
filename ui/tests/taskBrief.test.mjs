@@ -68,3 +68,37 @@ test('role recommendations are limited to the feature workflow and never authori
     {recommendedRoles:[{...ux, id:'a'}]}, {confirmAfter:['build']}, {recommendedRoles:[{...ux, reason:'a'.repeat(201)}]},
   ]) assert.equal(parseTaskBrief(card({...feature,...patch})), null);
 });
+
+const row = (stage, candidates = []) => ({ stage, role: stage, task: '确认交付物', candidates });
+const fix = [row('build', ['dev-1', 'dev-2']), row('test', ['tester']), row('review')];
+
+test('plans cover all required stages, accept vacant specialist roles and reject action fields', () => {
+  const extra = { ...row('specialist'), role: 'PCB 工程师' };
+  const plan = { ...spec, team: [extra, ...fix] };
+  assert.deepEqual(transferDraft(card(plan), 'zh', 'review').team, plan.team);
+  assert.ok(parseTaskBrief(card({ ...spec, flow: 'review', team: [extra, fix[2]] })));
+  for (const team of [
+    null, [], fix.slice(1), [...fix].reverse(), [...fix, fix[2]], [row('business'), ...fix],
+    [row('other'), ...fix], [...Array(25).fill(extra), ...fix],
+    ...[{ role: ' ' }, { task: 'a\nb' }, { task: 'a'.repeat(501) }, { role: '字'.repeat(81) },
+      { members: [] }, { test_serial: true }, { candidates: null }, { candidates: [3] },
+      { candidates: ['new:bmad-ux'] }, { candidates: ['invite:a'] }, { candidates: ['a', 'a'] },
+    ].map(fields => [{ ...extra, ...fields }, ...fix]),
+  ]) assert.equal(parseTaskBrief(card({ ...spec, team })), null);
+  const feature = { ...spec, flow: 'feature', team: [row('analyze'), row('design'), row('ui_design'), ...fix],
+    confirmAfter: ['ui_design'] };
+  assert.ok(parseTaskBrief(card(feature)));
+  assert.equal(parseTaskBrief(card({ ...feature, recommendedRoles: [] })), null);
+  assert.equal(parseTaskBrief(card({ ...feature, team: [...feature.team, row('ui_design')] })), null);
+});
+
+test('plugin steps require qualified unique ids and cannot substitute for required stages', () => {
+  const plugin = row('boards:layout', ['engineer']);
+  const plan = { ...spec, team: [plugin, ...fix] };
+  assert.deepEqual(transferDraft(card(plan), 'zh', 'feature').team, plan.team);
+  for (const team of [[plugin, plugin, ...fix], [plugin, ...fix.slice(1)], [row('other:x:y'), ...fix],
+    [row('../boards:layout'), ...fix], [row('boards:'), ...fix], [{ ...plugin, write: true }, ...fix],
+    [...Array.from({ length: 25 }, (_, i) => row('boards:p' + i)), ...fix]]) {
+    assert.equal(parseTaskBrief(card({ ...plan, team })), null);
+  }
+});

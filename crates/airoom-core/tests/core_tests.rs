@@ -408,6 +408,208 @@ async fn default_team_skills_persist_and_enter_only_the_bound_agents_prompt() {
     assert!(system_prompt.contains("分开列出已确认决策"));
     assert!(!system_prompt.contains("## architecture-design"));
     assert!(!system_prompt.contains("## code-review"));
+    assert!(!system_prompt.contains("[BMAD_TEAM_CATALOG]"));
+}
+
+fn install_board_fixture(rt: &AppRuntime) {
+    let dir = rt.global_dir().join("plugins/boards");
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = format!("airoom-plugin-boards{}", std::env::consts::EXE_SUFFIX);
+    let raw = serde_json::json!({
+        "id":"boards","api":1,"panelApi":2,"version":"1.0.0",
+        "platform":format!("{}-{}",std::env::consts::OS,std::env::consts::ARCH),
+        "packageAssets":[],"sha256":{"panel.js":"", (binary):""},
+        "bmad":{"schema":1,"stages":{
+            "layout":{"title":"Layout","titleZh":"布局布线","flows":["feature"],
+                "description":"核对布局和走线","skills":["kicad-pcb-layout"]}
+        }}
+    })
+    .to_string();
+    use sha2::{Digest, Sha256};
+    let source = serde_json::json!({"manifestHash":format!("{:x}", Sha256::digest(&raw))});
+    std::fs::write(dir.join("source.json"), source.to_string()).unwrap();
+    std::fs::write(dir.join("plugin.json"), raw).unwrap();
+    std::fs::write(dir.join("generation"), "test").unwrap();
+}
+
+#[tokio::test]
+async fn architect_receives_vacant_roles_and_only_current_project_staff() {
+    let (_g, ws1, ws2, rt) = make_runtime();
+    install_board_fixture(&rt);
+    let other = rt.open_workspace(ws2.path()).unwrap();
+    let snap = rt.open_workspace(ws1.path()).unwrap();
+    let architect = &snap.agents[0];
+    let ws = &snap.workspace.id;
+    let custom = rt
+        .upsert_agent(
+            ws,
+            UpsertAgentInput {
+                id: None,
+                group_id: None,
+                name: "Ray".into(),
+                role: "射频工程师".into(),
+                avatar: "R".into(),
+                color: "#6366f1".into(),
+                system_prompt: "private-instructions".into(),
+                skill_ids: vec!["signal-integrity".into()],
+                provider_id: architect.provider_id.clone(),
+                model: architect.model.clone(),
+                extra_cli_args: String::new(),
+                reasoning_effort: String::new(),
+                can_use_fs: false,
+                can_use_shell: false,
+                can_use_serial: false,
+                require_approval_for_write: true,
+            },
+        )
+        .unwrap();
+    rt.send_message(
+        ws,
+        &architect.dm_room_id,
+        "创建一个硬件设计 BMAD 任务",
+        None,
+    )
+    .await
+    .unwrap();
+    let prompt = timeout(Duration::from_secs(4), async {
+        loop {
+            let traces = rt.list_agent_traces(ws, &architect.id, None, 1).unwrap();
+            if let Some(msg) = traces
+                .iter()
+                .flat_map(|t| &t.context_messages)
+                .find(|m| m.role == "system")
+            {
+                break msg.content.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let raw = prompt
+        .rsplit_once("[BMAD_TEAM_CATALOG]")
+        .unwrap()
+        .1
+        .lines()
+        .nth(1)
+        .unwrap();
+    let data: serde_json::Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(
+        data["agents"].as_array().unwrap().len(),
+        snap.agents.len() + 1
+    );
+    for a in snap.agents.iter().chain([&custom]) {
+        assert!(raw.contains(&a.id));
+    }
+    assert!(!raw.contains(&other.agents[0].id));
+    assert!(!raw.contains("private-instructions"));
+    assert!(!raw.contains("provider_id"));
+    assert_eq!(data["stages"]["required"]["feature"][2], "build");
+    assert_eq!(
+        data["stages"]["plugins"]["boards:layout"]["titleZh"],
+        "布局布线"
+    );
+    assert_eq!(
+        data["stages"]["plugins"],
+        rt.plugins().list()[0]["bmad"]["stages"]
+    );
+    assert_eq!(data["roles"]["射频工程师"][0], "signal-integrity");
+    assert!(data["roles"].as_object().unwrap().values().any(|skills| {
+        skills
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "kicad-pcb-layout")
+    }));
+    assert!(data["skillDescriptions"]["kicad-pcb-layout"].is_string());
+}
+
+#[tokio::test]
+async fn plugin_stage_runs_with_selected_member_and_disabling_preserves_progress() {
+    use airoom_core::bmad::{Action, Command, Status};
+    let (_g, workspace, _other, rt) = make_runtime();
+    install_board_fixture(&rt);
+    let snap = rt.open_workspace(workspace.path()).unwrap();
+    let ws = &snap.workspace.id;
+    let room = snap
+        .rooms
+        .iter()
+        .find(|r| r.kind == RoomKind::Group)
+        .unwrap();
+    let members = &room.member_ids;
+    let create = || Command {
+        id: String::new(),
+        version: 0,
+        action: Action::Create {
+            spec: serde_json::from_value(serde_json::json!({
+                "flow":"feature", "goal":"Verify layout", "criteria":["Check routing"],
+                "members":[members[0],members[0],members[1],members[1],members[2],members[3]],
+                "plugin_stages":[{"id":"boards:layout","position":2}]
+            }))
+            .unwrap(),
+        },
+    };
+    rt.bmad_command(ws, &room.id, create()).unwrap();
+    let current = || rt.bmad_tasks(ws, &room.id).unwrap().remove(0);
+    let advance = |action| {
+        let t = current();
+        rt.bmad_command(
+            ws,
+            &room.id,
+            Command {
+                id: t.id,
+                version: t.version,
+                action,
+            },
+        )
+    };
+    let wait = |status| async move {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let t = current();
+                if t.status == status {
+                    return t;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    advance(Action::Start).unwrap();
+    let ready = wait(Status::Confirm).await;
+    assert_eq!(
+        ready.spec.plugin_stages[0]
+            .definition
+            .as_ref()
+            .unwrap()
+            .title,
+        "Layout"
+    );
+    assert!(ready.prompt().contains("核对布局和走线"));
+    advance(Action::Confirm).unwrap();
+    let complete = wait(Status::Acceptance).await;
+    let report = &serde_json::json!(complete)["reports"][2];
+    assert_eq!(report["stage"]["plugin"], 0);
+    assert_eq!(report["role"], "布局布线");
+    assert_eq!(
+        report["author"],
+        snap.agents
+            .iter()
+            .find(|a| a.id == members[1])
+            .unwrap()
+            .name
+    );
+    advance(Action::Edit {
+        spec: complete.spec,
+    })
+    .unwrap();
+    let saved = current();
+    rt.plugins().manage("boards", "disable").unwrap();
+    assert!(rt.plugins().list()[0].get("bmad").is_none());
+    assert!(advance(Action::Start).is_err());
+    assert_eq!(current().version, saved.version);
+    assert_eq!(current().status, Status::Ready);
 }
 
 #[test]

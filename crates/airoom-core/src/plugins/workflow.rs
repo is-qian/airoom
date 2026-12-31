@@ -24,7 +24,7 @@ impl Link {
     pub(crate) fn allows(&self, stage: Stage) -> bool {
         matches!(stage, Stage::Build | Stage::Test | Stage::Review)
             || self.planning_access
-                && matches!(stage, Stage::Analyze | Stage::Specialist(_) | Stage::Design)
+                && matches!(stage, Stage::Analyze | Stage::Specialist(_) | Stage::Plugin(_) | Stage::Design)
     }
 }
 

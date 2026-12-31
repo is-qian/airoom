@@ -3,7 +3,8 @@ import { Forward, X } from 'lucide-react';
 import { api } from '../api';
 import { transferDraft } from '../transferDraft';
 import type { Agent, BmadSpec, Room } from '../types';
-import { assignment, initialSpec, recommendedSpec, transferTeam, serialSettings } from '../bmadAssignment';
+import { useStageCatalog } from '../extensions';
+import { unavailableStages, assignment, confirmedSpec, fromBrief, transferTeam, serialSettings } from '../bmadAssignment';
 import { BmadFields, bmadLabels, button, field } from './BmadFields';
 
 interface Props {
@@ -26,15 +27,14 @@ export function TransferDialog({ serialProviders, lang, workspaceId, rooms, agen
   const target = groups.find(r => r.id === targetId);
   const members = agents.filter(a => target?.member_ids.includes(a.id));
   const [draft] = useState(() => transferDraft(text, lang, 'feature'));
-  const [form, setForm] = useState(() => recommendedSpec({
-    ...initialSpec([], draft.flow, draft.goal), criteria: draft.criteria,
-    preview_before_build: 'confirmAfter' in draft && draft.confirmAfter?.includes('ui_design'),
-  }, 'recommendedRoles' in draft ? draft.recommendedRoles : undefined, [], agents));
+  const [form, setForm] = useState(() => fromBrief(draft, [], agents));
   const [edited, setEdited] = useState(false);
   const [available, setAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const { demo, mixed, criteria, sameReviewer, valid, tooLong } = assignment(form, members, agents);
+  const { demo, mixed, criteria, sameReviewer, valid: assigned, tooLong } = assignment(form, members, agents);
+  const catalog = useStageCatalog();
+  const valid = assigned && !unavailableStages(form, catalog).length;
 
   function edit(next: BmadSpec) {
     if (next.criteria !== form.criteria || next.goal !== form.goal) setEdited(true);
@@ -79,7 +79,7 @@ export function TransferDialog({ serialProviders, lang, workspaceId, rooms, agen
     setBusy(true);
     setError('');
     try {
-      await api.bmadCommand(workspaceId, target.id, { action: 'create', spec: { ...form, criteria, ...serialSettings(form, members, serialProviders) } });
+      await api.bmadCommand(workspaceId, target.id, { action: 'create', spec: { ...confirmedSpec(form), criteria, ...serialSettings(form, members, serialProviders) } });
       if (dialog.current?.open) onCreated(target.id);
     } catch (e) {
       setBusy(false);
@@ -121,7 +121,7 @@ export function TransferDialog({ serialProviders, lang, workspaceId, rooms, agen
               <p className="mt-1 whitespace-pre-wrap break-words max-h-40 overflow-auto">{text}</p>
             </details>
           </div>
-          <BmadFields serialProviders={serialProviders} agents={agents} lang={lang} members={members} form={form} setEditing={edit} />
+          <BmadFields waitingForGroup={!target} serialProviders={serialProviders} agents={agents} lang={lang} members={members} form={form} setEditing={edit} />
           {target && !members.length && <p className="text-amber-300">{tr('该群暂无可用成员。', 'No members available.')}</p>}
           {sameReviewer && <p className="text-amber-300">{tr('开发与审查由同一成员负责。', 'The developer also reviews this task.')}</p>}
           {mixed ? <p className="text-amber-300">{tr('演示与真实模型不能混用。', 'Mock and real models cannot be mixed.')}</p>

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Circle, ClipboardList, LoaderCircle, Pause, X } from 'lucide-react';
-import { assignment, editableTeam, initialSpec, recommendedSpec, serialSettings, stepName, taskStages, testFollowUp } from '../bmadAssignment';
+import { unavailableStages, assignment, editableTeam, confirmedSpec, fromBrief, initialSpec, serialSettings, stepName, taskStages, testFollowUp } from '../bmadAssignment';
 import { BmadFields, SerialFields, bmadLabels, button, field } from './BmadFields';
 import { BmadDesign, DesignHistory } from './BmadDesign';
-import { useContributions } from '../extensions';
+import { useContributions, useStageCatalog } from '../extensions';
 import { currentDesign, eligibleMember, validLink, type ProviderKinds } from '../bmadExtensions';
 import { api } from '../api';
 import { bmadStatuses, needsBmadAction } from '../bmadNotifications';
@@ -154,8 +154,7 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
       test_serial: !!current.spec.test_serial,
     });
     setEditing(currentSpec ?? (brief
-      ? recommendedSpec({ ...initialSpec(members, brief.spec.flow, brief.spec.goal), criteria: brief.spec.criteria,
-          preview_before_build: brief.spec.confirmAfter?.includes('ui_design') }, brief.spec.recommendedRoles, members, agents)
+      ? fromBrief(brief.spec, members, agents)
       : initialSpec(members, 'feature', brief === null ? '' : text)));
     setError(brief === null
       ? tr('任务卡格式或长度不符合要求，请手动填写或让架构师重新生成。', 'Invalid or oversized task card. Fill in the form manually or request a new card.')
@@ -197,12 +196,14 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
   const form = editing ?? (group && !task && open ? initialSpec(members, 'feature', draft) : null);
   const selected = form ?? task?.spec;
   const profile = useContributions().find(p => p.id === selected?.extension?.plugin)?.bmad;
+  const catalog = useStageCatalog();
+  const missingStages = unavailableStages(selected, catalog);
   const linked = !selected?.extension || !!profile;
   const { assigned, demo, mixed, criteria, sameReviewer, valid, tooLong } = assignment(selected, members, agents);
   const incompatible = form?.extension ? taskStages(form).flatMap((step, i) => {
     const agent = assigned[i];
     return agent && !eligibleMember(agent, step, providerKinds, form.extension!, profile)
-      ? [stepName(form, step, labels) + ' · ' + agent.name] : [];
+      ? [stepName(form, step, labels, lang, catalog) + ' · ' + agent.name] : [];
   }) : [];
   const done = task?.status === 'done';
   const pending = task?.status === 'acceptance';
@@ -240,7 +241,7 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
       </span>
         <span className="truncate">{active.spec.goal}</span>
         <span className="ml-auto max-w-[55%] truncate shrink-0 text-amber-200">{active.status === 'running'
-          ? stepName(active.spec, taskStages(active.spec)[active.step], labels) + ' · ' + name(active.spec.members[active.step])
+          ? stepName(active.spec, taskStages(active.spec)[active.step], labels, lang, catalog) + ' · ' + name(active.spec.members[active.step])
           : statuses[active.status]}</span>
       <ChevronRight size={14} className="shrink-0" />
     </button>}
@@ -284,13 +285,18 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
                 <span className="ml-auto rounded-full bg-sky-400/10 px-3 py-1">{task.demo && done ? tr('演示已完成', 'Demo complete') : statuses[task.status]}</span>
               </div>
               <h3 className="text-sm whitespace-pre-wrap leading-6 text-white">{task.spec.goal}</h3>
+              {!!missingStages.length && !closed(task) && <p role="alert" className="text-amber-300">
+                {tr('请启用对应插件或编辑不可用的阶段', 'Enable the plugin or edit unavailable stages')} · {missingStages.map(s => s.id).join(', ')}
+              </p>}
               <DesignHistory lang={lang} workspaceId={workspaceId} roomId={room.id} task={task} reload={load} />
               <ol className="bg-slate-950/60 rounded-xl p-3 space-y-3">
                 {list.map((s, i) => <li key={i} className="flex items-center gap-2">
                   {i < task.step || done || pending ? <Check size={15} className="text-emerald-400" />
                     : i === task.step && running ? <LoaderCircle size={15} className="animate-spin text-sky-300" />
                     : <Circle size={14} className="text-slate-500" />}
-                  <span>{legacy && s === 'build' ? tr('开发与测试', 'Build & test') : stepName(task.spec, s, labels)}</span><span className="ml-auto text-slate-400">{name(task.spec.members[i])}</span>
+                  <span>{legacy && s === 'build' ? tr('开发与测试', 'Build & test') : stepName(task.spec, s, labels, lang, catalog)}
+                    {task.spec.duties?.[i] && <small className="block text-slate-400">{task.spec.duties[i]?.role} · {task.spec.duties[i]?.task}</small>}
+                  </span><span className="ml-auto text-slate-400">{name(task.spec.members[i])}</span>
                 </li>)}
               </ol>
               {group && !running && !closed(task) && !pending && list.includes('test') &&
@@ -304,7 +310,7 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
                 </button>
               </div>}
               {awaiting && <section className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 space-y-3 leading-5">
-                <h4 className="font-semibold text-amber-200">{statuses.awaiting_user} · {stage && stepName(task.spec, stage, labels)}</h4>
+                <h4 className="font-semibold text-amber-200">{statuses.awaiting_user} · {stage && stepName(task.spec, stage, labels, lang, catalog)}</h4>
                 {waitHint && <p className="text-amber-200">{waitHint}</p>}
                 {heading > 0 && <details>
                   <summary className="text-sky-200 cursor-pointer">{tr('查看前文与预览说明', 'Show preview details')}</summary>
@@ -333,7 +339,7 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
                 <h4 className="font-semibold">{tr('阶段交接', 'Handoffs')}</h4>
                 {[...task.reports].reverse().map((r, i) =>
                   <details key={task.reports.length - i} open={i === 0 && !running && !awaiting && task.status !== 'blocked'} className="border border-slate-700 rounded-lg p-3">
-                    <summary className="cursor-pointer text-sky-200">V{r.revision} · {r.role ?? stepName(task.spec, r.stage, labels)} · {r.author}</summary>
+                    <summary className="cursor-pointer text-sky-200">V{r.revision} · {r.role ?? stepName(task.spec, r.stage, labels, lang, catalog)} · {r.author}</summary>
                     <div className="whitespace-pre-wrap mt-2 leading-5 max-h-60 overflow-auto">{formatBmadReport(r.content, lang)}</div>
                   </details>)}
               </div>}
@@ -372,8 +378,8 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
             <fieldset disabled={busy} className="flex flex-wrap gap-2 justify-end">
               {form ? <>
                 {editing && <button className={secondary} onClick={() => { setEditing(null); setBase(undefined); setError(''); }}>{tr('取消', 'Cancel')}</button>}
-                <button className={primary} disabled={!valid || !validLink(form.extension, profile?.checks, profile) || (!!form.extension && (demo || sameReviewer || incompatible.length > 0))}
-                  onClick={() => act({ action: base ? 'edit' : 'create', spec: { ...form, criteria, ...serialSettings(form, members, serialProviders) } })}>
+                <button className={primary} disabled={!valid || !!missingStages.length || !validLink(form.extension, profile?.checks, profile) || (!!form.extension && (demo || sameReviewer || incompatible.length > 0))}
+                  onClick={() => act({ action: base ? 'edit' : 'create', spec: { ...confirmedSpec(form), criteria, ...serialSettings(form, members, serialProviders) } })}>
                   {base ? tr('保存新版本', 'Save revision') : tr('创建任务', 'Create task')}
                 </button>
               </> : task && (closed(task) ? (group || active) && <button className={primary} onClick={() => { setHistoryId(''); if (!active) edit(); }}>
@@ -388,11 +394,11 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
                 {awaiting ? <>
                   <button className={secondary} disabled={room.is_paused || mixed || !reason.trim() || followUp?.valid === false}
                     onClick={() => act({ action: 'respond', approved: false, note: reason })}>{tr('要求修改', 'Request changes')}</button>
-                  <button className={primary} disabled={!linked || !!task.extension_state?.pending || room.is_paused || mixed || followUp?.valid === false}
+                  <button className={primary} disabled={!linked || !!missingStages.length || !!task.extension_state?.pending || room.is_paused || mixed || followUp?.valid === false}
                     onClick={() => act({ action: 'respond', approved: true, note: reason })}>{followUp ? tr('补充并继续验收', 'Submit and resume testing') : tr('确认并继续执行', 'Confirm and continue')}</button>
                 </> : pending ? <button className={primary} disabled={!linked || !!records || !task.evidence.every(e => e.trim())} onClick={() => act({ action: 'accept' })}>
                   {task.demo ? tr('完成演示', 'Finish demo') : tr('确认验收', 'Accept')}
-                </button> : task.status !== 'changes' && <button className={primary} disabled={!linked || room.is_paused || mixed}
+                </button> : task.status !== 'changes' && <button className={primary} disabled={!linked || !!missingStages.length || room.is_paused || mixed}
                   onClick={() => act({ action: task.status === 'confirm' ? 'confirm' : 'start' })}>
                   {task.status === 'confirm' ? tr('确认方案并继续', 'Approve & continue')
                     : task.status === 'ready' ? tr('开始执行', 'Start') : tr('重试当前阶段', 'Retry stage')}

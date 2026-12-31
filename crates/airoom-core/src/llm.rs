@@ -460,6 +460,7 @@ pub(crate) async fn mock_bmad(
 ) -> Result<LlmCompletion> {
     use crate::bmad::Stage::*;
     let summary = match task.stage() {
+        Plugin(i) => format!("{} · 模拟插件阶段交接，未执行实际操作。", task.spec.plugin_stages[i].id),
         Specialist(i) => format!("{} · 模拟专业分析交接，未执行实际检查。", task.spec.specialist_roles[i]),
         Business => "业务分析 · 模拟核对业务场景和边界。".into(),
         Product => "产品规划 · 模拟梳理版本目标与验收指标。".into(),

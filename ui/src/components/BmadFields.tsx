@@ -1,6 +1,8 @@
 import { useTeamDrag } from './useTeamDrag';
 import { GripVertical, Plus, Trash2 } from 'lucide-react';
-import { assignment, changeRole, maxSpecialists, moveAssignment, restorePreview, serialAccess, serialOptOuts, serialStages, type SerialStage, isExtra, specialists, initialSpec, stages, taskStages } from '../bmadAssignment';
+import { useStageCatalog } from '../extensions';
+import { isPluginStage, maxPluginStages } from '../taskBrief';
+import { assignment, availableStages, changeRole, maxSpecialists, moveAssignment, restorePreview, serialAccess, serialOptOuts, serialStages, type SerialStage, isExtra, specialists, initialSpec, stages, taskStages } from '../bmadAssignment';
 import type { Agent, BmadFlow, BmadSpec, ExtraStage } from '../types';
 
 export const field = 'block w-full mt-1.5 rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm text-slate-100 focus:outline-none focus:border-sky-500';
@@ -18,6 +20,7 @@ export function bmadLabels(lang: string) {
 
 interface Props {
   children?: React.ReactNode;
+  waitingForGroup?: boolean;
   lang: string;
   members: Agent[];
   agents: Agent[];
@@ -26,18 +29,24 @@ interface Props {
   setEditing: (form: BmadSpec) => void;
 }
 
-export function BmadFields({ children, serialProviders, lang, members, agents, form, setEditing }: Props) {
+export function BmadFields({ children, waitingForGroup, serialProviders, lang, members, agents, form, setEditing }: Props) {
   const { tr, flows, labels } = bmadLabels(lang);
+  const catalog = useStageCatalog();
+  const plugins = availableStages(form, catalog);
   const list = taskStages(form);
   const tester = list.indexOf('test');
   const developer = form.members[list.indexOf('build')];
   const outside = agents.filter(a => !members.some(m => m.id === a.id));
+  const byId = new Map(agents.map(a => [a.id, a]));
   const extras = form.extras ?? [];
   const source = members.find(a => a.id === form.members[list.indexOf('design')]);
 
   const builtins = form.flow === 'feature' ? Object.keys(specialists) as ExtraStage[] : [];
-  const roleNames = [...new Set(agents.map(a => a.role.trim())
-    .filter(role => role && Array.from(role).length <= 80 && !/\p{Cc}/u.test(role)))];
+  const projectRoles = agents.map(a => a.role.trim())
+    .filter(role => role && Array.from(role).length <= 80 && !/\p{Cc}/u.test(role));
+  const plannedRoles = list.flatMap((stage, i) =>
+    typeof stage === 'object' && 'specialist' in stage && form.duties?.[i] ? [form.duties[i].role] : []);
+  const roleNames = [...new Set([...projectRoles, ...plannedRoles])];
   const select = field + ' min-w-0 !mt-0 !py-2';
   const { duplicate, latePreview } = assignment(form, members, agents);
   const full = (form.specialist_roles?.length ?? 0) >= maxSpecialists;
@@ -98,14 +107,19 @@ export function BmadFields({ children, serialProviders, lang, members, agents, f
       </div>
       {list.map((s, i) => {
         const optional = typeof s === 'object' || isExtra(s);
-        const role = typeof s === 'object' ? form.specialist_roles![s.specialist] : '';
+        const plugin = typeof s === 'object' && 'plugin' in s ? form.plugin_stages![s.plugin].id : undefined;
+        const definition = plugins.find(([id]) => plugin === id)?.[1];
+        const role = typeof s === 'object' && 'specialist' in s ? form.specialist_roles![s.specialist] : '';
         const preset = roleNames.includes(role);
         const id = form.members[i];
-        const name = typeof s === 'string' ? labels[s] : role || tr('专业人员', 'Specialist');
+        const duty = form.duties?.[i];
+        const candidates = duty?.candidates?.flatMap(id => byId.get(id) ?? []);
+        const name = typeof s === 'string' ? labels[s] : plugin
+          ? definition ? tr(definition.titleZh, definition.title) : plugin : role || tr('专业人员', 'Specialist');
         const create = isExtra(s) && !agents.some(a => a.name === specialists[s].name);
         const available = members.some(a => a.id === id) || (optional && outside.some(a => 'invite:' + a.id === id))
           || (create && isExtra(s) && id === 'new:' + specialists[s].template);
-        return <div key={typeof s === 'string' ? s : 'custom-' + s.specialist} data-row={i}
+        return <div key={typeof s === 'string' ? s : 'plugin' in s ? plugin : 'custom-' + s.specialist} data-row={i}
           className={'grid grid-cols-[2.5rem_minmax(0,2fr)_minmax(0,3fr)_28px] items-center gap-1.5' + rowStyle(i)}>
           <div className="flex items-center justify-end text-slate-400 tabular-nums">
             {optional && <button type="button" data-grip {...handle(i)}
@@ -117,18 +131,23 @@ export function BmadFields({ children, serialProviders, lang, members, agents, f
             <span className="w-4 text-right">{i + 1}</span>
           </div>
           {optional ? <select className={select} aria-label={tr('选择角色', 'Select role')}
-            value={typeof s === 'string' ? s : preset ? 'role:' + role : 'custom'}
+            value={typeof s === 'string' ? s : plugin ?? (preset ? 'role/' + role : 'custom')}
             onChange={e => {
               const value = e.target.value;
               setEditing(changeRole(form, members, agents, s,
-                value === 'custom' ? { role: '' } : value.startsWith('role:') ? { role: value.slice(5) } : value as ExtraStage));
+                isPluginStage(value) ? { plugin: value, skills: catalog[value].skills } :
+                value === 'custom' ? { role: '' } : value.startsWith('role/') ? { role: value.slice(5) } : value as ExtraStage));
             }}>
-            <option value="custom" disabled={full && typeof s === 'string'}>{tr('自定义角色', 'Custom role')}</option>
-            {!!builtins.length && <optgroup label={tr('标准分工', 'Workflow roles')}>
+            <option value="custom" disabled={full && (typeof s === 'string' || !!plugin)}>{tr('自定义角色', 'Custom role')}</option>
+            {plugin && !definition && <option value={plugin} disabled>{plugin}</option>}
+            {(!!builtins.length || !!plugins.length) && <optgroup label={tr('标准分工', 'Workflow roles')}>
               {builtins.map(stage => <option key={stage} value={stage} disabled={stage !== s && extras.includes(stage)}>{labels[stage]}</option>)}
+              {plugins.map(([id, def]) => <option key={id} value={id} title={def.description}
+                disabled={plugin !== id && ((form.plugin_stages?.length ?? 0) >= maxPluginStages ||
+                  form.plugin_stages?.some(step => step.id === id))}>{tr(def.titleZh, def.title)}</option>)}
             </optgroup>}
-            {!!roleNames.length && <optgroup label={tr('项目员工角色', 'Project roles')} disabled={full && typeof s === 'string'}>
-              {roleNames.map(r => <option key={r} value={'role:' + r}>{r}</option>)}
+            {!!roleNames.length && <optgroup label={tr('项目与任务角色', 'Project and task roles')} disabled={full && (typeof s === 'string' || !!plugin)}>
+              {roleNames.map(r => <option key={r} value={'role/' + r}>{r}</option>)}
             </optgroup>}
           </select> : <span>{labels[s]}</span>}
           <select className={select + (optional ? '' : ' col-span-2')} aria-label={name + ' · ' + tr('选择员工', 'Select member')}
@@ -145,12 +164,27 @@ export function BmadFields({ children, serialProviders, lang, members, agents, f
             title={tr('仅移除此项分工', 'Remove from this task only')}
             className="cursor-pointer rounded-md p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-300"
             onClick={() => setEditing(changeRole(form, members, agents, s))}><Trash2 size={15} /></button>}
-          {typeof s === 'object' && !preset && <input className={select + ' col-start-2 col-span-3'} maxLength={80}
+          {plugin && <div className="col-start-2 col-span-3 text-xs leading-5 text-slate-400 [overflow-wrap:anywhere]">
+            {definition ? <p>{definition.description}</p> :
+              <p role="alert" className="text-amber-300">{tr('阶段不可用，请启用对应插件、检查关联工程或移除此项。', 'Stage unavailable. Enable the plugin, check the linked project or remove this step.')}</p>}
+            {!available && !duty && <p role="alert" className="text-amber-300">{tr('请为此阶段添加或选择员工。', 'Add or select a member for this step.')}</p>}
+          </div>}
+          {typeof s === 'object' && 'specialist' in s && !preset && <input className={select + ' col-start-2 col-span-3'} maxLength={80}
             aria-label={tr('自定义角色名称', 'Custom role name')} placeholder={tr('填写角色名称', 'Type a role name')}
-            value={role} onChange={e => setEditing({ ...form, specialist_roles: form.specialist_roles!.map((r, j) => j === s.specialist ? e.target.value : r) })} />}
+            value={role} onChange={e => setEditing({ ...form,
+              duties: form.duties?.map((d, j) => j === i ? null : d),
+              specialist_roles: form.specialist_roles!.map((r, j) => j === s.specialist ? e.target.value : r) })} />}
+          {duty && <div className="col-start-2 col-span-3 text-xs leading-5 text-slate-400 [overflow-wrap:anywhere]">
+            <p>{duty.role} · {duty.task}</p>
+            {!!candidates?.length && <p>{tr('候选', 'Candidates')} · {candidates.map(a => a.name).join(' → ')}</p>}
+            {!available && <p role="alert" className="text-amber-300">{!candidates?.length
+              ? tr('暂无候选。请在项目中添加相应员工并加入群聊，或手动选择员工。', 'No candidates. Add a project member to the group or select a member manually.')
+              : waitingForGroup ? tr('选择群聊后按顺序匹配。', 'Select a group to match candidates.')
+              : tr('本群缺少可用候选。请将候选人加入本群，或手动选择其他员工。', 'No eligible candidate in this group. Add a candidate or select another member.')}</p>}
+          </div>}
         </div>;
       })}
-      {(extras.length > 0 || !!form.specialist_roles?.length) && <p className="text-slate-400 leading-5">{tr(
+      {(extras.length > 0 || !!form.plugin_stages?.length || !!form.specialist_roles?.length) && <p className="text-slate-400 leading-5">{tr(
         '按列表顺序执行。拖动新增人员左侧的手柄调整顺序，也可选中手柄用上下键移动。默认岗位顺序固定。',
         'Steps run in list order. Drag a handle or focus it and use the arrow keys. Default roles stay in order.')}</p>}
       {full && <p className="text-amber-300">{tr('专业人员已达上限。', 'Specialist limit reached.')}</p>}

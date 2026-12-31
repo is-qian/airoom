@@ -118,6 +118,9 @@ impl RoomOrchestrator {
                 task
             }
         };
+        if configuring || task.status == Status::Running {
+            self.plugins.resolve_stages(&mut task.spec, configuring)?;
+        }
         if task.spec.extension.is_some() {
             if configuring {
                 self.check_extension_team(&task)?;
@@ -274,7 +277,7 @@ impl RoomOrchestrator {
                     }
                     Err(err) => {
                         task.status = Status::Blocked;
-                        task.error = if task.spec.extension.is_some() {
+                        task.error = if task.spec.extension.is_some() || !task.spec.plugin_stages.is_empty() {
                             err.to_string().chars().take(1000).collect()
                         } else {
                             "执行失败，请检查成员配置和执行轨迹后重试。".into()
@@ -304,6 +307,7 @@ impl RoomOrchestrator {
             .db
             .get_room(&task.room_id)?
             .ok_or_else(|| invalid("Room not found"))?;
+        self.plugins.resolve_stages(&mut task.spec, false)?;
         task.spec.validate(&room.member_ids)?;
         if room.is_paused || cancel.is_cancelled() {
             return Ok(None);
@@ -340,6 +344,9 @@ impl RoomOrchestrator {
             .run_single_agent_turn(&room, &agent, cancel, Some(task))
             .await?;
         self.after_extension_turn(task, &agent).await?;
+        if matches!(stage, Stage::Plugin(_)) {
+            self.plugins.resolve_stages(&mut task.spec, false)?;
+        }
         Ok(msg)
     }
 }

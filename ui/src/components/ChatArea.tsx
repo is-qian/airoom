@@ -1049,7 +1049,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   >
                     {brief ? <>
                       {brief.introduction && <MarkdownText content={brief.introduction} uiLang={lang} highlight={highlight} />}
-                      <BmadTaskCard lang={lang} spec={brief.spec} dm={room.kind === 'dm'}
+                      <BmadTaskCard agents={agents} lang={lang} spec={brief.spec} dm={room.kind === 'dm'}
                         highlight={highlight} onOpen={() => openTaskDraft(msg.content)} />
                     </> : msg.content ? (
                       <MarkdownText

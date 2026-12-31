@@ -11,9 +11,11 @@ fn spec(member: &str) -> Spec {
         goal: "Test task".into(),
         criteria: vec!["Verified".into()],
         members: vec![member.into(); 4],
+        duties: vec![],
         extras: vec![],
         extra_positions: vec![],
         preview_before_build: false,
+        plugin_stages: vec![],
         specialist_roles: vec![],
         specialist_positions: vec![],
         build_serial: false,
@@ -298,6 +300,7 @@ async fn streamed_api_handoff_excludes_chat_and_silence_blocks_review() {
             );
             assert_eq!(system.contains("## code-review"), matches!(turn, 3 | 8));
             assert!(!system.contains("## bmad-task-brief"));
+            assert!(!system.contains("[BMAD_TEAM_CATALOG]"));
             assert!(!system.contains("## architecture-design"));
             assert_eq!(system.contains("## serial-diagnostics"), serial);
             assert!(!system.contains("## bmad-team-planning"));

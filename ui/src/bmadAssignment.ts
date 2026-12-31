@@ -1,5 +1,5 @@
-import { exceedsBmadLimits, roleStages, type Recommendation } from './taskBrief.ts';
-import type { Agent, BmadFlow, BmadSpec, BmadStage, BmadStep, BmadTask, ExtraStage } from './types';
+import { exceedsBmadLimits, isPluginStage, maxPluginStages, maxSpecialists, roleStages, stages, type Recommendation, type TaskBrief } from './taskBrief.ts';
+import type { Agent, BmadDuty, BmadFlow, BmadSpec, BmadStage, BmadStep, BmadTask, ExtraStage, PluginStageId, StageCatalog } from './types';
 
 export function testFollowUp(task: BmadTask | undefined, note: string) {
   if (task?.status !== 'awaiting_user') return;
@@ -13,11 +13,7 @@ export function testFollowUp(task: BmadTask | undefined, note: string) {
   return { wait, valid: !!note.trim() && !repeated };
 }
 
-export const stages: Record<BmadFlow, BmadStage[]> = {
-  feature: ['analyze', 'design', 'build', 'test', 'review'],
-  fix: ['build', 'test', 'review'],
-  review: ['review'],
-};
+export { maxSpecialists, stages };
 
 export const specialists = {
   business: { name: 'Mary', template: 'bmad-analyst' },
@@ -26,7 +22,7 @@ export const specialists = {
   breakdown: { name: 'Sofia', template: 'bmad-po' },
 };
 
-export function isExtra(stage: BmadStep | 'specialist'): stage is ExtraStage {
+export function isExtra(stage: BmadStep | PluginStageId | 'specialist'): stage is ExtraStage {
   return typeof stage === 'string' && stage in specialists;
 }
 
@@ -40,10 +36,11 @@ function legacyFeatureStages(extras: ExtraStage[]): BmadStage[] {
 }
 
 export function taskStages(spec: BmadSpec): BmadStep[] {
-  if (spec.extra_positions?.length) {
+  if (spec.extra_positions?.length || spec.plugin_stages?.length) {
     const list: BmadStep[] = [...stages[spec.flow]];
-    const additions = spec.extra_positions.map((pos, i) => ({ pos, step: spec.extras![i] as BmadStep }));
+    const additions = (spec.extra_positions ?? []).map((pos, i) => ({ pos, step: spec.extras![i] as BmadStep }));
     spec.specialist_positions?.forEach((pos, specialist) => additions.push({ pos, step: { specialist } }));
+    spec.plugin_stages?.forEach(({ position: pos }, plugin) => additions.push({ pos, step: { plugin } }));
     for (const { pos, step } of additions.sort((a, b) => a.pos - b.pos)) list.splice(pos, 0, step);
     return list;
   }
@@ -61,8 +58,24 @@ export function taskStages(spec: BmadSpec): BmadStep[] {
     ? list.filter(s => s !== 'test') : list;
 }
 
-export function stepName(spec: BmadSpec, stage: BmadStep, labels: Record<BmadStage, string>) {
-  return typeof stage === 'string' ? labels[stage] : spec.specialist_roles?.[stage.specialist];
+export function stepName(spec: BmadSpec, stage: BmadStep, labels: Record<BmadStage, string>, lang = 'zh', catalog: StageCatalog = {}) {
+  if (typeof stage === 'string') return labels[stage];
+  if ('specialist' in stage) return spec.specialist_roles?.[stage.specialist];
+  const item = spec.plugin_stages?.[stage.plugin];
+  if (!item) return;
+  const def = item.definition ?? catalog[item.id];
+  return def ? lang.startsWith('zh') ? def.titleZh : def.title : item.id;
+}
+
+export function availableStages(spec: BmadSpec, catalog: StageCatalog) {
+  return Object.entries(catalog).filter(([id, def]) => def.flows.includes(spec.flow) &&
+    (!spec.extension || id.startsWith(spec.extension.plugin + ':')));
+}
+
+export function unavailableStages(spec: BmadSpec | undefined, catalog: StageCatalog) {
+  if (!spec?.plugin_stages?.length) return [];
+  const allowed = new Set(availableStages(spec, catalog).map(([id]) => id));
+  return spec.plugin_stages.filter(item => !allowed.has(item.id));
 }
 
 const roles: Record<BmadStage, RegExp> = {
@@ -142,14 +155,14 @@ export function initialSpec(members: Agent[], flow: BmadFlow, text: string): Bma
   return { flow, goal: text, criteria: [''], members: order.map(s => ids[s] ?? ''), auto_fix_limit: 0 };
 }
 
-export const maxSpecialists = 24;
-
-type TeamRow = { stage: BmadStage; member: string } | { stage: 'specialist'; role: string; member: string };
+type TeamRow = { member: string; duty?: BmadDuty | null } &
+  ({ stage: BmadStage | PluginStageId } | { stage: 'specialist'; role: string });
 
 function teamRows(form: BmadSpec): TeamRow[] {
   return taskStages(form).map((stage, i) => typeof stage === 'string'
-    ? { stage, member: form.members[i] }
-    : { stage: 'specialist', role: form.specialist_roles![stage.specialist], member: form.members[i] });
+    ? { stage, member: form.members[i], duty: form.duties?.[i] }
+    : 'plugin' in stage ? { stage: form.plugin_stages![stage.plugin].id, member: form.members[i], duty: form.duties?.[i] }
+    : { stage: 'specialist', role: form.specialist_roles![stage.specialist], member: form.members[i], duty: form.duties?.[i] });
 }
 
 export function specialistRows(form: BmadSpec) {
@@ -157,6 +170,7 @@ export function specialistRows(form: BmadSpec) {
 }
 
 function saveRows(form: BmadSpec, rows: TeamRow[]): BmadSpec {
+  const plugins: NonNullable<BmadSpec['plugin_stages']> = [];
   const extras: ExtraStage[] = [];
   const extra_positions: number[] = [];
   const specialist_roles: string[] = [];
@@ -165,12 +179,19 @@ function saveRows(form: BmadSpec, rows: TeamRow[]): BmadSpec {
     if (row.stage === 'specialist') {
       specialist_roles.push(row.role);
       specialist_positions.push(index);
+    } else if (isPluginStage(row.stage)) {
+      plugins.push({ id: row.stage, position: index });
     } else if (isExtra(row.stage)) {
       extras.push(row.stage);
       extra_positions.push(index);
     }
   });
-  return { ...form, extras, extra_positions, specialist_roles, specialist_positions, members: rows.map(row => row.member) };
+  const next = { ...form, extras, extra_positions, specialist_roles, specialist_positions, members: rows.map(row => row.member) };
+  if (plugins.length) next.plugin_stages = plugins;
+  else delete next.plugin_stages;
+  if (rows.some(row => row.duty)) next.duties = rows.map(row => row.duty ?? null);
+  else delete next.duties;
+  return next;
 }
 
 export function editableTeam(form: BmadSpec): BmadSpec {
@@ -185,7 +206,7 @@ export function editableTeam(form: BmadSpec): BmadSpec {
 export function moveAssignment(form: BmadSpec, from: number, to: number): BmadSpec {
   const rows = teamRows(form);
   const row = rows[from];
-  if (!row || !rows[to] || from === to || (row.stage !== 'specialist' && !isExtra(row.stage))) return form;
+  if (!row || !rows[to] || from === to || (row.stage !== 'specialist' && !isExtra(row.stage) && !isPluginStage(row.stage))) return form;
   rows.splice(from, 1);
   rows.splice(to, 0, row);
   return saveRows(form, rows);
@@ -208,15 +229,21 @@ export function configureTeam(form: BmadSpec, extras: ExtraStage[], members: Age
 }
 
 export function changeRole(form: BmadSpec, members: Agent[], agents: Agent[],
-    previous?: ExtraStage | { specialist: number }, next?: ExtraStage | { role: string }) {
+    previous?: ExtraStage | { specialist: number } | { plugin: number }, next?: ExtraStage | { role: string } | { plugin: PluginStageId; skills: string[] }) {
   const rows = teamRows(form);
   const index = previous === undefined ? rows.length : taskStages(form).findIndex(s =>
-    typeof previous === 'string' ? s === previous : typeof s === 'object' && s.specialist === previous.specialist);
+    typeof previous === 'string' ? s === previous : typeof s === 'object' && ('plugin' in previous
+      ? 'plugin' in s && s.plugin === previous.plugin : 'specialist' in s && s.specialist === previous.specialist));
   if (index < 0) return form;
   const [removed] = rows.splice(index, 1);
   if (typeof next === 'string') {
     if (form.flow !== 'feature' || rows.some(row => row.stage === next)) return form;
     rows.splice(index, 0, { stage: next, member: extraMember(next, members, agents) });
+  } else if (next && 'plugin' in next) {
+    if (rows.some(row => row.stage === next.plugin) || rows.filter(r => isPluginStage(r.stage)).length >= maxPluginStages) return form;
+    const member = next.skills.map(skill => members.find(a => a.skill_ids.includes(skill) ||
+      a.skill_ids.includes(next.plugin.split(':')[0] + ':' + skill))).find(Boolean);
+    rows.splice(index, 0, { stage: next.plugin, member: member?.id ?? '' });
   } else if (next) {
     const match = (a: Agent) => !!next.role && a.role.trim() === next.role;
     const local = members.find(match);
@@ -227,23 +254,72 @@ export function changeRole(form: BmadSpec, members: Agent[], agents: Agent[],
   return saveRows(form, rows);
 }
 
+function matchCandidates(rows: TeamRow[], members: Agent[]) {
+  const group = new Set(members.map(a => a.id));
+  const specialists = new Map<string, Set<string>>();
+  let developer = '';
+  for (const row of rows) {
+    const role = row.stage === 'specialist' ? row.role.trim().toLowerCase() : undefined;
+    const taken = role && specialists.get(role);
+    if (row.duty?.candidates) {
+      row.member = row.duty.candidates.find(id => group.has(id) &&
+        (!(row.stage === 'test' || row.stage === 'review') || id !== developer) &&
+        (!taken || !taken.has(id))) ?? '';
+    }
+    if (row.stage === 'build') developer = row.member;
+    if (role && row.member) {
+      const ids = taken || new Set<string>();
+      ids.add(row.member);
+      specialists.set(role, ids);
+    }
+  }
+}
+
+export function fromBrief(brief: TaskBrief, members: Agent[], agents: Agent[]): BmadSpec {
+  const form = { ...initialSpec(members, brief.flow, brief.goal), criteria: brief.criteria,
+    preview_before_build: brief.confirmAfter?.includes('ui_design') };
+  if (!brief.team) return recommendedSpec(form, brief.recommendedRoles, members, agents);
+  const rows: TeamRow[] = brief.team.map(({ stage, ...duty }) => ({
+    stage, role: duty.role, duty, member: '',
+  }));
+  matchCandidates(rows, members);
+  return previewFirst(saveRows({ ...form, build_serial: false, test_serial: false }, rows));
+}
+
+export function confirmedSpec(form: BmadSpec): BmadSpec {
+  if (!form.duties) return form;
+  return { ...form, duties: form.duties.map(d => d && ({ role: d.role, task: d.task })) };
+}
+
 export function transferTeam(form: BmadSpec, members: Agent[], agents: Agent[]) {
   const base = initialSpec(members, form.flow, form.goal);
   const rows = teamRows(base);
   teamRows(form).forEach((row, i) => {
-    if (row.stage !== 'specialist' && !isExtra(row.stage)) return;
+    if (row.stage !== 'specialist' && !isExtra(row.stage) && !isPluginStage(row.stage)) {
+      rows[i].duty = row.duty;
+      return;
+    }
+    if (row.duty?.candidates) {
+      rows.splice(i, 0, row);
+      return;
+    }
     const id = row.member.replace(/^invite:/, '');
     const member = isExtra(row.stage) && (!id || id.startsWith('new:'))
       ? extraMember(row.stage, members, agents)
       : !id || members.some(m => m.id === id) ? id : 'invite:' + id;
     rows.splice(i, 0, { ...row, member });
   });
+  matchCandidates(rows, members);
   return saveRows({ ...base, criteria: form.criteria, auto_fix_limit: form.auto_fix_limit,
     preview_before_build: form.preview_before_build, ...serialOptOuts(form) }, rows);
 }
 
 export function recommendedSpec(form: BmadSpec, recommendations: Recommendation[] | undefined, members: Agent[], agents: Agent[]) {
   const spec = configureTeam(form, recommendations?.map(item => roleStages[item.role]) ?? [], members, agents);
+  return previewFirst(spec);
+}
+
+function previewFirst(spec: BmadSpec) {
   const list = taskStages(spec);
   const ui = list.indexOf('ui_design'), build = list.indexOf('build');
   return spec.preview_before_build && build >= 0 && ui > build ? moveAssignment(spec, ui, build) : spec;
@@ -278,7 +354,7 @@ export function assignment(spec: BmadSpec | undefined, members: Agent[], agents 
   const roles = spec?.specialist_roles ?? [];
   const incomplete = roles.length > maxSpecialists || roles.some(role =>
     !role.trim() || Array.from(role).length > 80 || /\p{Cc}/u.test(role));
-  const pairs = list.flatMap((s, i) => typeof s === 'string' || !assigned[i] || !roles[s.specialist].trim() ? [] :
+  const pairs = list.flatMap((s, i) => typeof s === 'string' || 'plugin' in s || !assigned[i] || !roles[s.specialist].trim() ? [] :
     [JSON.stringify([roles[s.specialist].trim().toLowerCase(), assigned[i]?.id])]);
   const duplicate = new Set(pairs).size !== pairs.length;
   const criteria = spec?.criteria.map(s => s.trim()).filter(Boolean) ?? [];

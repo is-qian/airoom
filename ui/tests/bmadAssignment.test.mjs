@@ -293,3 +293,82 @@ test('an explicit preview request survives group transfer and checks the chosen 
   assert.equal(restored.members[2], restored.members[3]);
   assert.equal(restorePreview(restored), restored);
 });
+
+const duty = (stage, role, ...candidates) => ({ stage, role, task: '负责' + role, candidates });
+const planned = { flow: 'feature', goal: '板卡设计', criteria: ['验收'], team: [
+  duty('analyze', '架构师', 'Alice'), duty('specialist', '原理图工程师', 'Iris', 'Mary'),
+  duty('design', '硬件架构师', 'Ada', 'Alice'), duty('build', 'PCB 工程师', 'gone', 'Leo', 'Amelia'),
+  duty('test', '板级测试工程师', 'Leo', 'Amelia', 'Bob'), duty('review', '硬件审查工程师', 'Nora', 'Carol'),
+] };
+
+test('direct creation and DM transfer match in candidate order and rematch after dragging and changing group', async () => {
+  const { fromBrief, confirmedSpec, transferTeam, moveAssignment } = await import('../src/bmadAssignment.ts');
+  const all = [...team, ...['Ada', 'Iris', 'Leo', 'Nora'].map(id => agent(id, id))];
+  const direct = fromBrief(planned, team, all);
+  const empty = fromBrief(planned, [], all);
+  assert.deepEqual(empty.members, Array(6).fill(''));
+  assert.deepEqual(transferTeam(empty, team, all), direct);
+  assert.deepEqual(direct.members, ['Alice', 'Mary', 'Alice', 'Amelia', 'Bob', 'Carol']);
+  assert.equal(direct.build_serial, false);
+  assert.equal(direct.test_serial, false);
+  const moved = moveAssignment(direct, 1, 4);
+  const changed = transferTeam(moved, all, all);
+  assert.deepEqual(changed.members, ['Alice', 'Ada', 'Leo', 'Amelia', 'Iris', 'Nora']);
+  assert.deepEqual(changed.specialist_positions, [4]);
+  assert.equal(changed.duties[4].task, '负责原理图工程师');
+  assert.ok(assignment(changed, all).valid);
+  const saved = confirmedSpec(changed);
+  assert.ok(!JSON.stringify(saved).includes('candidates'));
+  assert.deepEqual(saved.duties[2], { role: 'PCB 工程师', task: '负责PCB 工程师' });
+  assert.deepEqual(transferTeam(changed, team, all), moved);
+});
+
+test('missing candidates stay empty without inviting, creating or substituting employees', async () => {
+  const { fromBrief, transferTeam, changeRole } = await import('../src/bmadAssignment.ts');
+  const brief = { ...planned, confirmAfter: ['ui_design'], team: [
+    ...planned.team, duty('ui_design', '界面设计'), duty('specialist', '机械设计', 'outside'),
+  ] };
+  const all = [...team, agent('outside', '机械设计')];
+  const form = transferTeam(fromBrief(brief, [], all), team, all);
+  assert.deepEqual(form.members, ['Alice', 'Mary', 'Alice', '', 'Amelia', 'Bob', 'Carol', '']);
+  assert.equal(form.duties[3].role, '界面设计');
+  assert.equal(assignment(form, team, all).valid, false);
+  const removed = changeRole(form, team, all, { specialist: 1 });
+  assert.equal(removed.duties.at(-1).role, '硬件审查工程师');
+  assert.equal(transferTeam(removed, all, all).members[3], '');
+  const repeated = fromBrief({ ...planned, team: [...planned.team,
+    duty('specialist', '原理图工程师', 'Mary', 'Alice')] }, team, team);
+  assert.equal(repeated.members.at(-1), 'Alice');
+});
+
+test('plugin assignments stay aligned across drag, transfer, disabled extensions and removal', async () => {
+  const { fromBrief, transferTeam, changeRole, confirmedSpec, moveAssignment, availableStages, unavailableStages } =
+    await import('../src/bmadAssignment.ts');
+  const catalog = {
+    'boards:layout': { flows: ['feature', 'fix'], skills: ['layout'] },
+    'boards:review': { flows: ['review'], skills: [] },
+  };
+  const row = (stage, ...candidates) => ({ stage, role: stage, task: 'do ' + stage, candidates });
+  const plan = { flow: 'feature', goal: 'board', criteria: ['check'], team: [
+    row('analyze', 'Alice'), row('design', 'Alice'), row('boards:layout', 'Leo', 'Alice'),
+    row('specialist', 'Bob'), row('build', 'Amelia'), row('test', 'Bob'), row('review', 'Carol'),
+  ] };
+  const agents = [...team, agent('Leo', 'PCB', ['boards:layout'])];
+  const form = fromBrief(plan, team, agents);
+  assert.equal(form.members[2], 'Alice');
+  assert.deepEqual(availableStages(form, catalog).map(([id]) => id), ['boards:layout']);
+  assert.deepEqual(unavailableStages(form, {}), [{ id: 'boards:layout', position: 2 }]);
+  assert.equal(unavailableStages(form, catalog).length, 0);
+  assert.equal(unavailableStages({ ...form, extension: { plugin: 'other' } }, catalog).length, 1);
+  const moved = transferTeam(moveAssignment(form, 2, 6), agents, agents);
+  assert.deepEqual(taskStages(moved), ['analyze', 'design', { specialist: 0 }, 'build', 'test', 'review', { plugin: 0 }]);
+  assert.equal(moved.members[6], 'Leo');
+  assert.deepEqual(confirmedSpec(moved).duties[6], { role: 'boards:layout', task: 'do boards:layout' });
+  const empty = changeRole(moved, agents, agents, { plugin: 0 });
+  assert.equal(empty.plugin_stages, undefined);
+  const next = { plugin: 'boards:layout', skills: ['layout'] };
+  const added = changeRole(empty, agents, agents, undefined, next);
+  assert.equal(added.members[6], 'Leo');
+  assert.equal(changeRole(added, agents, agents, undefined, next), added);
+  assert.ok(assignment(added, agents).valid);
+});

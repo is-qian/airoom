@@ -166,9 +166,9 @@ export function BmadDesign({ lang, form, setEditing, members, workspaceId, roomI
           {tr('移除参数', 'Remove input')} {key}
         </button>
       </p>)}
-      {(form.flow === 'feature' || !!form.specialist_roles?.length) && <label className="flex gap-2">
+      {(form.flow === 'feature' || !!form.specialist_roles?.length || !!form.plugin_stages?.length) && <label className="flex gap-2">
         <input type="checkbox" checked={link.planning_access} onChange={e => patch({ planning_access: e.target.checked })} />
-        {tr('允许需求、方案和专业人员阶段查询工程', 'Allow project queries during analysis, design and specialist stages')}
+        {tr('允许需求、方案、专业人员及插件阶段只读查询工程', 'Allow project queries during analysis, design, specialist and plugin stages')}
       </label>}
       {form.flow !== 'review' && <label className="flex gap-2">
         <input type="checkbox" checked={link.propose} onChange={e => patch({ propose: e.target.checked })} />

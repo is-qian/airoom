@@ -602,7 +602,9 @@ mod tests {
         }
         let link = t.spec.extension.as_mut().unwrap();
         assert!(!link.allows(Stage::Design));
+        assert!(!link.allows(Stage::Plugin(0)));
         link.planning_access = true;
+        assert!(link.allows(Stage::Plugin(0)));
         assert!(link.allows(Stage::Specialist(0)) && link.allows(Stage::Design));
         assert!(!link.allows(Stage::UiDesign));
     }

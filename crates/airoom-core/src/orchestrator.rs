@@ -593,6 +593,7 @@ impl RoomOrchestrator {
         let catalog = SkillCatalog::load(self.config_store.global_dir());
         let linked = task.is_some_and(|t| t.spec.extension.is_some());
         let hardware = self.chat_hardware(room, agent, &provider, task);
+        let plugin_step = task.and_then(|t| t.spec.plugin_step(t.stage()));
         let profiles = match task {
             None => self.plugins.profiles(),
             Some(t) if linked => {
@@ -603,7 +604,20 @@ impl RoomOrchestrator {
                 }
                 [(link.plugin.clone(), profile)].into()
             }
-            _ => Default::default(),
+            Some(_) => match plugin_step {
+                Some(step) => {
+                    let (id, _) = step
+                        .id
+                        .split_once(':')
+                        .ok_or_else(|| crate::bmad::invalid("Invalid plugin stage"))?;
+                    let profile = self
+                        .plugins
+                        .profile(id)
+                        .ok_or_else(|| crate::bmad::invalid("Plugin unavailable"))?;
+                    [(id.to_owned(), profile)].into()
+                }
+                None => Default::default(),
+            },
         };
         let scoped = task
             .filter(|_| {
@@ -625,6 +639,9 @@ impl RoomOrchestrator {
                     && (id != "serial-diagnostics"
                         || agent.can_use_serial && self.plugins.enabled("serial"))
             });
+            if let Some(step) = plugin_step {
+                return step.id.clone();
+            }
             serde_json::json!(task.stage())
                 .as_str()
                 .unwrap_or("specialist")
@@ -635,13 +652,25 @@ impl RoomOrchestrator {
         } else {
             &[]
         };
-        let skill_prompt = catalog.render_scoped(
+        let mut skill_prompt = catalog.render_scoped(
             &ids,
             &agent.skill_ids,
             &contributions,
             stage.as_deref(),
             tools,
         );
+        if task.is_none()
+            && ids
+                .iter()
+                .any(|id| matches!(id.as_str(), "bmad-task-brief" | "bmad-team-planning"))
+        {
+            skill_prompt.push_str(&catalog.planning_context(
+                self.config_store.global_dir(),
+                &global_cfg,
+                &all_agents,
+                profiles.values().flat_map(|p| p.stages.iter()),
+            ));
+        }
         let mut llm_messages = build_llm_messages(
             room,
             agent,

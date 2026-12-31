@@ -7,6 +7,7 @@
   import { createElement } from 'react';
   import { flushSync } from 'react-dom';
   import { createRoot } from 'react-dom/client';
+  import { ExtensionCatalog } from '../src/extensions';
   import { BmadFields } from '../src/components/BmadFields';
   import { assignment, initialSpec } from '../src/bmadAssignment';
   import '../src/index.css';
@@ -18,14 +19,15 @@
   const agent = (name, role) => ({ id: name, role, name, provider_id: 'mock', skill_ids: [] });
   const members = [agent('Alice', '系统架构师'), agent('Amelia', '开发工程师'),
     agent('Bob', '测试工程师'), agent('Carol', '质量审查')];
-  const agents = [...members, agent('Expert', 'PCBA 工程师')];
+  const agents = [...members, agent('Expert', 'PCBA 工程师'), agent('Other', 'dev')];
   const base = { ...initialSpec(members, 'feature', '设计验证'), criteria: ['交付测试报告'] };
   let form;
+  let extensions = [];
   function render(next) {
     form = next;
-    root.render(createElement(BmadFields, {
+    root.render(createElement(ExtensionCatalog.Provider, { value: extensions }, createElement(BmadFields, {
       agents, members, lang: 'zh-CN', serialProviders: [], form, setEditing: render,
-    }));
+    })));
   }
   const add = () => flushSync(() => [...host.querySelectorAll('button')].find(b => b.textContent === '添加人员').click());
   const remove = () => flushSync(() => host.querySelector('[aria-label^="移除分工"]').click());
@@ -104,5 +106,27 @@
   check(host.querySelectorAll('[data-grip]').length === 2, 'Only added members have handles');
   if (width) check(host.clientWidth === width, 'Expected panel width');
   check(host.scrollWidth <= host.clientWidth, 'No horizontal overflow');
+  flushSync(() => render(base));
+  add();
+  check(!host.textContent.includes('布局布线'), 'Plugin not loaded');
+  extensions = [{ id: 'boards', enabled: true, bmad: { stages: {
+    'boards:layout': { title: 'Layout', titleZh: '布局布线', description: '检查走线', skills: [], flows: ['feature'] },
+    'boards:audit': { title: 'Audit', titleZh: '板级复查', description: '复查', skills: [], flows: ['review'] },
+  } } }];
+  flushSync(() => render(form));
+  check(!host.textContent.includes('板级复查'), 'Filter by flow');
+  check(host.querySelector('optgroup[label="标准分工"] option[value="boards:layout"]'), 'Plugin in standard assignments');
+  choose('选择角色', 'dev');
+  check(form.members[5] === 'invite:Other', 'English roles are separate from namespaced stage ids');
+  choose('选择角色', '布局布线');
+  check(form.plugin_stages[0].position === 5 && host.textContent.includes('检查走线'), 'Append stage with description');
+  choose('布局布线', 'Amelia');
+  move('Home');
+  check(form.plugin_stages[0].position === 0 && form.members[0] === 'Amelia', 'Move plugin assignment');
+  extensions = [];
+  flushSync(() => render(form));
+  check(host.textContent.includes('阶段不可用') && form.members[0] === 'Amelia', 'Disabled plugin keeps editable row');
+  remove();
+  check(!form.plugin_stages && form.members.join() === base.members.join(), 'Restore original team');
   document.querySelector('output').textContent = 'PASS';
 </script>

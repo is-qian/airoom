@@ -653,7 +653,17 @@ export type RuntimeEvent =
 export type BmadFlow = 'feature' | 'fix' | 'review';
 export type ExtraStage = 'business' | 'product' | 'ui_design' | 'breakdown';
 export type BmadStage = ExtraStage | 'analyze' | 'design' | 'build' | 'test' | 'review';
-export type BmadStep = BmadStage | { specialist: number };
+export type PluginStageId = `${string}:${string}`;
+export interface PluginStage {
+  title: string;
+  titleZh: string;
+  description: string;
+  flows: BmadFlow[];
+  review?: boolean;
+  skills: string[];
+}
+export type StageCatalog = Record<string, PluginStage>;
+export type BmadStep = BmadStage | { specialist: number } | { plugin: number };
 export interface BmadLink {
   plugin: string;
   path: string;
@@ -683,7 +693,14 @@ export interface BmadRecord {
     rows?: unknown[][];
   };
 }
+export interface BmadDuty {
+  role: string;
+  task: string;
+  candidates?: string[];
+}
 export interface BmadSpec {
+  duties?: (BmadDuty | null)[];
+  plugin_stages?: { id: PluginStageId; position: number; definition?: PluginStage }[];
   extension?: BmadLink;
   specialist_roles?: string[];
   specialist_positions?: number[];

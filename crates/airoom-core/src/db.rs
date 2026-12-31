@@ -1166,7 +1166,7 @@ impl WorkspaceDb {
                 Product => Some("bmad-pm"),
                 UiDesign => Some("bmad-ux"),
                 Breakdown => Some("bmad-po"),
-                Specialist(_) => None,
+                Specialist(_) | Plugin(_) => None,
                 _ => return Err(invalid("基础阶段请选择群内成员")),
             };
             if let Some(template_id) = id.strip_prefix("new:") {
