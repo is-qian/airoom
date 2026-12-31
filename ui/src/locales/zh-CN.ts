@@ -469,6 +469,7 @@ export const zhCnMessages: TranslationMessages = {
   optRoundRobin: '轮流接龙发言',
   maxTurnsLabel: '单次最大自动轮数',
   selectMembersLabel: '选择拉入群的 AI 成员',
+  allMembers: '全员',
   saveGroupBtn: '保存群设置',
   createGroupBtn: '创建群组',
   settingsTitle: '全局设置（全项目共用）',

@@ -471,6 +471,7 @@ export const enMessages: TranslationMessages = {
   optRoundRobin: 'Round-Robin Chain',
   maxTurnsLabel: 'Max Auto-Turns per Trigger',
   selectMembersLabel: 'Select AI Members',
+  allMembers: 'All members',
   saveGroupBtn: 'Save Group',
   createGroupBtn: 'Create Group',
   settingsTitle: 'Global settings',

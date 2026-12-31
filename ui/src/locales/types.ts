@@ -461,6 +461,7 @@ export interface TranslationMessages {
   optRoundRobin: string;
   maxTurnsLabel: string;
   selectMembersLabel: string;
+  allMembers: string;
   saveGroupBtn: string;
   createGroupBtn: string;
   settingsTitle: string;

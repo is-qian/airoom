@@ -751,6 +751,9 @@ export const GroupModal: React.FC<{
   const [selectedIds, setSelectedIds] = useState<string[]>(
     initialRoom?.member_ids ?? agents.map((a) => a.id),
   );
+  const selected = new Set(selectedIds);
+  const selectedCount = agents.filter((a) => selected.has(a.id)).length;
+  const allSelected = agents.length > 0 && selectedCount === agents.length;
   const [routingMode, setRoutingMode] = useState<RoutingMode>(
     initialRoom?.routing_mode ?? 'auto_respond',
   );
@@ -887,13 +890,26 @@ export const GroupModal: React.FC<{
           </div>
         </div>
         <div>
-          <label className="block text-slate-300 mb-1.5">{t.selectMembersLabel}</label>
+          <div className="flex items-center justify-between gap-2 text-slate-300 mb-1.5">
+            <span>{t.selectMembersLabel}</span>
+            <label className="flex shrink-0 items-center gap-1.5 cursor-pointer has-disabled:cursor-not-allowed has-disabled:opacity-50">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                disabled={!agents.length}
+                ref={(el) => { if (el) el.indeterminate = selectedCount > 0 && !allSelected; }}
+                onChange={(e) => setSelectedIds(e.target.checked ? agents.map((a) => a.id) : [])}
+              />
+              {t.allMembers}
+              <span className="text-slate-400 tabular-nums">{selectedCount}/{agents.length}</span>
+            </label>
+          </div>
           <div className="space-y-1.5 max-h-40 overflow-y-auto p-2 rounded-lg bg-slate-950 border border-slate-800">
             {agents.map((a) => (
               <label key={a.id} className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={selectedIds.includes(a.id)}
+                  checked={selected.has(a.id)}
                   onChange={() => toggleId(a.id)}
                 />
                 <span>

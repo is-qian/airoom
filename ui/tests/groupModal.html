@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Group member selection</title>
+<main></main>
+<output>Running…</output>
+<script type="module">
+  import { createElement } from 'react';
+  import { flushSync } from 'react-dom';
+  import { createRoot } from 'react-dom/client';
+  import { GroupModal } from '../src/components/Modals';
+  import '../src/index.css';
+
+  const host = document.querySelector('main');
+  const root = createRoot(host);
+  const agents = ['A', 'B', 'C'].map(id => ({ id, name: id, role: 'AI' }));
+  let saved;
+  function render(key, props = {}) {
+    flushSync(() => root.render(createElement(GroupModal, {
+      key, agents, lang: 'zh-CN', workspaceId: null, onClose() {},
+      async onSave(input) { saved = input.member_ids; },
+      ...props,
+    })));
+    return host.querySelectorAll('input[type=checkbox]');
+  }
+  function check(value, message) {
+    if (!value) throw Error(message);
+  }
+  const click = el => flushSync(() => el.click());
+  const submit = () => host.querySelector('button[type=submit]');
+  const [all, a, b, c, worktree] = render('create');
+  check(all.checked && all.labels[0].textContent.includes('全员'), 'New groups start with everyone');
+  click(all.labels[0]);
+  check(![all, a, b, c].some(el => el.checked) && submit().disabled, 'Clear all disables creation');
+  click(b);
+  check(all.indeterminate && !submit().disabled, 'One selected member shows mixed state');
+  click(all);
+  check([all, a, b, c].every(el => el.checked) && !all.indeterminate && !worktree.checked,
+    'Selecting everyone affects only members');
+  click(a);
+  check(all.indeterminate && all.labels[0].textContent.includes('2/3'), 'Count tracks individual changes');
+
+  const [editAll, first, second] = render('edit', {
+    lang: 'en', initialRoom: { name: 'Team', member_ids: ['B'] },
+  });
+  check(editAll.indeterminate && !first.checked && second.checked, 'Existing membership is preserved');
+  click(editAll);
+  click(second);
+  click(submit());
+  check(saved?.join(',') === 'A,C', 'Save only the selected members');
+  const [empty] = render('empty', { agents: [] });
+  check(empty.disabled && !empty.checked && submit().disabled, 'No available members');
+  document.querySelector('output').textContent = 'PASS';
+</script>
