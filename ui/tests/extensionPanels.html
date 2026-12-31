@@ -7,6 +7,7 @@
   import { createElement, StrictMode } from 'react';
   import { flushSync } from 'react-dom';
   import { createRoot } from 'react-dom/client';
+  import { client } from '../src/capabilities';
   import { api } from '../src/api';
   import { RightPanel } from '../src/components/RightPanel';
   import { PanelEvents } from '../src/panelSessions';
@@ -24,10 +25,19 @@
   const items = ids.map(id => ({ id, generation: 'test', panelProtocol: 1 }));
   const events = new PanelEvents();
   const calls = [];
+  const petCalls = [];
+  let visible = false;
   const status = { workspace_id: 'a', running: true, recent_output: 'ready', shell: 'test', cwd: 'desk' };
   Object.assign(api, {
     panelRequest: async (id, { generation, workspaceId, roomId, method, args }) => {
       check(generation === 'test' && Array.isArray(args), 'panel request envelope');
+      if (id === 'desktop-pet') {
+        const [payload] = args;
+        petCalls.push(payload);
+        if (payload.action === 'show') visible = true;
+        if (payload.action === 'hide') visible = false;
+        return { visible };
+      }
       if (id === 'serial' && method === 'ports') return {
         serialPorts: [{ port_name: 'SIM1' }], monitorSupported: true,
         workspaces: [{ id: workspaceId, name: 'Desk' }], defaultBaudRate: 115200,
@@ -53,7 +63,7 @@
         .some(key => key in loaded[id]), id + ' exposes obsolete exports');
     }
     check(!('api' in globalThis.__airoomSdk), 'obsolete host API exposed');
-    const extensions = { items, loaded, events };
+    const extensions = { items, loaded, events, refresh: async () => {} };
     const project = { agents: [], rooms: [], pending_approvals: [], workspace: { id: 'a' } };
     const activity = { work: {}, unread: {}, project, statuses: {}, tasks: 0, errors: 0 };
     let seq = 0;
@@ -64,6 +74,11 @@
       flushSync(() => root.render(createElement(StrictMode, null, createElement(RightPanel, props))));
       await pause();
       check(!host.querySelector('[role=alert]'), id + ' ' + host.querySelector('[role=alert]')?.textContent);
+      if (id === 'desktop-pet' && loaded[id].workspaceExtension('en').sidebar === false) {
+        check(!host.querySelector('button[title="Desktop Pet"]'), 'pet still has a sidebar tab');
+        check(host.querySelector('[data-plugin="desktop-pet"]'), 'missing extension card');
+        return;
+      }
       check(host.querySelector('[aria-keyshortcuts][aria-pressed=true]')?.title === loaded[id].workspaceExtension('en').title, id);
     }
     await show('serial');
@@ -77,6 +92,32 @@
     await show('terminal');
     check(calls.length && calls.every(([id, room]) => id === 'a' && room === 'room'), 'terminal scope');
     for (const id of ids.slice(2)) await show(id);
+    if (loaded['desktop-pet'].workspaceExtension('en').sidebar === false) {
+      await show('desktop-pet');
+      const petButton = () => host.querySelector('[data-plugin="desktop-pet"] div button');
+      check(!petCalls.length && petButton()?.textContent === 'Open pet preview', 'remote pet');
+      petButton().click();
+      await pause();
+      check(host.querySelector('dialog[open] .kitten'), 'remote preview');
+      host.querySelector('dialog[open]').close();
+      client.nativeDialog = true;
+      await show('serial');
+      check(petCalls.some(p => p.action === 'restore'), 'resident restore');
+      await show('desktop-pet');
+      check(petButton()?.textContent === 'Show on desktop', 'missing launcher');
+      petButton().click();
+      await pause();
+      check(visible && petButton()?.textContent === 'Hide pet', 'show pet');
+      activity.work = { b: { pending_ids: [], agent_activity: [{ status: 'thinking' }] } };
+      await show('serial');
+      await new Promise(resolve => setTimeout(resolve, 180));
+      check(petCalls.some(p => p.action === 'sync' && p.mood === 'busy'), 'background sync');
+      await show('desktop-pet');
+      petButton().click();
+      await pause();
+      check(!visible && petButton()?.textContent === 'Show on desktop', 'hide pet');
+      client.nativeDialog = false;
+    }
     const groups = ['one', 'two', 'three'].map(id => ({ kind: 'group', id, name: 'Review', member_ids: [id] }));
     activity.project = { ...project, rooms: groups, agents: groups.map(({ id }) =>
       ({ id, name: id, role: 'Dev', dm_room_id: 'dm-' + id })),

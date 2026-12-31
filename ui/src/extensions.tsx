@@ -114,7 +114,7 @@ export async function loadPanel(item: PluginInfo): Promise<PanelModule> {
       for (const { code: lang } of SUPPORTED_LOCALES) {
         const info: WorkspaceExtension = panel.workspaceExtension(lang);
         const actions = info.messageActions ?? [];
-        if (['resident', 'activity', 'scroll', 'roomScoped', 'fullHeight'].some(key =>
+        if (['resident', 'sidebar', 'activity', 'scroll', 'roomScoped', 'fullHeight'].some(key =>
               key in info && typeof info[key as keyof WorkspaceExtension] !== 'boolean') ||
             (info.messageDecorations != null && typeof info.messageDecorations !== 'function') ||
             (info.promptContribution != null && typeof info.promptContribution !== 'function') ||
@@ -228,7 +228,11 @@ export function useExtensionState(ready: boolean) {
 }
 
 export type ExtensionState = ReturnType<typeof useExtensionState>;
-export function ExtensionCenter({ lang, state }: { lang: string; state: ExtensionState }) {
+export function ExtensionCenter({ lang, state, outlets }: {
+  lang: string;
+  state: ExtensionState;
+  outlets?: Map<string, React.RefObject<HTMLDivElement | null>>;
+}) {
   const tr = (zh: string, en: string) => (lang.startsWith('zh') ? zh : en);
   const { items, loaded, busy, error, sync } = state;
   const [revision, setRevision] = useState(0);
@@ -326,6 +330,7 @@ export function ExtensionCenter({ lang, state }: { lang: string; state: Extensio
               </span>
             </div>
             <p className="my-2 leading-relaxed text-slate-400">{info.description || description || id}</p>
+            {outlets?.has(id) && <div ref={outlets.get(id)} />}
             {incompatible && (
               <p className="mb-2 text-amber-300">
                 {tr('请卸载后重新安装支持面板 API 2 的插件。', 'Uninstall and reinstall a plugin that supports panel API 2.')}

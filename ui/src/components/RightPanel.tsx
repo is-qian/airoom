@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Blocks,
@@ -55,6 +56,21 @@ type SlotProps = {
   context: RightPanelProps; indicate: (id: string, on: boolean) => void;
 };
 
+// Keep the resident session mounted as its extension card opens and closes.
+function CardPanel({ outlet, active, children }: {
+  outlet: React.RefObject<HTMLDivElement | null>;
+  active: boolean;
+  children: React.ReactNode;
+}) {
+  const [container] = useState(() => document.createElement('div'));
+  React.useLayoutEffect(() => {
+    if (!active) return;
+    outlet.current?.appendChild(container);
+    return () => container.remove();
+  }, [outlet, active, container]);
+  return createPortal(children, container);
+}
+
 function PanelSlot({ id, generation, module, info, active, context, indicate }: SlotProps) {
   const { workspaceId, room, extensions, lang, workspacePath, requestedTab, activity } = context;
   const { panels, refresh } = React.useContext(WorkspacePanels);
@@ -107,7 +123,7 @@ export const RightPanel: React.FC<RightPanelProps> = (props) => {
     room, agents, onInsertProjectPath, onRoomUpdated, onSendDiffFeedback,
   } = props;
   const t = getT(lang);
-  const [panelMode, setPanelMode] = useState<RightPanelTab>('project');
+  const [tabMode, setPanelMode] = useState<RightPanelTab>('project');
   const lastTabSeqRef = useRef(0);
 
   useEffect(() => {
@@ -118,7 +134,6 @@ export const RightPanel: React.FC<RightPanelProps> = (props) => {
   }, [requestedTab]);
 
   const { loaded } = extensions;
-  const customId = panelMode.startsWith('extension:') ? panelMode.slice(10) : '';
   const [indicators, setIndicators] = useState<Record<string, boolean>>({});
   const indicate = React.useCallback((id: string, on: boolean) => {
     setIndicators(prev => !!prev[id] === on ? prev : { ...prev, [id]: on });
@@ -129,6 +144,10 @@ export const RightPanel: React.FC<RightPanelProps> = (props) => {
     const info = module.workspaceExtension?.(lang) ?? panelMetadata(item, lang);
     return [{ id: item.id, module, info, generation: item.generation }];
   }), [extensions.items, loaded, lang]);
+  const outlets = React.useMemo(() => new Map(slots.filter(({ info }) => info.sidebar === false)
+    .map(({ id }) => [id, React.createRef<HTMLDivElement>()])), [slots]);
+  const panelMode = tabMode.startsWith('extension:') && outlets.has(tabMode.slice(10)) ? 'extensions' : tabMode;
+  const customId = panelMode.startsWith('extension:') ? panelMode.slice(10) : '';
   const selected = slots.find(slot => slot.id === customId)?.info;
   useEffect(() => {
     if (!builtInTabs.includes(panelMode) && !loaded[customId]) setPanelMode('project');
@@ -139,7 +158,7 @@ export const RightPanel: React.FC<RightPanelProps> = (props) => {
   const tabs = [
     ['project', t.projectDirectory, FolderTree, 'text-blue-400'],
     ['changes', t.gitChangesTab, GitBranch, 'text-violet-400'],
-    ...slots.map(({ id, info }) =>
+    ...slots.filter(({ id }) => !outlets.has(id)).map(({ id, info }) =>
       [`extension:${id}`, info.title, info.Icon ?? Blocks, 'text-indigo-400'] as const),
     ['extensions', lang.startsWith('zh') ? '扩展' : 'Extensions', Blocks, 'text-indigo-400'],
   ] as const;
@@ -155,19 +174,21 @@ export const RightPanel: React.FC<RightPanelProps> = (props) => {
       style={{ width, display: collapsed ? 'none' : undefined }}
       className={`shrink-0 min-w-0 border-l border-slate-800/80 flex flex-col ${selected?.scroll ? 'overflow-y-auto' : 'overflow-hidden'}`}
     >
+      {!collapsed && panelMode === 'extensions' &&
+        <ExtensionCenter state={extensions} lang={lang} outlets={outlets} />}
       {slots.map(({ id, module, generation, info }) => {
-        const active = !collapsed && id === customId;
+        const outlet = outlets.get(id);
+        const active = !collapsed && (outlet ? panelMode === 'extensions' : id === customId);
         if (!active && !info.resident) return null;
         const key = JSON.stringify([id, generation, info.activity || info.workIntervalMs ? null : workspaceId,
           info.roomScoped && room?.id, info.roomScoped && room?.worktree_path,
           !info.resident && requestedTab?.tab === `extension:${id}` && requestedTab.seq]);
-        return <PanelBoundary key={key}>
+        const panel = <PanelBoundary key={key}>
           <PanelSlot {...{ id, generation, module, info, active, indicate }} context={props} />
         </PanelBoundary>;
+        return outlet ? <CardPanel key={key} outlet={outlet} active={active}>{panel}</CardPanel> : panel;
       })}
-      {collapsed || customId ? null : panelMode === 'extensions' ? (
-        <ExtensionCenter state={extensions} lang={lang} />
-      ) : panelMode === 'changes' && workspaceId ? (
+      {collapsed || customId || panelMode === 'extensions' ? null : panelMode === 'changes' && workspaceId ? (
         <GitChangesPanel
           lang={lang}
           workspaceId={workspaceId}
