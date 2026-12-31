@@ -2,11 +2,17 @@
 //! running local `airoom` / `airoom-server` daemon (`~/.airoom/run/daemon.sock`).
 
 use airoom_core::api::{ApiResponse, MAX_BODY_BYTES};
+use airoom_core::web::daemon::{
+    daemon_socket_path, inspect_daemon_lock, DaemonLockStatus,
+};
+#[cfg(target_os = "linux")]
+use airoom_core::web::daemon::{detect_current_systemd_unit, is_valid_airoom_systemd_unit};
 use anyhow::{ensure, Context, Result};
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tokio_util::sync::CancellationToken;
 
@@ -204,6 +210,159 @@ impl DaemonClient {
             .collect::<Vec<_>>();
         Ok(exts)
     }
+
+    pub(crate) async fn request_shutdown(&self) -> Result<(), String> {
+        let response = self
+            .rpc
+            .post("http://localhost/api/daemon/shutdown")
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to request daemon shutdown: {e}"))?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Daemon shutdown request returned HTTP {}",
+                response.status()
+            ))
+        }
+    }
+}
+
+/// Probe and attach to an already-running local daemon without ever attempting
+/// to acquire `daemon.lock`.
+pub(crate) async fn attach_existing_daemon(
+    global_dir: &Path,
+    timeout: Duration,
+) -> Result<Arc<DaemonClient>, String> {
+    let socket = daemon_socket_path(global_dir);
+    let client = Arc::new(
+        DaemonClient::new(socket)
+            .map_err(|e| format!("Failed to create daemon client: {e}"))?,
+    );
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(caps) = client.probe_capabilities().await {
+            let daemon_ver = caps["version"].as_str().unwrap_or("");
+            if daemon_ver != env!("CARGO_PKG_VERSION") {
+                eprintln!(
+                    "airoom: attached to backend daemon version '{daemon_ver}' (desktop version '{}')",
+                    env!("CARGO_PKG_VERSION")
+                );
+            }
+            return Ok(client);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "No responding local airoom daemon at '{}'",
+                daemon_socket_path(global_dir).display()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+}
+
+/// Shut down an attached backend daemon cleanly.
+///
+/// On Linux, when the daemon is managed by a user `airoom*.service` systemd
+/// unit, stops that unit via `systemctl --user stop` so systemd never restarts
+/// it and tears down the full cgroup. Falls back to `POST /api/daemon/shutdown`
+/// and waits briefly for `daemon.lock` to clear.
+pub(crate) async fn shutdown_attached_daemon(client: &DaemonClient, global_dir: &Path) {
+    let status = match inspect_daemon_lock(global_dir) {
+        Ok(DaemonLockStatus::Free) => return,
+        Ok(status) => status,
+        Err(_) => DaemonLockStatus::Held(None),
+    };
+
+    #[cfg(target_os = "linux")]
+    if let DaemonLockStatus::Held(Some(info)) = &status {
+        if let Some(unit) = info
+            .systemd_unit
+            .as_deref()
+            .filter(|u| is_valid_airoom_systemd_unit(u))
+        {
+            // When the desktop shell itself runs under a systemd unit (e.g.
+            // airoom-tray.service with PartOf= + After=airoom-server.service),
+            // use --no-block so stopping the server unit does not deadlock
+            // waiting for this tray process to exit first.
+            let no_block = detect_current_systemd_unit().is_some();
+            if stop_systemd_unit(unit, no_block).await {
+                if !no_block {
+                    wait_daemon_lock_free(global_dir, Duration::from_secs(3)).await;
+                }
+                return;
+            }
+        }
+    }
+
+    let _ = status;
+    let _ = client.request_shutdown().await;
+    wait_daemon_lock_free(global_dir, Duration::from_secs(5)).await;
+}
+
+async fn wait_daemon_lock_free(global_dir: &Path, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if matches!(inspect_daemon_lock(global_dir), Ok(DaemonLockStatus::Free)) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn stop_systemd_unit(unit: &str, no_block: bool) -> bool {
+    let mut cmd = tokio::process::Command::new("systemctl");
+    cmd.args(["--user", "stop"]);
+    if no_block {
+        cmd.arg("--no-block");
+    }
+    cmd.args(["--", unit]);
+    let timeout = if no_block {
+        Duration::from_secs(5)
+    } else {
+        Duration::from_secs(15)
+    };
+    matches!(
+        tokio::time::timeout(timeout, cmd.status()).await,
+        Ok(Ok(st)) if st.success()
+    )
+}
+
+/// Check whether `airoom-server.service` is installed in the current HOME and
+/// enabled in `systemd --user`.
+#[cfg(target_os = "linux")]
+pub(crate) async fn is_systemd_server_enabled(global_dir: &Path) -> bool {
+    let Some(home) = global_dir.parent() else {
+        return false;
+    };
+    if !home
+        .join(".config/systemd/user/airoom-server.service")
+        .is_file()
+    {
+        return false;
+    }
+    let mut cmd = tokio::process::Command::new("systemctl");
+    cmd.args(["--user", "is-enabled", "--quiet", "airoom-server.service"]);
+    matches!(
+        tokio::time::timeout(Duration::from_secs(3), cmd.status()).await,
+        Ok(Ok(st)) if st.success()
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn start_systemd_server_service() -> bool {
+    let mut cmd = tokio::process::Command::new("systemctl");
+    cmd.args(["--user", "start", "airoom-server.service"]);
+    matches!(
+        tokio::time::timeout(Duration::from_secs(12), cmd.status()).await,
+        Ok(Ok(st)) if st.success()
+    )
 }
 
 fn extract_error(reply: &ApiResponse) -> String {
@@ -307,5 +466,61 @@ mod tests {
         assert_eq!(list.status, 200);
         assert!(list.body.as_array().unwrap().iter().any(|w| w["id"] == ws_id));
         host2.stop_and_release().await;
+    }
+
+    #[tokio::test]
+    async fn attach_only_never_creates_lock_and_shutdown_handles_live_and_free_daemon() {
+        use airoom_core::web::daemon::{daemon_lock_path, inspect_daemon_lock, DaemonLockStatus};
+
+        let global = tempfile::tempdir().unwrap();
+        let err = attach_existing_daemon(global.path(), Duration::from_millis(150)).await;
+        assert!(err.is_err());
+        assert!(!daemon_lock_path(global.path()).exists());
+
+        // Calling shutdown when daemon is already gone returns immediately.
+        let dummy = DaemonClient::new(daemon_socket_path(global.path())).unwrap();
+        shutdown_attached_daemon(&dummy, global.path()).await;
+        assert!(matches!(
+            inspect_daemon_lock(global.path()).unwrap(),
+            DaemonLockStatus::Free
+        ));
+
+        // Calling shutdown against a live DaemonHost invokes its shutdown handler
+        // and waits until daemon.lock is released.
+        let store = ConfigStore::with_global_dir(global.path().to_path_buf()).unwrap();
+        let runtime = Arc::new(AppRuntime::with_config_store(store).unwrap());
+        let LockAttempt::Acquired(lock) =
+            try_acquire_daemon_lock(global.path(), "airoom-server", "serve").unwrap()
+        else {
+            panic!("expected lock");
+        };
+        let host = Arc::new(
+            DaemonHost::start(lock, Arc::clone(&runtime), None, None, None).unwrap(),
+        );
+        let notify = Arc::new(tokio::sync::Notify::new());
+        {
+            let notify = Arc::clone(&notify);
+            runtime.set_shutdown_handler(Arc::new(move || {
+                notify.notify_one();
+            }));
+        }
+        let host_bg = Arc::clone(&host);
+        let rt_bg = Arc::clone(&runtime);
+        let stopper = tokio::spawn(async move {
+            notify.notified().await;
+            host_bg.stop_accepting().await;
+            rt_bg.shutdown_graceful().await;
+            host_bg.stop_and_release().await;
+        });
+
+        let client = attach_existing_daemon(global.path(), Duration::from_secs(2))
+            .await
+            .unwrap();
+        shutdown_attached_daemon(&client, global.path()).await;
+        stopper.await.unwrap();
+        assert!(matches!(
+            inspect_daemon_lock(global.path()).unwrap(),
+            DaemonLockStatus::Free
+        ));
     }
 }

@@ -40,6 +40,7 @@ pub struct AppRuntime {
     event_tx: broadcast::Sender<RuntimeEvent>,
     binary_kind: String,
     restart_handler: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
+    shutdown_handler: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl AppRuntime {
@@ -63,6 +64,7 @@ impl AppRuntime {
             event_tx,
             binary_kind: detected_kind,
             restart_handler: RwLock::new(None),
+            shutdown_handler: RwLock::new(None),
         };
         Ok(runtime)
     }
@@ -140,6 +142,60 @@ impl AppRuntime {
         } else {
             false
         }
+    }
+
+    pub fn set_shutdown_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut guard) = self.shutdown_handler.write() {
+            *guard = Some(handler);
+        }
+    }
+
+    pub fn request_shutdown(&self) -> bool {
+        let handler = self
+            .shutdown_handler
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone());
+        if let Some(cb) = handler {
+            cb();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Cancel Feishu connectors and all active workspace orchestration without
+    /// waiting on plugin teardown.
+    pub fn cancel_background_work(&self) {
+        if let Ok(mut bots) = self.feishu_bots.write() {
+            bots.shutdown();
+        }
+        let loaded: Vec<_> = self
+            .workspaces
+            .iter()
+            .map(|ws| Arc::clone(ws.value()))
+            .collect();
+        for ws in loaded {
+            ws.orchestrator.cancel_all();
+        }
+    }
+
+    /// Synchronously stop connectors, in-flight tasks, and all plugin workers.
+    pub fn shutdown(&self) {
+        self.cancel_background_work();
+        self.plugins.shutdown();
+        self.workspaces.clear();
+    }
+
+    /// Gracefully stop connectors, cancel active agent/BMAD turns (giving CLI
+    /// children a brief window to unwind and be killed on drop), then tear
+    /// down all plugin workers off the async runtime.
+    pub async fn shutdown_graceful(&self) {
+        self.cancel_background_work();
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let plugins = self.plugins.clone();
+        let _ = tokio::task::spawn_blocking(move || plugins.shutdown()).await;
+        self.workspaces.clear();
     }
 
     fn resolve_update_config(

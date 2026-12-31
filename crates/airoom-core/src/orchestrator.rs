@@ -132,6 +132,48 @@ impl RoomOrchestrator {
         stopped
     }
 
+    pub fn cancel_all(&self) {
+        let bmad_ids: Vec<String> = self
+            .bmad_cancels
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect();
+        for id in bmad_ids {
+            if let Some((_, tok)) = self.bmad_cancels.remove(&id) {
+                tok.cancel();
+            }
+        }
+        let room_ids: Vec<String> = self
+            .active_cancels
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect();
+        for rid in room_ids {
+            if let Some((_, tok)) = self.active_cancels.remove(&rid) {
+                tok.cancel();
+            }
+        }
+        let trace_ids: Vec<String> = self
+            .trace_cancels
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect();
+        for tid in trace_ids {
+            if let Some((_, (_, _, tok))) = self.trace_cancels.remove(&tid) {
+                tok.cancel();
+            }
+            let _ = self.db.mark_trace_canceled(&tid);
+        }
+        let approval_ids: Vec<String> = self
+            .pending_interactions
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect();
+        for aid in approval_ids {
+            let _ = self.resolve_interaction(&aid, false, None);
+        }
+    }
+
     pub(crate) fn active_work(&self) -> Result<Option<crate::models::ActiveWork>> {
         // Avoid opening a database transaction for every idle project.
         if self.trace_cancels.is_empty() && self.pending_interactions.is_empty() {

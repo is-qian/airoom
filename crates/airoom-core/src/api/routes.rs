@@ -808,6 +808,15 @@ pub(super) async fn route(ctx: &ApiContext, req: &ApiRequest<'_>) -> Result<(u16
             });
             Ok((200, json!({ "restarting": true })))
         }
+        ("POST", [a, b, c]) if a == "api" && b == "daemon" && c == "shutdown" => {
+            ctx.origin.require_local()?;
+            let rt_clone = Arc::clone(runtime);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                let _ = rt_clone.request_shutdown();
+            });
+            Ok((200, json!({ "shutting_down": true })))
+        }
         ("GET", [a, b, c]) if a == "api" && b == "fs" && c == "list" => {
             let target = query
                 .get("path")

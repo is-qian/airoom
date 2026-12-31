@@ -1,0 +1,17 @@
+[Unit]
+Description=airoom system tray
+After=graphical-session.target airoom-server.service
+PartOf=graphical-session.target airoom-server.service
+ConditionPathExists=%h/.local/bin/airoom
+
+[Service]
+Type=simple
+ExecCondition=/usr/bin/systemctl --user is-active --quiet graphical-session.target
+ExecCondition=/usr/bin/systemctl --user is-active --quiet airoom-server.service
+ExecCondition=/bin/sh -c 'test -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}"'
+ExecStart=%h/.local/bin/airoom --tray --attach-only
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

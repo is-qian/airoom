@@ -27,6 +27,17 @@ pub struct DaemonInfo {
     pub binary: String,
     pub version: String,
     pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub systemd_unit: Option<String>,
+}
+
+/// Non-intrusive inspection result for `<global_dir>/run/daemon.lock`.
+#[derive(Debug, Clone)]
+pub enum DaemonLockStatus {
+    /// No live process currently holds `daemon.lock`.
+    Free,
+    /// Another live process currently holds `daemon.lock`.
+    Held(Option<DaemonInfo>),
 }
 
 /// Result of attempting to become the single backend owner for a `global_dir`.
@@ -110,6 +121,7 @@ pub fn try_acquire_daemon_lock(
                 binary: binary.to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 mode: mode.to_string(),
+                systemd_unit: detect_current_systemd_unit(),
             };
             let _ = file.set_len(0);
             let _ = file.seek(SeekFrom::Start(0));
@@ -145,6 +157,108 @@ pub fn try_acquire_ssh_lock(global_dir: &Path) -> Result<Option<File>> {
         Ok(()) => Ok(Some(lock)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Check whether `<global_dir>/run/daemon.lock` is currently held by a live
+/// backend without creating or modifying the lock file.
+pub fn inspect_daemon_lock(global_dir: &Path) -> Result<DaemonLockStatus> {
+    let lock_path = daemon_lock_path(global_dir);
+    let mut file = match File::options().read(true).write(true).open(&lock_path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DaemonLockStatus::Free),
+        Err(e) => return Err(e.into()),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(DaemonLockStatus::Free),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Ok(DaemonLockStatus::Held(read_daemon_info(&mut file)))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Strict whitelist for user systemd service names that airoom is allowed to
+/// record and stop.
+pub fn is_valid_airoom_systemd_unit(unit: &str) -> bool {
+    !unit.is_empty()
+        && unit.len() <= 128
+        && unit.starts_with("airoom")
+        && unit.ends_with(".service")
+        && !unit.contains("..")
+        && unit
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_systemd_unit_from_cgroup(cgroup: &str) -> Option<String> {
+    for line in cgroup.lines() {
+        let (_, rest) = line.split_once(':')?;
+        let (_, path) = rest.split_once(':')?;
+        let trimmed = path.trim();
+        let Some(user_pos) = trimmed.find("/user@") else {
+            continue;
+        };
+        let after_user = &trimmed[user_pos + 1..];
+        if !after_user.contains(".service/") {
+            continue;
+        }
+        let segment = trimmed.rsplit('/').next()?;
+        if is_valid_airoom_systemd_unit(segment) {
+            return Some(segment.to_string());
+        }
+    }
+    None
+}
+
+/// Detect whether the current process is directly managed by a Linux user
+/// `airoom*.service` systemd unit.
+pub fn detect_current_systemd_unit() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("INVOCATION_ID").is_none_or(|v| v.is_empty()) {
+            return None;
+        }
+        let raw = fs::read_to_string("/proc/self/cgroup").ok()?;
+        parse_systemd_unit_from_cgroup(&raw)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Best-effort `sd_notify` implementation with zero external dependencies.
+/// Safe to call outside systemd (no-op when `NOTIFY_SOCKET` is unset).
+pub fn notify_systemd(state: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::net::{SocketAddr, UnixDatagram};
+
+        let Some(raw) = std::env::var_os("NOTIFY_SOCKET") else {
+            return;
+        };
+        let bytes = raw.as_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let Ok(sock) = UnixDatagram::unbound() else {
+            return;
+        };
+        if bytes[0] == b'@' {
+            if let Ok(addr) = SocketAddr::from_abstract_name(&bytes[1..]) {
+                let _ = sock.send_to_addr(state.as_bytes(), &addr);
+            }
+        } else {
+            let _ = sock.send_to(state.as_bytes(), Path::new(&raw));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = state;
     }
 }
 
@@ -332,9 +446,9 @@ impl DaemonHost {
         self.ssh_socket.as_deref()
     }
 
-    /// Stop accept loops, unlink owned sockets, and release locks before
-    /// shutdown or exec-based restart.
-    pub async fn stop_and_release(&self) {
+    /// Stop accept loops and active SSE streams while keeping the sockets and
+    /// lock files in place until runtime teardown finishes.
+    pub async fn stop_accepting(&self) {
         self.cancel.cancel();
         let handles: Vec<_> = {
             let mut guard = self.tasks.lock().await;
@@ -343,6 +457,12 @@ impl DaemonHost {
         for handle in handles {
             let _ = handle.await;
         }
+    }
+
+    /// Stop accept loops, unlink owned sockets, and release locks before
+    /// shutdown or exec-based restart.
+    pub async fn stop_and_release(&self) {
+        self.stop_accepting().await;
         self.unlink_and_unlock();
     }
 
@@ -367,5 +487,82 @@ impl DaemonHost {
 impl Drop for DaemonHost {
     fn drop(&mut self) {
         self.release_sync();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_only_airoom_user_systemd_units_from_cgroup() {
+        assert_eq!(
+            parse_systemd_unit_from_cgroup(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/airoom-server.service\n"
+            ),
+            Some("airoom-server.service".to_string())
+        );
+        assert_eq!(
+            parse_systemd_unit_from_cgroup(
+                "0::/user.slice/user-1000.slice/user@1000.service/airoom-tray.service\n"
+            ),
+            Some("airoom-tray.service".to_string())
+        );
+        // Must ignore non-airoom services, desktop scopes, and system services.
+        assert_eq!(
+            parse_systemd_unit_from_cgroup(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/gnome-terminal-server.service\n"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_systemd_unit_from_cgroup(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-dev.airoom.desktop-1234.scope\n"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_systemd_unit_from_cgroup("0::/system.slice/airoom-server.service\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn validates_airoom_systemd_unit_whitelist() {
+        assert!(is_valid_airoom_systemd_unit("airoom-server.service"));
+        assert!(is_valid_airoom_systemd_unit("airoom@work.service"));
+        assert!(!is_valid_airoom_systemd_unit("sshd.service"));
+        assert!(!is_valid_airoom_systemd_unit("airoom-server"));
+        assert!(!is_valid_airoom_systemd_unit("airoom/../bad.service"));
+        assert!(!is_valid_airoom_systemd_unit("airoom;rm.service"));
+    }
+
+    #[test]
+    fn inspect_daemon_lock_reports_free_and_held_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            inspect_daemon_lock(dir.path()).unwrap(),
+            DaemonLockStatus::Free
+        ));
+        assert!(!daemon_lock_path(dir.path()).exists());
+
+        let LockAttempt::Acquired(lock) =
+            try_acquire_daemon_lock(dir.path(), "airoom-server", "serve").unwrap()
+        else {
+            panic!("expected lock");
+        };
+        match inspect_daemon_lock(dir.path()).unwrap() {
+            DaemonLockStatus::Held(Some(info)) => {
+                assert_eq!(info.pid, std::process::id());
+                assert_eq!(info.binary, "airoom-server");
+                assert_eq!(info.mode, "serve");
+            }
+            other => panic!("expected Held, got {other:?}"),
+        }
+        drop(lock);
+        assert!(matches!(
+            inspect_daemon_lock(dir.path()).unwrap(),
+            DaemonLockStatus::Free
+        ));
     }
 }

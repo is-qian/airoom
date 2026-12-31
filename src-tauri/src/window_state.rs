@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{LogicalSize, PhysicalPosition, WebviewWindow, WindowEvent};
 
@@ -88,7 +88,7 @@ fn clamp_size_to_monitor(win: &WebviewWindow, width: f64, height: f64) -> (f64, 
 }
 
 fn capture_window_state(win: &WebviewWindow, state: &mut WindowState) -> bool {
-    if win.is_minimized().unwrap_or(false) {
+    if !win.is_visible().unwrap_or(true) || win.is_minimized().unwrap_or(false) {
         return false;
     }
     let is_max = win.is_maximized().unwrap_or(false);
@@ -112,7 +112,15 @@ fn capture_window_state(win: &WebviewWindow, state: &mut WindowState) -> bool {
 }
 
 /// Restore persisted window geometry/maximized state and track future changes.
-pub fn init_window_persistence(win: &WebviewWindow, path: PathBuf) {
+///
+/// When `start_hidden` is true (`--tray`), the window stays hidden and the
+/// returned flag indicates whether it should be maximized the first time it is
+/// shown.
+pub fn init_window_persistence(
+    win: &WebviewWindow,
+    path: PathBuf,
+    start_hidden: bool,
+) -> Arc<AtomicBool> {
     let initial = load_window_state(&path).unwrap_or_default();
 
     let (w, h) = clamp_size_to_monitor(win, initial.width, initial.height);
@@ -122,9 +130,16 @@ pub fn init_window_persistence(win: &WebviewWindow, path: PathBuf) {
             let _ = win.set_position(PhysicalPosition::new(x, y));
         }
     }
-    if initial.maximized {
-        let _ = win.maximize();
-    }
+    let pending_maximize = if start_hidden {
+        Arc::new(AtomicBool::new(initial.maximized))
+    } else {
+        if initial.maximized {
+            let _ = win.maximize();
+        }
+        let _ = win.show();
+        let _ = win.set_focus();
+        Arc::new(AtomicBool::new(false))
+    };
 
     let state = Arc::new(Mutex::new(WindowState {
         width: w,
@@ -159,10 +174,13 @@ pub fn init_window_persistence(win: &WebviewWindow, path: PathBuf) {
         }
         WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
             if let Ok(mut guard) = state.lock() {
-                let _ = capture_window_state(&win_for_events, &mut guard);
-                save_window_state(&path, &guard);
+                if capture_window_state(&win_for_events, &mut guard) {
+                    save_window_state(&path, &guard);
+                }
             }
         }
         _ => {}
     });
+
+    pending_maximize
 }

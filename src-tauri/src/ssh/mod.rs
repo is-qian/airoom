@@ -42,6 +42,22 @@ impl Sessions {
             session.closed.cancel();
         }
     }
+
+    pub fn close_all(&self) {
+        if let Some(pending) = self.pending.lock().unwrap().take() {
+            pending.cancel();
+        }
+        let sessions: Vec<_> = self
+            .windows
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, s)| s)
+            .collect();
+        for session in sessions {
+            session.closed.cancel();
+        }
+    }
 }
 
 #[tauri::command]

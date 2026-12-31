@@ -24,7 +24,10 @@ use std::collections::BTreeSet;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 use tokio::sync::broadcast;
 
@@ -141,6 +144,7 @@ struct Inner {
     root: PathBuf,
     events: broadcast::Sender<RuntimeEvent>,
     slots: dashmap::DashMap<String, Slot>,
+    shutting_down: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -151,12 +155,16 @@ impl PluginHost {
             root: root.into(),
             events,
             slots: Default::default(),
+            shutting_down: AtomicBool::new(false),
         }));
         let weak = Arc::downgrade(&host.0);
         // A desktop and a headless server can share the same extension directory.
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
             let Some(inner) = weak.upgrade() else { break };
+            if inner.shutting_down.load(Ordering::SeqCst) {
+                break;
+            }
             for entry in inner.slots.iter() {
                 let (id, slot) = entry.pair();
                 if let Ok(mut guard) = slot.try_lock() {
@@ -169,6 +177,52 @@ impl PluginHost {
             }
         });
         host
+    }
+
+    /// Stop all active plugin workers and prevent new ones from starting.
+    pub fn shutdown(&self) {
+        self.0.shutting_down.store(true, Ordering::SeqCst);
+        let slots: Vec<Slot> = self
+            .0
+            .slots
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect();
+        let mut pending = Vec::new();
+        for slot in slots {
+            let busy = match slot.try_lock() {
+                Ok(mut guard) => {
+                    guard.take();
+                    false
+                }
+                Err(std::sync::TryLockError::WouldBlock) => true,
+                Err(std::sync::TryLockError::Poisoned(mut err)) => {
+                    err.get_mut().take();
+                    false
+                }
+            };
+            if busy {
+                pending.push(slot);
+            }
+        }
+        if !pending.is_empty() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while !pending.is_empty() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                pending.retain(|slot| match slot.try_lock() {
+                    Ok(mut guard) => {
+                        guard.take();
+                        false
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => true,
+                    Err(std::sync::TryLockError::Poisoned(mut err)) => {
+                        err.get_mut().take();
+                        false
+                    }
+                });
+            }
+        }
+        self.0.slots.clear();
     }
     fn slot(&self, id: &str) -> Result<Slot> {
         if !valid_id(id) {
@@ -272,6 +326,9 @@ impl PluginHost {
     ) -> Result<Value> {
         if !valid_id(id) {
             return Err(invalid("Invalid plugin id"));
+        }
+        if self.0.shutting_down.load(Ordering::SeqCst) {
+            return Err(invalid("Runtime is shutting down"));
         }
         let root = self.0.root.join("plugins");
         let target = root.join(id);
@@ -423,6 +480,9 @@ impl PluginHost {
         method: &str,
         params: Value,
     ) -> Result<T> {
+        if self.0.shutting_down.load(Ordering::SeqCst) {
+            return Err(invalid("Runtime is shutting down"));
+        }
         let handle = self.slot(id)?;
         let mut slot = handle
             .lock()

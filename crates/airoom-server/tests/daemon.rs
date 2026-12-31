@@ -269,3 +269,89 @@ fn single_daemon_unifies_serve_local_and_ssh_and_blocks_duplicate_servers() {
         .iter()
         .any(|w| w["id"].as_str() == Some(ws_id.as_str())));
 }
+
+#[test]
+fn daemon_shutdown_api_exits_cleanly_with_zero_and_notifies_systemd() {
+    use airoom_core::web::daemon::{inspect_daemon_lock, DaemonLockStatus};
+    use std::os::unix::net::UnixDatagram;
+
+    let home = tempfile::tempdir().unwrap();
+    let global_dir = home.path().join(".airoom");
+    let daemon_sock = global_dir.join("run/daemon.sock");
+    let ssh_sock = global_dir.join("ssh/server.sock");
+    let notify_sock_path = home.path().join("notify.sock");
+    let notify_sock = UnixDatagram::bind(&notify_sock_path).unwrap();
+    notify_sock
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+
+    // Launch with DISPLAY and WAYLAND_DISPLAY stripped to simulate a headless
+    // or pre-login system, and attach a mock NOTIFY_SOCKET.
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_airoom-server"))
+            .env("HOME", home.path())
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env("NOTIFY_SOCKET", &notify_sock_path)
+            .current_dir(home.path())
+            .args(["--listen", "127.0.0.1:0", "--token", "tok-stop"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut buf = [0u8; 128];
+        let n = notify_sock.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"READY=1");
+    }
+
+    wait_until(|| UnixStream::connect(&daemon_sock).is_ok() && UnixStream::connect(&ssh_sock).is_ok());
+
+    let (status, remote) = unix_request(&daemon_sock, "GET", "/api/remote-access", None);
+    assert_eq!(status, 200);
+    let tcp_addr = remote["bind_addr"].as_str().unwrap().to_string();
+
+    // Remote and SSH callers are denied daemon shutdown.
+    assert_eq!(
+        tcp_request(&tcp_addr, "tok-stop", "POST", "/api/daemon/shutdown", None).0,
+        403
+    );
+    assert_eq!(
+        unix_request(&ssh_sock, "POST", "/api/daemon/shutdown", None).0,
+        403
+    );
+
+    // Local daemon socket triggers graceful shutdown with exit code 0.
+    let (status, body) = unix_request(&daemon_sock, "POST", "/api/daemon/shutdown", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["shutting_down"], true);
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut buf = [0u8; 128];
+        let n = notify_sock.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"STOPPING=1");
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let exit_status = loop {
+        if let Some(st) = server.0.try_wait().unwrap() {
+            break st;
+        }
+        assert!(Instant::now() < deadline, "airoom-server did not exit in time");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert!(
+        exit_status.success(),
+        "graceful shutdown must exit 0 so Restart=on-failure does not respawn it: {exit_status}"
+    );
+    assert!(!daemon_sock.exists());
+    assert!(!ssh_sock.exists());
+    assert!(matches!(
+        inspect_daemon_lock(&global_dir).unwrap(),
+        DaemonLockStatus::Free
+    ));
+}

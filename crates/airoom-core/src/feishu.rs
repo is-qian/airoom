@@ -242,6 +242,7 @@ pub(crate) struct FeishuBots {
     managers: Vec<Arc<FeishuManager>>,
     runtime: Option<Weak<AppRuntime>>,
     reactor: Option<tokio::runtime::Handle>,
+    shutting_down: bool,
 }
 
 impl FeishuBots {
@@ -256,6 +257,7 @@ impl FeishuBots {
                 .collect(),
             runtime: None,
             reactor: None,
+            shutting_down: false,
         }
     }
 
@@ -285,13 +287,25 @@ impl FeishuBots {
     }
 
     pub fn start(&mut self, rt: &Arc<AppRuntime>) {
-        if self.runtime.is_some() {
+        if self.shutting_down || self.runtime.is_some() {
             return;
         }
         self.runtime = Some(Arc::downgrade(rt));
         self.reactor = tokio::runtime::Handle::try_current().ok();
         for mgr in &self.managers {
             self.spawn(mgr);
+        }
+    }
+
+    pub fn shutdown(&mut self) {
+        self.shutting_down = true;
+        self.runtime = None;
+        self.reactor = None;
+        for mgr in &self.managers {
+            mgr.cancel.cancel();
+            if let Ok(mut st) = mgr.status.write() {
+                st.connected = false;
+            }
         }
     }
 
@@ -321,6 +335,9 @@ impl FeishuBots {
     }
 
     pub fn reconcile(&mut self, rt: &AppRuntime, cfg: &GlobalConfig) {
+        if self.shutting_down {
+            return;
+        }
         self.revision = cfg.feishu_bindings_revision;
         let mut previous = std::mem::take(&mut self.managers);
         let mut added = Vec::new();

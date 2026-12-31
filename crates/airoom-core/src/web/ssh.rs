@@ -63,13 +63,19 @@ fn run_ssh_daemon(daemon_lock: daemon::DaemonLock, assets: AssetLookup) -> Resul
 
     let runtime = Arc::new(AppRuntime::new()?.with_binary_kind("airoom-server"));
     let restart_flag = Arc::new(AtomicBool::new(false));
-    let restart_notify = Arc::new(Notify::new());
+    let shutdown_notify = Arc::new(Notify::new());
     {
         let flag = Arc::clone(&restart_flag);
-        let notify = Arc::clone(&restart_notify);
+        let notify = Arc::clone(&shutdown_notify);
         runtime.set_restart_handler(Arc::new(move || {
             flag.store(true, Ordering::SeqCst);
-            notify.notify_waiters();
+            notify.notify_one();
+        }));
+    }
+    {
+        let notify = Arc::clone(&shutdown_notify);
+        runtime.set_shutdown_handler(Arc::new(move || {
+            notify.notify_one();
         }));
     }
 
@@ -87,13 +93,17 @@ fn run_ssh_daemon(daemon_lock: daemon::DaemonLock, assets: AssetLookup) -> Resul
             Some(Arc::clone(&remote)),
             Some(ssh_lock),
         )?;
+        daemon::notify_systemd("READY=1");
 
         tokio::select! {
             _ = wait_for_shutdown_signal() => {}
-            _ = restart_notify.notified() => {}
+            _ = shutdown_notify.notified() => {}
         }
 
+        daemon::notify_systemd("STOPPING=1");
         remote.stop().await;
+        daemon_host.stop_accepting().await;
+        runtime.shutdown_graceful().await;
         daemon_host.stop_and_release().await;
         Ok::<(), AiRoomError>(())
     })?;

@@ -338,3 +338,40 @@ async fn daemon_host_serves_local_ssh_and_remote_from_one_runtime() {
         LockAttempt::Acquired(_)
     ));
 }
+
+#[tokio::test]
+async fn daemon_shutdown_requires_local_origin_and_invokes_handler() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+
+    let host = host();
+    let called = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(Notify::new());
+    {
+        let called = Arc::clone(&called);
+        let notify = Arc::clone(&notify);
+        host.runtime.set_shutdown_handler(Arc::new(move || {
+            called.store(true, Ordering::SeqCst);
+            notify.notify_one();
+        }));
+    }
+
+    for origin in [Origin::Remote, Origin::Ssh] {
+        let (status, body) = host
+            .call(origin, "POST", "/api/daemon/shutdown", None)
+            .await;
+        assert_eq!((status, code(&body)), (403, "permission"), "{origin:?}");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!called.load(Ordering::SeqCst));
+
+    let (status, body) = host
+        .call(Origin::Local, "POST", "/api/daemon/shutdown", None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["shutting_down"], true);
+    tokio::time::timeout(std::time::Duration::from_secs(2), notify.notified())
+        .await
+        .expect("shutdown handler should be invoked");
+    assert!(called.load(Ordering::SeqCst));
+}

@@ -160,13 +160,19 @@ pub fn run_headless_serve(
 
     let runtime = Arc::new(AppRuntime::new()?.with_binary_kind(binary_kind));
     let restart_flag = Arc::new(AtomicBool::new(false));
-    let restart_notify = Arc::new(Notify::new());
+    let shutdown_notify = Arc::new(Notify::new());
     {
         let flag = Arc::clone(&restart_flag);
-        let notify = Arc::clone(&restart_notify);
+        let notify = Arc::clone(&shutdown_notify);
         runtime.set_restart_handler(Arc::new(move || {
             flag.store(true, Ordering::SeqCst);
-            notify.notify_waiters();
+            notify.notify_one();
+        }));
+    }
+    {
+        let notify = Arc::clone(&shutdown_notify);
+        runtime.set_shutdown_handler(Arc::new(move || {
+            notify.notify_one();
         }));
     }
 
@@ -219,12 +225,19 @@ pub fn run_headless_serve(
         #[cfg(unix)]
         println!("  Daemon: {}", daemon_host.local_socket_path().display());
         println!("Press Ctrl+C to stop.");
+        #[cfg(unix)]
+        daemon::notify_systemd("READY=1");
 
         tokio::select! {
             _ = wait_for_shutdown_signal() => {}
-            _ = restart_notify.notified() => {}
+            _ = shutdown_notify.notified() => {}
         }
+        #[cfg(unix)]
+        daemon::notify_systemd("STOPPING=1");
         remote.stop().await;
+        #[cfg(unix)]
+        daemon_host.stop_accepting().await;
+        runtime.shutdown_graceful().await;
         #[cfg(unix)]
         daemon_host.stop_and_release().await;
         Ok::<(), AiRoomError>(())

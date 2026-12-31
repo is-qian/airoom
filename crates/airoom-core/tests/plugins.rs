@@ -348,6 +348,122 @@ async fn independent_workspace_panel_uses_the_shared_transport_and_releases_reso
     server.stop_and_wait().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn runtime_shutdown_terminates_active_plugin_worker() {
+    use airoom_core::{config::ConfigStore, media::encode_base64, runtime::AppRuntime};
+    use sha2::{Digest, Sha256};
+
+    let config = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let rt = AppRuntime::with_config_store(
+        ConfigStore::with_global_dir(config.path().into()).unwrap(),
+    )
+    .unwrap();
+    let ws_id = rt.open_workspace(project.path()).unwrap().workspace.id;
+
+    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("python3"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let script = r#"
+import os, sys, json
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg['method'] == 'hello':
+        res = dict(api=1, id='pidprobe')
+    elif msg['method'] == 'pid':
+        res = os.getpid()
+    else:
+        res = None
+    print(json.dumps(dict(jsonrpc='2.0', id=msg['id'], result=res)), flush=True)
+"#;
+    let program = format!("#!{}\n{script}", python.display());
+    let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let mut meta = json!({
+        "id": "pidprobe",
+        "version": "1.0.0",
+        "api": 1,
+        "panelApi": 2,
+        "packageAssets": [],
+        "platform": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+        "sha256": {},
+        "host": { "scope": "workspace", "methods": { "pid": [] } }
+    });
+    let mut append = |file: &str, bytes: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o700);
+        header.set_cksum();
+        archive
+            .append_data(&mut header, format!("pidprobe/{file}"), bytes)
+            .unwrap();
+    };
+    for (name, data) in [
+        ("airoom-plugin-pidprobe", program.as_bytes()),
+        ("panel.js", b"export function Panel() {}" as &[u8]),
+    ] {
+        meta["sha256"][name] = json!(format!("{:x}", Sha256::digest(data)));
+        append(name, data);
+    }
+    append("plugin.json", meta.to_string().as_bytes());
+    let bytes = encode_base64(&archive.into_inner().unwrap().finish().unwrap());
+    let host = rt.plugins();
+    let offer = host
+        .dispatch("pidprobe".into(), "inspect".into(), Some(bytes.clone()))
+        .await
+        .unwrap();
+    let installed = host
+        .dispatch(
+            "pidprobe".into(),
+            "confirm-install".into(),
+            Some(json!({ "offer": offer, "archive": bytes }).to_string()),
+        )
+        .await
+        .unwrap();
+    let generation = installed[0]["generation"].as_str().unwrap().to_string();
+
+    let pid_val = rt
+        .panel_request(
+            "pidprobe",
+            serde_json::from_value(json!({
+                "workspaceId": ws_id,
+                "generation": generation,
+                "method": "pid",
+                "args": []
+            }))
+            .unwrap(),
+            true,
+        )
+        .await
+        .unwrap();
+    let child_pid = pid_val.as_i64().unwrap() as i32;
+    assert!(child_pid > 1);
+    assert_eq!(unsafe { libc::kill(child_pid, 0) }, 0);
+
+    rt.shutdown_graceful().await;
+
+    // Worker child must have exited cleanly and no longer exist.
+    assert_eq!(unsafe { libc::kill(child_pid, 0) }, -1);
+    assert!(rt
+        .panel_request(
+            "pidprobe",
+            serde_json::from_value(json!({
+                "workspaceId": ws_id,
+                "generation": generation,
+                "method": "pid",
+                "args": []
+            }))
+            .unwrap(),
+            true,
+        )
+        .await
+        .is_err());
+}
+
 #[tokio::test]
 #[ignore = "requires signed terminal, serial and hardware packages"]
 async fn signed_panels_use_scoped_methods_without_raw_rpc_access() {
