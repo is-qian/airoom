@@ -303,6 +303,7 @@ export const App: React.FC = () => {
   const [showSsh, setShowSsh] = useState(false);
   const [ssh, setSsh] = useState<SshConnection | null>(null);
   const [sshError, setSshError] = useState('');
+  const [daemonError, setDaemonError] = useState('');
   const [showRemoteDirModal, setShowRemoteDirModal] = useState(false);
   const [remoteAuthRequired, setRemoteAuthRequired] = useState(
     () => transport.kind === 'http' && !getDemoScene() && !getRemoteToken(),
@@ -625,6 +626,7 @@ export const App: React.FC = () => {
 
     let unlistenEvents: (() => void) | undefined;
     let unlistenSwitch: (() => void) | undefined;
+    let localConnectedOnce = false;
 
     const notifyBmad = async (update: BmadUpdate) => {
       const { workspace_id: ws, room_id: room, status } = update;
@@ -867,9 +869,20 @@ export const App: React.FC = () => {
         } else if (transport.kind === 'http') {
           // Events may have been missed while the SSE stream was down.
           void refreshAgentActivity(true);
+        } else if (transport.kind === 'local') {
+          setDaemonError('');
+          if (localConnectedOnce) {
+            void refreshAgentActivity(true);
+            if (activeWsRef.current) {
+              void loadWorkspace(activeWsRef.current);
+            }
+          }
+          localConnectedOnce = true;
         }
       }, (reason) => {
-        if (!disposed) setSshError(reason);
+        if (disposed) return;
+        if (sshWindow) setSshError(reason);
+        else if (transport.kind === 'local') setDaemonError(reason);
       })
       .then((fn) => {
         if (disposed) fn();
@@ -1514,6 +1527,11 @@ export const App: React.FC = () => {
           )}
           <button type="button" disabled={!!sshError} onClick={() => setShowRemoteDirModal(true)}
             className="ml-auto cursor-pointer hover:underline shrink-0">{t.remoteDirTitle}</button>
+        </div>
+      )}
+      {!sshWindow && daemonError && (
+        <div className="flex items-center gap-2 px-4 py-1 text-xs shrink-0 w-full bg-amber-950 text-amber-200">
+          <span className="truncate" title={daemonError}>{t.daemonReconnecting}</span>
         </div>
       )}
       <div className="flex flex-1 min-h-0">

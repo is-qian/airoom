@@ -61,17 +61,16 @@ pub(crate) async fn pick_plugin_file(
     workspace_id: String,
     room_id: Option<String>,
 ) -> Result<Option<HardwareFile>, &'static str> {
-    let types = || {
-        state
-            .runtime
-            .plugins()
-            .picker_types(&id, &generation)
-            .map_err(|_| "unavailable")
-    };
-    let filters = types()?;
+    let filters = state
+        .plugin_picker_types(&id, &generation)
+        .await
+        .map_err(|_| "unavailable")?;
     let extensions = filters.iter().map(String::as_str).collect::<Vec<_>>();
     let selected = select_file(&window, &state, workspace_id, room_id, &extensions).await?;
-    types()?;
+    state
+        .plugin_picker_types(&id, &generation)
+        .await
+        .map_err(|_| "unavailable")?;
     Ok(selected)
 }
 
@@ -90,10 +89,9 @@ async fn select_file(
         .file()
         .set_parent(window)
         .add_filter("Project", extensions);
-    if let Ok(root) =
-        state
-            .runtime
-            .project_entry_path_in_room(&workspace_id, room_id.as_deref(), "")
+    if let Ok(root) = state
+        .resolve_project_entry_path(&workspace_id, room_id.as_deref(), "")
+        .await
     {
         dialog = dialog.set_directory(root);
     }

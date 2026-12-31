@@ -205,3 +205,136 @@ async fn local_window_manages_remote_access() {
     assert_eq!(st["running"], false);
     assert!(TcpStream::connect(&addr).await.is_err());
 }
+
+#[tokio::test]
+async fn local_helper_routes_reject_non_local_callers_and_traversal() {
+    let host = host();
+    let path = host.project.path().to_string_lossy().to_string();
+    std::fs::write(host.project.path().join("readme.md"), "ok").unwrap();
+    let ws = host
+        .call(Origin::Local, "POST", "/api/workspaces/open", Some(json!({ "path": path })))
+        .await
+        .1["workspace"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let resolve_url = format!("/api/workspaces/{ws}/project/resolve");
+
+    for origin in [Origin::Ssh, Origin::Remote] {
+        let (status, body) = host
+            .call(origin, "POST", &resolve_url, Some(json!({ "path": "readme.md" })))
+            .await;
+        assert_eq!((status, code(&body)), (403, "permission"), "{origin:?} resolve");
+        let (status, body) = host
+            .call(origin, "GET", "/api/plugins/hardware/picker-types?generation=1", None)
+            .await;
+        assert_eq!((status, code(&body)), (403, "permission"), "{origin:?} picker-types");
+    }
+
+    let (status, resolved) = host
+        .call(Origin::Local, "POST", &resolve_url, Some(json!({ "path": "readme.md" })))
+        .await;
+    assert_eq!(status, 200, "{resolved}");
+    assert_eq!(
+        resolved["path"].as_str().unwrap(),
+        std::fs::canonicalize(host.project.path().join("readme.md"))
+            .unwrap()
+            .to_string_lossy()
+    );
+
+    let (status, bad) = host
+        .call(Origin::Local, "POST", &resolve_url, Some(json!({ "path": "../escape" })))
+        .await;
+    assert_ne!(status, 200, "{bad}");
+
+    // Local origin reaches plugin validation instead of failing origin check.
+    let (status, body) = host
+        .call(Origin::Local, "GET", "/api/plugins/hardware/picker-types?generation=1", None)
+        .await;
+    assert_ne!(status, 403, "{body}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_host_serves_local_ssh_and_remote_from_one_runtime() {
+    use airoom_core::web::daemon::{try_acquire_daemon_lock, DaemonHost, LockAttempt};
+    use tokio::net::UnixStream;
+
+    async fn unix_http(socket: &std::path::Path, method: &str, target: &str, body: Option<Value>) -> (u16, Value) {
+        let mut stream = UnixStream::connect(socket).await.unwrap();
+        let body = body.map(|v| v.to_string()).unwrap_or_default();
+        let head = format!(
+            "{method} {target} HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(body.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let text = String::from_utf8(response).unwrap();
+        let status = text[9..12].parse().unwrap();
+        let body = text.split_once("\r\n\r\n").unwrap().1;
+        (status, serde_json::from_str(body).unwrap())
+    }
+
+    let host = host();
+    let global_dir = host.runtime.global_dir().to_path_buf();
+    let lock = match try_acquire_daemon_lock(&global_dir, "airoom-server", "serve").unwrap() {
+        LockAttempt::Acquired(lock) => lock,
+        LockAttempt::Held(_) => panic!("lock should be free in tempdir"),
+    };
+
+    // A second lock attempt sees the active holder metadata.
+    match try_acquire_daemon_lock(&global_dir, "airoom", "desktop").unwrap() {
+        LockAttempt::Held(Some(info)) => {
+            assert_eq!(info.pid, std::process::id());
+            assert_eq!(info.binary, "airoom-server");
+            assert_eq!(info.mode, "serve");
+        }
+        _ => panic!("expected lock to be held with holder info"),
+    }
+
+    let tcp_status = host.remote.start_on("127.0.0.1:0", "secret".into()).await.unwrap();
+    let daemon = DaemonHost::start(
+        lock,
+        Arc::clone(&host.runtime),
+        None,
+        Some(Arc::clone(&host.remote)),
+        None,
+    )
+    .unwrap();
+    let local_sock = daemon.local_socket_path().to_path_buf();
+    let ssh_sock = daemon.ssh_socket_path().unwrap().to_path_buf();
+
+    // Capabilities reflect each transport's origin on the exact same runtime.
+    let (s, caps_local) = unix_http(&local_sock, "GET", "/api/capabilities", None).await;
+    assert_eq!((s, caps_local["origin"].as_str(), caps_local["features"]["remoteAccessAdmin"].as_bool()), (200, Some("local"), Some(true)));
+    let (s, caps_ssh) = unix_http(&ssh_sock, "GET", "/api/capabilities", None).await;
+    assert_eq!((s, caps_ssh["origin"].as_str(), caps_ssh["features"]["remoteAccessAdmin"].as_bool()), (200, Some("ssh"), Some(false)));
+    let (s, caps_tcp) = http(&tcp_status.bind_addr, "secret", "GET", "/api/capabilities", None).await;
+    assert_eq!((s, caps_tcp["origin"].as_str(), caps_tcp["features"]["remoteAccessAdmin"].as_bool()), (200, Some("remote"), Some(false)));
+
+    // Local daemon socket can inspect and disable the single TCP listener while staying online.
+    let (s, st) = unix_http(&local_sock, "GET", "/api/remote-access", None).await;
+    assert_eq!((s, st["running"].as_bool(), st["bind_addr"].as_str()), (200, Some(true), Some(tcp_status.bind_addr.as_str())));
+    let (s, _) = unix_http(&ssh_sock, "GET", "/api/remote-access", None).await;
+    assert_eq!(s, 403);
+    let (s, _) = http(&tcp_status.bind_addr, "secret", "GET", "/api/remote-access", None).await;
+    assert_eq!(s, 403);
+
+    let (s, st) = unix_http(&local_sock, "POST", "/api/remote-access", Some(json!({ "enabled": false }))).await;
+    assert_eq!((s, st["running"].as_bool()), (200, Some(false)));
+    assert!(TcpStream::connect(&tcp_status.bind_addr).await.is_err());
+    // Local & SSH sockets remain healthy after TCP is disabled.
+    assert_eq!(unix_http(&local_sock, "GET", "/api/workspaces", None).await.0, 200);
+    assert_eq!(unix_http(&ssh_sock, "GET", "/api/workspaces", None).await.0, 200);
+
+    // Clean release removes sockets and unlocks daemon.lock immediately.
+    daemon.stop_and_release().await;
+    assert!(!local_sock.exists());
+    assert!(!ssh_sock.exists());
+    assert!(matches!(
+        try_acquire_daemon_lock(&global_dir, "airoom", "desktop").unwrap(),
+        LockAttempt::Acquired(_)
+    ));
+}

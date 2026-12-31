@@ -100,6 +100,24 @@ impl RemoteAccess {
         Ok(status)
     }
 
+    /// Start the server immediately on the given address and token. Used by
+    /// headless `serve` mode so the active TCP listener is managed through
+    /// the same `RemoteAccess` handle as the desktop app.
+    pub async fn start_on(
+        &self,
+        bind_addr: &str,
+        token: String,
+    ) -> Result<RemoteServerStatus> {
+        let mut guard = self.server.lock().await;
+        if let Some(prev) = guard.take() {
+            prev.stop_and_wait().await;
+        }
+        let handle = self.start(bind_addr, token).await?;
+        let status = handle.status.clone();
+        *guard = Some(handle);
+        Ok(status)
+    }
+
     /// Start the server at launch if the saved settings ask for it.
     pub async fn start_from_config(&self) -> Result<()> {
         let mut cfg = self.runtime.get_global_config()?;

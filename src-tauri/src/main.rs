@@ -4,6 +4,7 @@ use airoom_core::api::{
     dispatch, ApiContext, ApiRequest, ApiResponse, Origin, RemoteAccess, MAX_BODY_BYTES,
 };
 use airoom_core::cli::ServeArgs;
+use airoom_core::config::ConfigStore;
 use airoom_core::runtime::AppRuntime;
 use airoom_core::web::AssetLookup;
 use clap::{Parser, Subcommand};
@@ -15,6 +16,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(unix)]
+mod daemon_client;
 mod desktop_notify;
 mod file_manager;
 mod hardware_file;
@@ -43,21 +46,150 @@ enum CliSubcommand {
     Serve(ServeArgs),
 }
 
-struct DesktopState {
+struct EmbeddedBackend {
     runtime: Arc<AppRuntime>,
-    startup_workspace_id: Option<String>,
     remote: Arc<RemoteAccess>,
+    #[cfg(unix)]
+    daemon_host: Arc<airoom_core::web::daemon::DaemonHost>,
+}
+
+enum Backend {
+    Embedded(EmbeddedBackend),
+    #[cfg(unix)]
+    Daemon(Arc<daemon_client::DaemonClient>),
+}
+
+pub(crate) struct DesktopState {
+    backend: Backend,
+    startup_workspace_id: Option<String>,
     /// Cancels the previous event subscription when the main window reloads.
     events: Mutex<CancellationToken>,
 }
 
 impl DesktopState {
-    fn context(&self) -> ApiContext {
+    fn embedded_context(&self, emb: &EmbeddedBackend) -> ApiContext {
         ApiContext {
-            runtime: Arc::clone(&self.runtime),
+            runtime: Arc::clone(&emb.runtime),
             startup_workspace_id: self.startup_workspace_id.clone(),
-            remote_access: Some(Arc::clone(&self.remote)),
+            remote_access: Some(Arc::clone(&emb.remote)),
             origin: Origin::Local,
+        }
+    }
+
+    pub(crate) async fn api_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<ApiResponse, String> {
+        if body.as_ref().is_some_and(|b| b.len() > MAX_BODY_BYTES) {
+            return Ok(ApiResponse::payload_too_large());
+        }
+        let raw_path = path.split_once('?').map_or(path, |(p, _)| p);
+        if method == "GET" && raw_path == "/api/startup_workspace_id" {
+            if let Some(id) = &self.startup_workspace_id {
+                return Ok(ApiResponse::ok(serde_json::json!(id)));
+            }
+        }
+        match &self.backend {
+            Backend::Embedded(emb) => {
+                let body = body.unwrap_or_default();
+                let ctx = self.embedded_context(emb);
+                Ok(dispatch(&ctx, ApiRequest::from_target(method, path, body.as_bytes())).await)
+            }
+            #[cfg(unix)]
+            Backend::Daemon(client) => client.request(method, path, body).await,
+        }
+    }
+
+    pub(crate) async fn stream_events(
+        &self,
+        channel: Channel<serde_json::Value>,
+    ) -> Result<(), String> {
+        let current = CancellationToken::new();
+        {
+            let mut previous = self.events.lock().unwrap();
+            previous.cancel();
+            *previous = current.clone();
+        }
+        match &self.backend {
+            Backend::Embedded(emb) => {
+                use tokio::sync::broadcast::error::RecvError;
+                let mut rx = emb.runtime.subscribe();
+                channel
+                    .send(serde_json::json!({ "connected": true }))
+                    .map_err(|e| e.to_string())?;
+                loop {
+                    let ev = tokio::select! {
+                        _ = current.cancelled() => return Ok(()),
+                        ev = rx.recv() => ev,
+                    };
+                    match ev {
+                        Ok(ev) => channel
+                            .send(serde_json::json!({ "event": ev }))
+                            .map_err(|e| e.to_string())?,
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => return Err("Runtime stopped".into()),
+                    }
+                }
+            }
+            #[cfg(unix)]
+            Backend::Daemon(client) => client.stream_events(channel, current).await,
+        }
+    }
+
+    pub(crate) async fn open_workspace(&self, dir: &Path) -> Result<String, String> {
+        match &self.backend {
+            Backend::Embedded(emb) => emb
+                .runtime
+                .open_workspace(dir)
+                .map(|snap| snap.workspace.id)
+                .map_err(|e| e.to_string()),
+            #[cfg(unix)]
+            Backend::Daemon(client) => client.open_workspace(dir).await,
+        }
+    }
+
+    pub(crate) async fn resolve_project_entry_path(
+        &self,
+        workspace_id: &str,
+        room_id: Option<&str>,
+        path: &str,
+    ) -> Result<PathBuf, String> {
+        match &self.backend {
+            Backend::Embedded(emb) => emb
+                .runtime
+                .project_entry_path_in_room(workspace_id, room_id, path)
+                .map_err(|e| e.to_string()),
+            #[cfg(unix)]
+            Backend::Daemon(client) => {
+                client
+                    .resolve_project_path(workspace_id, room_id, path)
+                    .await
+            }
+        }
+    }
+
+    pub(crate) async fn plugin_picker_types(
+        &self,
+        id: &str,
+        generation: &str,
+    ) -> Result<Vec<String>, String> {
+        match &self.backend {
+            Backend::Embedded(emb) => emb
+                .runtime
+                .plugins()
+                .picker_types(id, generation)
+                .map_err(|e| e.to_string()),
+            #[cfg(unix)]
+            Backend::Daemon(client) => client.plugin_picker_types(id, generation).await,
+        }
+    }
+
+    #[cfg(unix)]
+    fn release_daemon_sync(&self) {
+        if let Backend::Embedded(emb) = &self.backend {
+            emb.daemon_host.release_sync();
         }
     }
 }
@@ -150,8 +282,9 @@ fn ensure_linux_desktop_icon() {
         .status();
 }
 
-/// The whole backend API for the local window, routed in process.
-/// Business errors come back as `Ok` with an error status, like HTTP.
+/// The whole backend API for the local window, routed either in-process or
+/// through the local daemon Unix socket. Business errors come back as `Ok`
+/// with an error status, like HTTP.
 #[tauri::command]
 async fn api_request(
     window: WebviewWindow,
@@ -164,13 +297,8 @@ async fn api_request(
     if !path.starts_with("/api/") || path.starts_with("/api/events") {
         return Err("Invalid API path".into());
     }
-    let body = body.unwrap_or_default();
-    if body.len() > MAX_BODY_BYTES {
-        return Ok(ApiResponse::payload_too_large());
-    }
     let method = method.to_ascii_uppercase();
-    let ctx = state.context();
-    Ok(dispatch(&ctx, ApiRequest::from_target(&method, &path, body.as_bytes())).await)
+    state.api_request(&method, &path, body).await
 }
 
 /// Runtime events for the local window. Sends `{"connected":true}` first,
@@ -181,31 +309,8 @@ async fn api_events(
     state: State<'_, DesktopState>,
     channel: Channel<serde_json::Value>,
 ) -> Result<(), String> {
-    use tokio::sync::broadcast::error::RecvError;
     require_main(&window)?;
-    let current = CancellationToken::new();
-    {
-        let mut previous = state.events.lock().unwrap();
-        previous.cancel();
-        *previous = current.clone();
-    }
-    let mut rx = state.runtime.subscribe();
-    channel
-        .send(serde_json::json!({ "connected": true }))
-        .map_err(|e| e.to_string())?;
-    loop {
-        let ev = tokio::select! {
-            _ = current.cancelled() => return Ok(()),
-            ev = rx.recv() => ev,
-        };
-        match ev {
-            Ok(ev) => channel
-                .send(serde_json::json!({ "event": ev }))
-                .map_err(|e| e.to_string())?,
-            Err(RecvError::Lagged(_)) => continue,
-            Err(RecvError::Closed) => return Err("Runtime stopped".into()),
-        }
-    }
+    state.stream_events(channel).await
 }
 
 #[tauri::command]
@@ -218,9 +323,8 @@ async fn open_in_file_manager(
 ) -> Result<(), String> {
     require_main(&window)?;
     let target = state
-        .runtime
-        .project_entry_path_in_room(&workspace_id, room_id.as_deref(), &path)
-        .map_err(|e| e.to_string())?;
+        .resolve_project_entry_path(&workspace_id, room_id.as_deref(), &path)
+        .await?;
     file_manager::open(&target).await.map_err(|e| e.to_string())
 }
 
@@ -236,6 +340,137 @@ fn send_system_notification(window: WebviewWindow, title: String, body: String) 
     require_main(&window)?;
     desktop_notify::spawn_system_notification(title, body);
     Ok(())
+}
+
+async fn start_embedded_backend(
+    app: &AppHandle,
+    #[cfg(unix)] lock: airoom_core::web::daemon::DaemonLock,
+    initial_dir: &Path,
+) -> Result<(Backend, Option<String>), String> {
+    let runtime = Arc::new(
+        AppRuntime::new()
+            .map_err(|e| format!("Failed to initialize airoom runtime: {e}"))?
+            .with_binary_kind("airoom"),
+    );
+    let startup_workspace_id = runtime
+        .open_workspace(initial_dir)
+        .ok()
+        .map(|snap| snap.workspace.id);
+    let remote = RemoteAccess::new(
+        Arc::clone(&runtime),
+        startup_workspace_id.clone(),
+        embedded_asset_lookup(),
+    );
+
+    #[cfg(unix)]
+    let daemon_host = Arc::new(
+        airoom_core::web::daemon::DaemonHost::start(
+            lock,
+            Arc::clone(&runtime),
+            startup_workspace_id.clone(),
+            Some(Arc::clone(&remote)),
+            None,
+        )
+        .map_err(|e| format!("Failed to start local daemon socket: {e}"))?,
+    );
+
+    {
+        let restart_app_handle = app.clone();
+        let restart_remote = Arc::clone(&remote);
+        #[cfg(unix)]
+        let restart_daemon = Arc::clone(&daemon_host);
+        runtime.set_restart_handler(Arc::new(move || {
+            let h = restart_app_handle.clone();
+            let remote = Arc::clone(&restart_remote);
+            #[cfg(unix)]
+            let daemon = Arc::clone(&restart_daemon);
+            tauri::async_runtime::spawn(async move {
+                remote.stop().await;
+                #[cfg(unix)]
+                daemon.stop_and_release().await;
+                h.restart();
+            });
+        }));
+    }
+
+    let rt_bg = Arc::clone(&runtime);
+    let remote_bg = Arc::clone(&remote);
+    tauri::async_runtime::spawn(async move {
+        rt_bg.start_connectors();
+        let _ = remote_bg.start_from_config().await;
+    });
+
+    Ok((
+        Backend::Embedded(EmbeddedBackend {
+            runtime,
+            remote,
+            #[cfg(unix)]
+            daemon_host,
+        }),
+        startup_workspace_id,
+    ))
+}
+
+#[cfg(unix)]
+async fn init_backend(
+    app: &AppHandle,
+    global_dir: &Path,
+    initial_dir: &Path,
+) -> Result<(Backend, Option<String>), String> {
+    use airoom_core::web::daemon::{
+        daemon_socket_path, format_holder, try_acquire_daemon_lock, LockAttempt,
+    };
+    use std::time::{Duration, Instant};
+
+    match try_acquire_daemon_lock(global_dir, "airoom", "desktop")
+        .map_err(|e| format!("Failed to acquire daemon lock: {e}"))?
+    {
+        LockAttempt::Acquired(lock) => start_embedded_backend(app, lock, initial_dir).await,
+        LockAttempt::Held(info) => {
+            let socket = daemon_socket_path(global_dir);
+            let client = Arc::new(
+                daemon_client::DaemonClient::new(socket)
+                    .map_err(|e| format!("Failed to create daemon client: {e}"))?,
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(caps) = client.probe_capabilities().await {
+                    let daemon_ver = caps["version"].as_str().unwrap_or("");
+                    if daemon_ver != env!("CARGO_PKG_VERSION") {
+                        eprintln!(
+                            "airoom: attached to backend daemon version '{daemon_ver}' (desktop version '{}')",
+                            env!("CARGO_PKG_VERSION")
+                        );
+                    }
+                    let startup_ws = client.open_workspace(initial_dir).await.ok();
+                    return Ok((Backend::Daemon(client), startup_ws));
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                if let LockAttempt::Acquired(lock) =
+                    try_acquire_daemon_lock(global_dir, "airoom", "desktop")
+                        .map_err(|e| format!("Failed to acquire daemon lock: {e}"))?
+                {
+                    return start_embedded_backend(app, lock, initial_dir).await;
+                }
+            }
+            Err(format!(
+                "Another airoom backend is running ({}), but its daemon socket did not respond",
+                format_holder(info.as_ref(), global_dir)
+            ))
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn init_backend(
+    app: &AppHandle,
+    _global_dir: &Path,
+    initial_dir: &Path,
+) -> Result<(Backend, Option<String>), String> {
+    start_embedded_backend(app, initial_dir).await
 }
 
 fn main() {
@@ -256,44 +491,35 @@ fn main() {
         Some(p) => cwd.join(p),
         None => cwd,
     };
+    let global_dir = ConfigStore::default_global_dir()
+        .expect("Failed to determine airoom global directory");
+    let _ = std::fs::create_dir_all(&global_dir);
 
-    let runtime = Arc::new(
-        AppRuntime::new()
-            .expect("Failed to initialize airoom runtime")
-            .with_binary_kind("airoom"),
-    );
-    let startup_workspace_id = runtime
-        .open_workspace(&initial_dir)
-        .ok()
-        .map(|snap| snap.workspace.id);
-
-    let remote = RemoteAccess::new(
-        Arc::clone(&runtime),
-        startup_workspace_id.clone(),
-        embedded_asset_lookup(),
-    );
-    let rt_for_window = Arc::clone(&runtime);
-    let rt_for_single = Arc::clone(&runtime);
-    let rt_for_setup = Arc::clone(&runtime);
-    let remote_for_setup = Arc::clone(&remote);
-
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(move |app, argv, second_cwd| {
             let arg_path = argv.get(1).map(|s| s.as_str());
             let target_dir = resolve_target_dir(arg_path, Path::new(&second_cwd));
-            if let Ok(snap) = rt_for_single.open_workspace(&target_dir) {
-                let _ = app.emit("airoom://switch-workspace", snap.workspace.id);
-            }
-            focus_main_window(app);
+            let app_handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app_handle.state::<DesktopState>();
+                if let Ok(ws_id) = state.open_workspace(&target_dir).await {
+                    let _ = app_handle.emit("airoom://switch-workspace", ws_id);
+                }
+                focus_main_window(&app_handle);
+            });
         }))
-        .manage(DesktopState {
-            runtime,
-            startup_workspace_id,
-            remote,
-            events: Mutex::new(CancellationToken::new()),
-        })
         .setup(move |app| {
+            let handle = app.handle().clone();
+            let (backend, startup_workspace_id) =
+                tauri::async_runtime::block_on(init_backend(&handle, &global_dir, &initial_dir))
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+            app.manage(DesktopState {
+                backend,
+                startup_workspace_id,
+                events: Mutex::new(CancellationToken::new()),
+            });
             #[cfg(unix)]
             app.manage(ssh::Sessions::default());
             #[cfg(target_os = "linux")]
@@ -303,7 +529,7 @@ fn main() {
                 if let Some(icon) = desktop_notify::render_window_icon(0) {
                     let _ = win.set_icon(icon);
                 }
-                let win_state_path = rt_for_window.global_dir().join("window_state.json");
+                let win_state_path = global_dir.join("window_state.json");
                 window_state::init_window_persistence(&win, win_state_path);
             }
 
@@ -337,23 +563,6 @@ fn main() {
                 }
             }
 
-            {
-                let restart_app_handle = app.handle().clone();
-                let restart_remote = Arc::clone(&remote_for_setup);
-                rt_for_setup.set_restart_handler(Arc::new(move || {
-                    let h = restart_app_handle.clone();
-                    let remote = Arc::clone(&restart_remote);
-                    tauri::async_runtime::spawn(async move {
-                        remote.stop().await;
-                        h.restart();
-                    });
-                }));
-            }
-
-            tauri::async_runtime::spawn(async move {
-                rt_for_setup.start_connectors();
-                let _ = remote_for_setup.start_from_config().await;
-            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -375,6 +584,17 @@ fn main() {
             set_unread_badge,
             send_system_notification,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running airoom desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building airoom desktop application");
+
+    app.run(|_app_handle, event| {
+        #[cfg(unix)]
+        if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(state) = _app_handle.try_state::<DesktopState>() {
+                state.release_daemon_sync();
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = event;
+    });
 }

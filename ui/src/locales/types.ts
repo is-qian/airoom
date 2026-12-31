@@ -187,6 +187,7 @@ export interface TranslationMessages {
   sshConnecting: string;
   sshConnect: string;
   sshReconnecting: string;
+  daemonReconnecting: string;
   sshNoTools: string;
   remoteDirTitle: string;
   remoteDirPathLabel: string;

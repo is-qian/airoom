@@ -1245,8 +1245,9 @@ export const SettingsModal: React.FC<{
     setUpdateError(null);
     try {
       await api.restartApp();
-      // The desktop app restarts with this window; a browser waits for the
-      // server to come back.
+      // Embedded desktop restarts the whole process; browsers and desktop
+      // windows attached to a background daemon wait for the backend to come
+      // back and reload.
       if (transport.kind === 'http') {
         for (let i = 0; i < 40; i++) {
           await new Promise((r) => setTimeout(r, 600));
@@ -1261,6 +1262,21 @@ export const SettingsModal: React.FC<{
           }
         }
         window.location.reload();
+      } else if (transport.kind === 'local') {
+        // Wait past the backend's 180ms restart delay before polling; an
+        // embedded desktop exits during this pause, while an attached window
+        // reloads once the restarted daemon answers again.
+        await new Promise((r) => setTimeout(r, 800));
+        for (let i = 0; i < 40; i++) {
+          try {
+            await hostCapabilities(true);
+            window.location.reload();
+            return;
+          } catch {
+            await new Promise((r) => setTimeout(r, 600));
+          }
+        }
+        setRestarting(false);
       }
     } catch (err) {
       setRestarting(false);

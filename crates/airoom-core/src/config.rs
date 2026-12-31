@@ -37,10 +37,14 @@ pub struct ConfigStore {
 }
 
 impl ConfigStore {
-    pub fn new() -> Result<Self> {
+    pub fn default_global_dir() -> Result<PathBuf> {
         let home = dirs::home_dir()
             .ok_or_else(|| AiRoomError::Other("Cannot determine home directory".to_string()))?;
-        Self::with_global_dir(home.join(".airoom"))
+        Ok(home.join(".airoom"))
+    }
+
+    pub fn new() -> Result<Self> {
+        Self::with_global_dir(Self::default_global_dir()?)
     }
 
     pub fn with_global_dir(global_dir: PathBuf) -> Result<Self> {

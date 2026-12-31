@@ -189,6 +189,7 @@ export const enMessages: TranslationMessages = {
   sshConnecting: 'Connecting and checking service…',
   sshConnect: 'Connect in New Window',
   sshReconnecting: 'Disconnected, reconnecting',
+  daemonReconnecting: 'Backend daemon disconnected, reconnecting…',
   sshNoTools: 'No supported tools detected. Check the login environment.',
   remoteDirTitle: 'Open Project Directory on Remote Host',
   remoteDirPathLabel: 'Remote Directory Path',

@@ -189,6 +189,7 @@ export const zhCnMessages: TranslationMessages = {
   sshConnecting: '正在连接并检查服务…',
   sshConnect: '连接并打开新窗口',
   sshReconnecting: '连接中断，正在重连',
+  daemonReconnecting: '后台服务已断开，正在重连…',
   sshNoTools: '未检测到常用 CLI，请检查登录环境',
   remoteDirTitle: '打开远程主机上的项目目录',
   remoteDirPathLabel: '远程主机目录路径',

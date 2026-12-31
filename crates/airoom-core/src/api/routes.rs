@@ -56,6 +56,14 @@ pub(super) async fn route(ctx: &ApiContext, req: &ApiRequest<'_>) -> Result<(u16
                 .await?;
             Ok((200, serde_json::to_value(status)?))
         }
+        ("GET", [a, b, id, c])
+            if a == "api" && b == "plugins" && c == "picker-types" =>
+        {
+            ctx.origin.require_local()?;
+            let generation = query.get("generation").map(String::as_str).unwrap_or("");
+            let extensions = runtime.plugins().picker_types(id, generation)?;
+            Ok((200, json!({ "extensions": extensions })))
+        }
         ("GET",[a,b]) if a=="api" && b=="plugins" => Ok((200,runtime.plugins().list())),
         ("POST",[a,b,id,action]) if a=="api" && b=="plugins" => {
             if action == "request" {
@@ -157,6 +165,26 @@ pub(super) async fn route(ctx: &ApiContext, req: &ApiRequest<'_>) -> Result<(u16
                 req.files,
             )?;
             Ok((200, serde_json::to_value(saved)?))
+        }
+        ("POST", [a, b, ws_id, d, e])
+            if a == "api" && b == "workspaces" && d == "project" && e == "resolve" =>
+        {
+            // Returns a host filesystem path for local file manager / picker dialogs.
+            ctx.origin.require_local()?;
+            #[derive(Deserialize)]
+            struct Body {
+                #[serde(default)]
+                room_id: Option<String>,
+                #[serde(default)]
+                path: String,
+            }
+            let req: Body = parse_json_body(body)?;
+            let target = runtime.project_entry_path_in_room(
+                ws_id,
+                req.room_id.as_deref(),
+                &req.path,
+            )?;
+            Ok((200, json!({ "path": target.to_string_lossy() })))
         }
         ("POST", [a, b, ws_id, d, e])
             if a == "api" && b == "workspaces" && d == "project" && e == "import" =>

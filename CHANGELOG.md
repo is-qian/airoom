@@ -8,6 +8,7 @@
 
 ### 更新亮点 / Highlights
 - 本地窗口、SSH 窗口和浏览器改用同一套 API 路由，三种方式的行为和错误提示保持一致。
+- 新增单后端守护进程模式：Linux/macOS 上同一用户只运行一个 `AppRuntime` 实例（由 `~/.airoom/run/daemon.lock` 与 `daemon.sock` 协调）。若 `airoom-server` 已在后台运行，桌面端 `airoom` 会直接附着到该守护进程，`ssh-serve` 也会复用同一运行时，不再开启第二个端口或重复建立飞书连接。
 - HTTP 错误统一返回 `{"error", "code"}`。权限错误由 500 改为 403，请求体过大由 400 改为 413，依赖旧状态码的脚本需要调整。
 - 新增 `GET /api/capabilities`。界面按服务端能力显示远程访问、更新等功能。
 - SSH 窗口不能再调用本机命令。导入本机路径和远程访问设置只在本地窗口中可用。

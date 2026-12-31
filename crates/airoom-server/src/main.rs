@@ -36,7 +36,7 @@ fn main() {
     let serve = match args.command {
         #[cfg(unix)]
         Some(ServerSubcommand::SshServe) => {
-            if let Err(err) = airoom_core::web::run_ssh_server() {
+            if let Err(err) = airoom_core::web::run_ssh_server(embedded_asset_lookup()) {
                 eprintln!("SSH service failed: {err}");
                 std::process::exit(1);
             }

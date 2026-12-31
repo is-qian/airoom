@@ -1,6 +1,8 @@
 use crate::api::{
-    dispatch, parse_json_body, ApiContext, ApiRequest, ApiResponse, Origin, MAX_BODY_BYTES,
+    dispatch, parse_json_body, ApiContext, ApiRequest, ApiResponse, Origin, RemoteAccess,
+    MAX_BODY_BYTES,
 };
+use crate::config::ConfigStore;
 use crate::error::{AiRoomError, Result};
 use crate::models::RemoteServerStatus;
 use crate::runtime::AppRuntime;
@@ -87,7 +89,16 @@ pub async fn start_web_server(
             let assets_ref = Arc::clone(&assets);
             let conn_cancel = loop_cancel.clone();
             tokio::spawn(async move {
-                let _ = handle_connection(stream, rt, Some(&tok), startup_ws, assets_ref, conn_cancel).await;
+                let _ = handle_connection(
+                    stream,
+                    rt,
+                    ConnectionAuth::RemoteToken(&tok),
+                    startup_ws,
+                    None,
+                    assets_ref,
+                    conn_cancel,
+                )
+                .await;
             });
         }
     });
@@ -100,10 +111,21 @@ pub async fn start_web_server(
 }
 
 #[cfg(unix)]
+pub mod daemon;
+
+#[cfg(unix)]
 mod ssh;
 
 #[cfg(unix)]
 pub use ssh::run_ssh_server;
+
+pub(crate) enum ConnectionAuth<'a> {
+    RemoteToken(&'a str),
+    #[cfg(unix)]
+    SshSocket,
+    #[cfg(unix)]
+    LocalSocket,
+}
 
 pub fn run_headless_serve(
     path: Option<PathBuf>,
@@ -114,6 +136,20 @@ pub fn run_headless_serve(
 ) -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::Notify;
+
+    #[cfg(unix)]
+    let daemon_lock = {
+        let global_dir = ConfigStore::default_global_dir()?;
+        match daemon::try_acquire_daemon_lock(&global_dir, binary_kind, "serve")? {
+            daemon::LockAttempt::Acquired(lock) => lock,
+            daemon::LockAttempt::Held(info) => {
+                return Err(AiRoomError::Other(format!(
+                    "Another airoom backend is already running ({}). Stop it before starting a second server.",
+                    daemon::format_holder(info.as_ref(), &global_dir)
+                )));
+            }
+        }
+    };
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let initial_dir = match path {
@@ -155,32 +191,45 @@ pub fn run_headless_serve(
         let _ = runtime.save_global_config(cfg);
     }
 
+    let remote = RemoteAccess::new(
+        Arc::clone(&runtime),
+        startup_workspace_id.clone(),
+        Arc::clone(&assets),
+    );
+
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
+        let status = remote.start_on(listen, resolved_token).await?;
         runtime.start_connectors();
-        let handle = start_web_server(
-            runtime,
-            listen,
-            resolved_token,
-            startup_workspace_id,
-            assets,
-        )
-        .await?;
 
-        println!("airoom remote web server listening on {}", handle.status.bind_addr);
-        for url in &handle.status.urls {
+        #[cfg(unix)]
+        let daemon_host = daemon::DaemonHost::start(
+            daemon_lock,
+            Arc::clone(&runtime),
+            startup_workspace_id,
+            Some(Arc::clone(&remote)),
+            None,
+        )?;
+
+        println!("airoom remote web server listening on {}", status.bind_addr);
+        for url in &status.urls {
             println!("  URL:   {url}");
         }
-        println!("  Token: {}", handle.status.token);
+        println!("  Token: {}", status.token);
+        #[cfg(unix)]
+        println!("  Daemon: {}", daemon_host.local_socket_path().display());
         println!("Press Ctrl+C to stop.");
 
         tokio::select! {
             _ = wait_for_shutdown_signal() => {}
             _ = restart_notify.notified() => {}
         }
-        handle.stop_and_wait().await;
+        remote.stop().await;
+        #[cfg(unix)]
+        daemon_host.stop_and_release().await;
         Ok::<(), AiRoomError>(())
     })?;
+    drop(rt);
 
     if restart_flag.load(Ordering::SeqCst) {
         reexec_current_binary()?;
@@ -392,11 +441,12 @@ async fn read_http_request(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> 
     }))
 }
 
-async fn handle_connection(
+pub(crate) async fn handle_connection(
     mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     runtime: Arc<AppRuntime>,
-    token: Option<&str>,
+    auth: ConnectionAuth<'_>,
     startup_workspace_id: Option<String>,
+    remote_access: Option<Arc<RemoteAccess>>,
     assets: AssetLookup,
     cancel: CancellationToken,
 ) -> Result<()> {
@@ -422,7 +472,8 @@ async fn handle_connection(
         .map_or(req.raw_target.as_str(), |(path, _)| path);
 
     if req.method == "GET" && raw_path == "/api/health" {
-        return write_json(&mut stream, 200, &json!({ "ok": true, "requires_auth": true })).await;
+        let requires_auth = matches!(auth, ConnectionAuth::RemoteToken(_));
+        return write_json(&mut stream, 200, &json!({ "ok": true, "requires_auth": requires_auth })).await;
     }
 
     if !raw_path.starts_with("/api/") {
@@ -469,13 +520,17 @@ async fn handle_connection(
         return write_api(&mut stream, response).await;
     }
 
-    // The SSH service listens on a private Unix socket and has no token.
-    let origin = match token {
-        Some(token) if !is_authorized(&req.headers, token) => {
-            return write_api(&mut stream, ApiResponse::unauthorized()).await;
+    let (origin, ctx_remote) = match auth {
+        ConnectionAuth::RemoteToken(token) => {
+            if !is_authorized(&req.headers, token) {
+                return write_api(&mut stream, ApiResponse::unauthorized()).await;
+            }
+            (Origin::Remote, None)
         }
-        Some(_) => Origin::Remote,
-        None => Origin::Ssh,
+        #[cfg(unix)]
+        ConnectionAuth::SshSocket => (Origin::Ssh, None),
+        #[cfg(unix)]
+        ConnectionAuth::LocalSocket => (Origin::Local, remote_access),
     };
 
     if req.method == "GET" && raw_path == "/api/events" {
@@ -485,7 +540,7 @@ async fn handle_connection(
     let ctx = ApiContext {
         runtime,
         startup_workspace_id,
-        remote_access: None,
+        remote_access: ctx_remote,
         origin,
     };
     let response = dispatch(
