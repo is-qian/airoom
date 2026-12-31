@@ -24,6 +24,28 @@
 3. 使用 `workspace_event` 发送项目事件。面板按插件、安装代次和项目订阅。全局通知使用 `panel_event`。已发出的操作可能在断线前执行，重连后先查询状态。
 4. 禁用、升级、卸载后重新获取插件列表并建立新会话。移除工作区时，已绑定的插件进程可通过 `host.release` 释放资源。进程退出后需要重新获取独占资源。
 
+### 面板入口和后台常驻
+
+支持项目扩展的插件可以在 `frontend/src/index.tsx` 的 `workspaceExtension(lang)` 返回值中分别设置入口和生命周期。例如，一个需要在后台接收事件的面板可以这样声明。
+
+```ts
+export function workspaceExtension(lang: string) {
+  return {
+    title: lang.startsWith('zh') ? '提醒' : 'Alerts',
+    description: lang.startsWith('zh') ? '管理提醒' : 'Manage alerts',
+    sidebar: false,
+    resident: true,
+  };
+}
+```
+
+| 选项 | 省略时 | 显式设置 |
+| --- | --- | --- |
+| `sidebar` | 显示独立标签 | `false` 将控件放到扩展中心对应卡片，原标签跳转会定位到该卡片 |
+| `resident` | 隐藏时卸载面板 | `true` 保留面板实例，隐藏时传入 `active=false` |
+
+两个选项都只接受布尔值。只需要卡片入口时可省略 `resident`。常驻面板应在隐藏时停止动画和高频刷新，在卸载时释放订阅。旧客户端忽略 `sidebar`，保留原标签。
+
 ## 接口边界
 
 - `ui/src/workspaceExtension.ts` 与独立插件仓库的 `sdk/react/workspace.ts` 提供相同的面板契约。静态元数据来自插件清单，启用后的交互由 `workspaceExtension(lang)` 提供。

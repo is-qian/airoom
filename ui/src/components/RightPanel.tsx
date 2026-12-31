@@ -146,7 +146,14 @@ export const RightPanel: React.FC<RightPanelProps> = (props) => {
   }), [extensions.items, loaded, lang]);
   const outlets = React.useMemo(() => new Map(slots.filter(({ info }) => info.sidebar === false)
     .map(({ id }) => [id, React.createRef<HTMLDivElement>()])), [slots]);
-  const panelMode = tabMode.startsWith('extension:') && outlets.has(tabMode.slice(10)) ? 'extensions' : tabMode;
+  const card = tabMode.startsWith('extension:') ? outlets.get(tabMode.slice(10)) : undefined;
+  const panelMode = card ? 'extensions' : tabMode;
+  const revealed = useRef<number | null>(null);
+  React.useLayoutEffect(() => {
+    if (collapsed || !card?.current || requestedTab?.tab !== tabMode || revealed.current === requestedTab.seq) return;
+    card.current.closest('article')?.scrollIntoView({ block: 'nearest' });
+    revealed.current = requestedTab.seq;
+  }, [collapsed, card, requestedTab, tabMode]);
   const customId = panelMode.startsWith('extension:') ? panelMode.slice(10) : '';
   const selected = slots.find(slot => slot.id === customId)?.info;
   useEffect(() => {
