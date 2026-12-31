@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { LoaderCircle, Server, X } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
-import { openSsh, passwordDenied, type SshTarget } from '../ssh';
+import { cancelSsh, openSsh, passwordDenied, sshAliases, type SshTarget } from '../ssh';
 import { ModalShell } from './Modals';
 
 const historyKey = 'airoom_ssh_recent';
@@ -28,7 +27,7 @@ export function SshModal({ lang, onClose }: { lang: Lang; onClose: () => void })
   const [error, setError] = useState('');
 
   useEffect(() => {
-    void invoke<string[]>('ssh_aliases').then(setAliases).catch(() => {});
+    void sshAliases().then(setAliases).catch(() => {});
   }, []);
 
   const save = (items: SshTarget[]) => {
@@ -37,7 +36,7 @@ export function SshModal({ lang, onClose }: { lang: Lang; onClose: () => void })
   };
 
   const close = () => {
-    if (busy) void invoke('ssh_cancel');
+    if (busy) void cancelSsh();
     onClose();
   };
 

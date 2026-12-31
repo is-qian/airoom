@@ -15,8 +15,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { sshWindow } from '../ssh';
-import { api, isTauriEnv, setRemoteToken } from '../api';
+import { api, setRemoteToken } from '../api';
+import { client, hostCapabilities, useHostCapabilities } from '../capabilities';
+import { transport } from '../transport';
 import { hardwareRole, suggestedHardwareRole } from '../engineeringRoles';
 import { useExtensions } from '../extensions';
 import { SkillManager } from './SkillManager';
@@ -1133,10 +1134,13 @@ export const SettingsModal: React.FC<{
   const [restarting, setRestarting] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
 
+  const host = useHostCapabilities();
+  const selfUpdate = host?.features.selfUpdate ?? false;
+  const remoteAccessAdmin = host?.features.remoteAccessAdmin ?? false;
+
   useEffect(() => {
-    if (sshWindow) return;
-    if (!getDemoScene()) {
-      void api
+    void hostCapabilities().then((caps) => {
+      if (caps.features.selfUpdate && !getDemoScene()) void api
         .getUpdateInfo()
         .then((info) => {
           setUpdateInfo(info);
@@ -1145,17 +1149,16 @@ export const SettingsModal: React.FC<{
           }
         })
         .catch(() => {});
-    }
-    if (!isTauriEnv()) return;
-    void api
-      .getRemoteStatus()
-      .then((st) => {
-        setRemoteStatus(st);
-        setRemoteEnabled(st.enabled);
-        if (st.bind_addr) setRemoteBind(st.bind_addr);
-        if (st.token) setRemoteTokenInput(st.token);
-      })
-      .catch(() => {});
+      if (caps.features.remoteAccessAdmin) void api
+        .getRemoteStatus()
+        .then((st) => {
+          setRemoteStatus(st);
+          setRemoteEnabled(st.enabled);
+          if (st.bind_addr) setRemoteBind(st.bind_addr);
+          if (st.token) setRemoteTokenInput(st.token);
+        })
+        .catch(() => {});
+    }, () => {});
   }, []);
 
   useEffect(() => {
@@ -1242,7 +1245,9 @@ export const SettingsModal: React.FC<{
     setUpdateError(null);
     try {
       await api.restartApp();
-      if (!isTauriEnv()) {
+      // The desktop app restarts with this window; a browser waits for the
+      // server to come back.
+      if (transport.kind === 'http') {
         for (let i = 0; i < 40; i++) {
           await new Promise((r) => setTimeout(r, 600));
           try {
@@ -1325,7 +1330,7 @@ export const SettingsModal: React.FC<{
         bind_addr: remoteBind.trim() || '127.0.0.1:8765',
         token: remoteTokenInput.trim(),
       };
-      if (isTauriEnv()) {
+      if (remoteAccessAdmin) {
         const st = await api.configureRemoteAccess(
           nextRemote.enabled,
           nextRemote.bind_addr,
@@ -1393,8 +1398,7 @@ export const SettingsModal: React.FC<{
           <ChevronRight className="size-4 ml-auto text-slate-400" />
         </button>
 
-        {!sshWindow && <>
-        {isTauriEnv() ? (
+        {remoteAccessAdmin ? (
           <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 font-semibold text-slate-200">
@@ -1556,7 +1560,7 @@ export const SettingsModal: React.FC<{
 
             <p className="text-[11px] text-slate-400">{t.remoteSecurityNote}</p>
           </div>
-        ) : (
+        ) : client.accessToken ? (
           <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between">
             <span className="text-slate-300 flex items-center gap-1.5">
               <Globe className="w-3.5 h-3.5 text-blue-400" />
@@ -1573,9 +1577,9 @@ export const SettingsModal: React.FC<{
               {t.remoteSignOut}
             </button>
           </div>
-        )}
+        ) : null}
 
-        <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+        {selfUpdate && <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-semibold text-slate-200">
               <ArrowUpCircle className="w-3.5 h-3.5 text-emerald-400" />
@@ -1761,8 +1765,7 @@ export const SettingsModal: React.FC<{
               )}
             </div>
           )}
-        </div>
-        </>}
+        </div>}
 
         <details className="group/feishu px-3 rounded-xl bg-slate-950 border border-slate-800 hover:border-blue-500 open:pb-3 open:space-y-2.5">
           <summary className="flex items-center gap-2 -mx-3 p-3 group-open/feishu:pb-0 font-semibold text-slate-200 cursor-pointer [&::-webkit-details-marker]:hidden">

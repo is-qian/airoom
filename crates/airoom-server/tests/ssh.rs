@@ -29,6 +29,12 @@ fn start(home: &Path) -> Server {
 }
 
 fn request(socket: &Path, path: &str, body: Option<Value>) -> Value {
+    let (status, value) = request_status(socket, path, body);
+    assert_eq!(status, 200, "{path}: {value}");
+    value
+}
+
+fn request_status(socket: &Path, path: &str, body: Option<Value>) -> (u16, Value) {
     let mut stream = UnixStream::connect(socket).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -43,8 +49,8 @@ fn request(socket: &Path, path: &str, body: Option<Value>) -> Value {
     .unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 200"));
-    serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    let status = response[9..12].parse().unwrap();
+    (status, serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap())
 }
 
 fn wait_until(mut ready: impl FnMut() -> bool) {
@@ -71,6 +77,19 @@ fn private_service_reuses_one_runtime_and_recovers_after_an_unclean_exit() {
         request(&socket, "ssh/info", None)["version"],
         env!("CARGO_PKG_VERSION")
     );
+    let caps = request(&socket, "capabilities", None);
+    assert_eq!(caps["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(caps["origin"], "ssh");
+    assert_eq!(caps["binary"], "airoom-server");
+    // The SSH service is the desktop's: no self update, no host-only routes.
+    for (path, body) in [
+        ("update/info", None),
+        ("remote-access", None),
+        ("workspaces/x/project/import", Some(json!({"target_dir": "", "source_paths": []}))),
+    ] {
+        let (status, body) = request_status(&socket, path, body);
+        assert_eq!((status, body["code"].as_str()), (403, Some("permission")), "{path}");
+    }
     assert_eq!(request(&socket, "workspaces", None), json!([]));
     let opened = request(&socket, "workspaces/open", Some(json!({"path": project})));
     assert_eq!(opened["workspace"]["name"], "project with spaces");

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { ArrowLeft, BookOpen, ChevronRight, Download, FolderPlus, Plus, RefreshCw, Search, Trash2, Upload, Users, X } from 'lucide-react';
-import { api, isTauriEnv } from '../api';
+import { api } from '../api';
+import { client } from '../capabilities';
 import { useContributions } from '../extensions';
 import { getT, type Lang } from '../i18n';
 import { libraryItems, newDocument, roleChanges, skillBindings, type LibraryItem } from '../skillLibrary';
@@ -197,7 +198,7 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
   }
 
   function choose(action: FolderAction) {
-    if (!isTauriEnv()) return setPicker(action);
+    if (!client.nativeDialog) return setPicker(action);
     void run(async () => {
       const path = await api.pickDirectory(titles[action]);
       if (path) await select(action, path);
@@ -241,7 +242,7 @@ export function SkillManager({ lang, onClose, onChange, DirectoryPicker }: Props
                 <FolderPlus size={14} />{tr('添加外部目录', 'Link directory')}</button>
             </div>
             <p className="text-slate-400">{tr('技能在所有项目间共享。导入会复制整个文件夹，外部目录只读。', 'Shared across projects. Import copies the entire folder. Linked directories are read-only.')}</p>
-            {!isTauriEnv() && <p className="text-amber-200">{tr('目录操作在运行 airoom 的主机上进行。', 'Folder operations run on the airoom host.')}</p>}
+            {!client.nativeDialog && <p className="text-amber-200">{tr('目录操作在运行 airoom 的主机上进行。', 'Folder operations run on the airoom host.')}</p>}
             <div className="relative">
               <Search className="absolute left-3 top-2 text-slate-500" size={15} />
               <input type="search" className={field + ' pl-9!'} placeholder={t.findSkill} aria-label={t.findSkill}

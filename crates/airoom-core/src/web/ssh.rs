@@ -3,21 +3,6 @@ use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use tokio::net::UnixListener;
 
-pub(super) fn server_info() -> Value {
-    let paths = std::env::var_os("PATH").unwrap_or_default();
-    let tools = ["codex", "claude", "agy", "git"]
-        .into_iter()
-        .filter(|name| {
-            std::env::split_paths(&paths).any(|dir| {
-                dir.join(name)
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            })
-        })
-        .collect::<Vec<_>>();
-    json!({ "version": env!("CARGO_PKG_VERSION"), "tools": tools })
-}
-
 pub fn run_ssh_server() -> Result<()> {
     let runtime = Arc::new(AppRuntime::new()?.with_binary_kind("airoom-server"));
     let dir = runtime.global_dir().join("ssh");

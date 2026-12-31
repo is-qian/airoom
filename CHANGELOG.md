@@ -2,6 +2,16 @@
 
 [English guide](docs/guide.md) · [中文使用指南](docs/guide_zh.md) · [Releases](https://github.com/is-qian/airoom/releases)
 
+## [Unreleased]
+
+**升级提醒** 桌面端、SSH 服务端和网页服务端需同时升级。旧版桌面端连接新版 SSH 服务端时会提示版本不一致。
+
+### 更新亮点 / Highlights
+- 本地窗口、SSH 窗口和浏览器改用同一套 API 路由，三种方式的行为和错误提示保持一致。
+- HTTP 错误统一返回 `{"error", "code"}`。权限错误由 500 改为 403，请求体过大由 400 改为 413，依赖旧状态码的脚本需要调整。
+- 新增 `GET /api/capabilities`。界面按服务端能力显示远程访问、更新等功能。
+- SSH 窗口不能再调用本机命令。导入本机路径和远程访问设置只在本地窗口中可用。
+
 ## [v1.1.5] - 2026-12-30
 
 **升级提醒** 请先升级并重启 AiRoom，再到「扩展」升级插件。通过 SSH 或网页使用时，请同步升级服务端。仅支持面板 API 2。请先保存工作，遇到“版本不兼容”时，卸载该插件并重新安装[新版插件](https://github.com/is-qian/airoom-plugins/releases/tag/v1.2.5)。

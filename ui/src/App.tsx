@@ -3,10 +3,11 @@ import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } 
 import {
   api,
   getRemoteToken,
-  isTauriEnv,
   onRemoteAuthRequired,
   setRemoteToken,
 } from './api';
+import { client, hostCapabilities } from './capabilities';
+import { transport } from './transport';
 import { BmadSync, bmadStatuses, needsBmadAction, panelBmadActions, withBmadBadges } from './bmadNotifications';
 import { addUnread, unreadTotals, type UnreadRooms } from './petNotices';
 import type { ProjectActivity } from './workspaceExtension';
@@ -34,7 +35,7 @@ import { RightPanel, type RightPanelTab } from './components/RightPanel';
 import { resolveSearchTarget, type MessageLocation, type RoomSearchTarget } from './components/RoomSearch';
 import { Sidebar } from './components/Sidebar';
 import { SshModal } from './components/SshModal';
-import { desktop, passwordDenied, sshWindow, storagePrefix, type SshConnection } from './ssh';
+import { passwordDenied, sshWindow, storagePrefix, type SshConnection } from './ssh';
 import { WorkspaceRail } from './components/WorkspaceRail';
 import { ErrorDialog, ErrorToast } from './components/ErrorNotifications';
 import { emptyErrorHistory, errorHistory } from './errorHistory';
@@ -85,7 +86,9 @@ function resolveInitialWorkspaceId(
   wsList: WorkspaceInfo[],
   startupWsId: string | null,
 ): string | null {
-  if (!isTauriEnv() && !getDemoScene()) {
+  // The local window opens the project it was launched with; browsers and
+  // SSH windows return to the workspace they showed last.
+  if (transport.kind !== 'local' && !getDemoScene()) {
     try {
       const saved = window.localStorage.getItem(LAST_WORKSPACE_STORAGE_KEY);
       if (saved && wsList.some((w) => w.id === saved)) {
@@ -302,7 +305,7 @@ export const App: React.FC = () => {
   const [sshError, setSshError] = useState('');
   const [showRemoteDirModal, setShowRemoteDirModal] = useState(false);
   const [remoteAuthRequired, setRemoteAuthRequired] = useState(
-    () => !desktop && !getDemoScene() && !getRemoteToken(),
+    () => transport.kind === 'http' && !getDemoScene() && !getRemoteToken(),
   );
   const extensions = useExtensionState(!!globalConfig && !remoteAuthRequired && !getDemoScene());
   const { events } = extensions;
@@ -547,7 +550,7 @@ export const App: React.FC = () => {
   }, [clearRoomUnread]);
 
   useEffect(() => {
-    const demoScene = !desktop ? getDemoScene() : null;
+    const demoScene = transport.kind === 'http' ? getDemoScene() : null;
     if (demoScene) {
       setGlobalConfig(DEMO_GLOBAL_CONFIG);
       setWorkspaces(DEMO_WORKSPACES);
@@ -582,12 +585,12 @@ export const App: React.FC = () => {
     }
 
     const unsubAuth = onRemoteAuthRequired(() => {
-      if (!desktop && !getDemoScene()) {
+      if (transport.kind === 'http' && !getDemoScene()) {
         setRemoteAuthRequired(true);
       }
     });
 
-    if (!desktop && !getRemoteToken()) {
+    if (transport.kind === 'http' && !getRemoteToken()) {
       return () => {
         unsubAuth();
       };
@@ -611,7 +614,7 @@ export const App: React.FC = () => {
           await loadWorkspace(targetId);
         }
       } catch (err) {
-        if (!desktop && String(err).includes('Unauthorized')) {
+        if (transport.kind === 'http' && String(err).includes('Unauthorized')) {
           setRemoteAuthRequired(true);
         } else {
           reportError(String(err));
@@ -856,11 +859,15 @@ export const App: React.FC = () => {
         events.emit('', null, 'reconnect');
         restoreBmad();
         refreshWork();
+        void hostCapabilities(true).catch(() => {});
         if (connection) {
           setSsh(connection);
           setSshError('');
           void init();
-        } else if (!isTauriEnv()) void refreshAgentActivity(true);
+        } else if (transport.kind === 'http') {
+          // Events may have been missed while the SSE stream was down.
+          void refreshAgentActivity(true);
+        }
       }, (reason) => {
         if (!disposed) setSshError(reason);
       })
@@ -988,7 +995,7 @@ export const App: React.FC = () => {
   };
 
   const handleAddWorkspace = async () => {
-    if (!isTauriEnv()) {
+    if (!client.nativeDialog) {
       setShowRemoteDirModal(true);
       return;
     }
@@ -1323,7 +1330,7 @@ export const App: React.FC = () => {
     },
   );
 
-  if (!desktop && !getDemoScene() && remoteAuthRequired) {
+  if (transport.kind === 'http' && !getDemoScene() && remoteAuthRequired) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-slate-950 text-slate-100 p-6">
         <form
@@ -1537,7 +1544,7 @@ export const App: React.FC = () => {
         unreadByWorkspace={unreadByWorkspace}
         onSelectWorkspace={(id) => void loadWorkspace(id)}
         onAddWorkspace={() => void handleAddWorkspace()}
-        onOpenSsh={isTauriEnv() && !navigator.userAgent.includes('Windows') ? () => setShowSsh(true) : undefined}
+        onOpenSsh={client.sshClient ? () => setShowSsh(true) : undefined}
         onRemoveWorkspace={(id) => void handleRemoveWorkspace(id)}
         onCycleWorkspaceColor={(id, color) => void handleCycleWorkspaceColor(id, color)}
         onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}

@@ -170,14 +170,17 @@ pub async fn ssh_request(
             req = req.header("Content-Type", "application/json").body(body);
         }
         let response = req.send().await?;
-        let status = response.status();
-        let value = response.json::<Value>().await?;
-        ensure!(
-            status.is_success(),
-            "{}",
-            value["error"].as_str().unwrap_or("Remote request failed")
-        );
-        Ok::<_, anyhow::Error>(value)
+        let status = response.status().as_u16();
+        let text = response.text().await?;
+        // Same `{status, body}` shape as `api_request`, so every transport
+        // reports API errors the same way.
+        let body = if text.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text)
+                .unwrap_or_else(|_| json!({ "error": text, "code": "internal" }))
+        };
+        Ok::<_, anyhow::Error>(json!({ "status": status, "body": body }))
     };
     tokio::select! {
         _ = session.closed.cancelled() => Err("SSH window closed".into()),

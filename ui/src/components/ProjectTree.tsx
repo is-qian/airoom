@@ -18,7 +18,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, isTauriEnv } from '../api';
+import { api } from '../api';
+import { client } from '../capabilities';
 import { getT, type Lang } from '../i18n';
 import type { ProjectEntry, ProjectFilePreview } from '../types';
 
@@ -344,7 +345,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
     setContextMenu({ entry, x, y });
   };
 
-  const rootContextMenu = isTauriEnv()
+  const rootContextMenu = client.fileManager
     ? (e: React.MouseEvent) => handleContextMenu(e, { name: workspaceName, path: '', is_dir: true })
     : undefined;
 
@@ -643,7 +644,7 @@ export const ProjectTree: React.FC<ProjectTreeProps> = ({
               <span className="truncate">{t.previewFile}</span>
             </button>
           )}
-          {isTauriEnv() && (
+          {client.fileManager && (
             <button
               type="button"
               onClick={() => void openInFileManager(contextMenu.entry.path)}

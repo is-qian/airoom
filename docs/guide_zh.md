@@ -133,6 +133,8 @@ Linux 桌面压缩包里的安装脚本会创建启动图标，把 `airoom` 安�
 
 已安装桌面端时，也可以开启 **全局设置 → 网页远程访问**，或运行 `airoom serve`。两种方式都通过 HTTP 和服务器推送事件更新界面。持有已认证会话的人可以操作工作区，包括使用终端。
 
+脚本可以带上 `Authorization: Bearer <令牌>` 调用同一组 `/api/…` 接口。`GET /api/capabilities` 返回服务端版本和当前调用方可用的功能。出错时返回 `{"error": "…", "code": "…"}`：`401 unauthorized`、`403 permission`、`404 not_found`、`400 invalid_input`、`413 payload_too_large` 和 `500 internal`。导入本机路径和管理远程访问只能在本地桌面窗口中使用。
+
 ## 飞书与 Lark
 
 在全局设置中添加机器人。使用长连接时，在开放平台启用机器人能力，并订阅 `im.message.receive_v1` 事件。选择 WebSocket 模式，测试连接。可以配置多个机器人。
@@ -179,4 +181,4 @@ cargo build -p airoom --release
 
 只需服务端时，跳过最后一条命令。运行 `./target/release/airoom .` 或 `./target/release/airoom-server .` 启动。在 Linux 上自行编译桌面端时，可把同版本的 Linux 服务端放在桌面程序旁，供相同架构的远端主机使用。跨平台或跨架构时，将匹配的 Linux 服务端命名为 `airoom-server-linux-x86_64` 或 `airoom-server-linux-aarch64`，放在桌面程序旁。
 
-[Rust 核心](../crates/airoom-core/)管理项目、成员调度和存储。[桌面端](../src-tauri/)与[独立服务端](../crates/airoom-server/)共用 [React 界面](../ui/src/)。打包步骤见[发布工作流](../.github/workflows/release.yml)。
+[Rust 核心](../crates/airoom-core/)管理项目、成员调度和存储。[桌面端](../src-tauri/)与[独立服务端](../crates/airoom-server/)共用 [React 界面](../ui/src/)。所有窗口都调用由 [`airoom_core::api`](../crates/airoom-core/src/api/) 统一路由的同一套接口：本地窗口在进程内调用，SSH 窗口经隧道调用，浏览器走 HTTP。打包步骤见[发布工作流](../.github/workflows/release.yml)。

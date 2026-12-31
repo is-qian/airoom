@@ -15,7 +15,7 @@ import type {
   Room,
   WorkspaceInfo,
 } from '../types';
-import { isTauriEnv } from '../api';
+import { client } from '../capabilities';
 import type { PanelActivity, PanelModule, WorkspaceExtension } from '../workspaceExtension';
 import { hasSerialAccess, panelRequest } from '../panelServices';
 import { panelMetadata } from '../panelMetadata';
@@ -84,7 +84,7 @@ function PanelSlot({ id, generation, module, info, active, context, indicate }: 
   const target = requestedTab?.tab === `extension:${id}` && requestedTab.workspaceId === workspaceId &&
     requestedTab.roomId === room?.id ? requestedTab.target : undefined;
   return <Panel {...{ active, lang, workspaceId, query, target }}
-    localDesktop={isTauriEnv()} workspacePath={room?.worktree_path || workspacePath}
+    localDesktop={client.nativeDialog} workspacePath={room?.worktree_path || workspacePath}
     host={panels[id]?.host} refresh={refresh[id] ?? 0} session={scope.session}
     activity={info.activity || info.workIntervalMs ? activity : undefined}
     messages={messages}

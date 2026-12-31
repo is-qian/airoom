@@ -1,6 +1,6 @@
-use airoom_core::web::{run_headless_serve, AssetLookup};
+use airoom_core::cli::ServeArgs;
+use airoom_core::web::AssetLookup;
 use clap::{Parser, Subcommand};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
@@ -14,14 +14,8 @@ include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
 struct ServerCli {
     #[command(subcommand)]
     command: Option<ServerSubcommand>,
-    /// Project directory to open (defaults to current working directory)
-    path: Option<PathBuf>,
-    /// Listen address, e.g. 127.0.0.1:8765 or 0.0.0.0:8765
-    #[arg(long, default_value = "127.0.0.1:8765")]
-    listen: String,
-    /// Optional access token (defaults to saved config token or generated random token)
-    #[arg(long)]
-    token: Option<String>,
+    #[command(flatten)]
+    serve: ServeArgs,
 }
 
 #[derive(Subcommand, Debug)]
@@ -30,16 +24,7 @@ enum ServerSubcommand {
     #[cfg(unix)]
     SshServe,
     /// Compatibility alias: start headless HTTP + SSE server
-    Serve {
-        /// Project directory to open (defaults to current working directory)
-        path: Option<PathBuf>,
-        /// Listen address, e.g. 127.0.0.1:8765 or 0.0.0.0:8765
-        #[arg(long, default_value = "127.0.0.1:8765")]
-        listen: String,
-        /// Optional access token (defaults to saved config token or generated random token)
-        #[arg(long)]
-        token: Option<String>,
-    },
+    Serve(ServeArgs),
 }
 
 fn embedded_asset_lookup() -> AssetLookup {
@@ -48,7 +33,7 @@ fn embedded_asset_lookup() -> AssetLookup {
 
 fn main() {
     let args = ServerCli::parse();
-    let (path, listen, token) = match args.command {
+    let serve = match args.command {
         #[cfg(unix)]
         Some(ServerSubcommand::SshServe) => {
             if let Err(err) = airoom_core::web::run_ssh_server() {
@@ -57,21 +42,11 @@ fn main() {
             }
             return;
         }
-        Some(ServerSubcommand::Serve {
-            path,
-            listen,
-            token,
-        }) => (path, listen, token),
-        None => (args.path, args.listen, args.token),
+        Some(ServerSubcommand::Serve(serve)) => serve,
+        None => args.serve,
     };
 
-    if let Err(err) = run_headless_serve(
-        path,
-        &listen,
-        token,
-        embedded_asset_lookup(),
-        "airoom-server",
-    ) {
+    if let Err(err) = serve.run(embedded_asset_lookup(), "airoom-server") {
         eprintln!("Failed to start airoom-server: {err}");
         std::process::exit(1);
     }

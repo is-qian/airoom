@@ -2,7 +2,9 @@
 compile_error!("airoom requires Apple Silicon on macOS.");
 
 pub mod account_quota;
+pub mod api;
 pub mod bmad;
+pub mod cli;
 pub mod cli_protocols;
 pub mod config;
 pub mod db;

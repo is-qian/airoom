@@ -289,14 +289,20 @@ impl Tunnel {
             if socket.exists() {
                 if let Ok(response) = self
                     .client
-                    .get("http://localhost/api/ssh/info")
+                    .get("http://localhost/api/capabilities")
                     .timeout(Duration::from_secs(3))
                     .send()
                     .await
                 {
-                    self.info = response.error_for_status()?.json().await?;
-                    ensure!(self.info["version"] == env!("CARGO_PKG_VERSION"),
+                    // Servers older than /api/capabilities answer 404.
+                    let info: serde_json::Value = if response.status().is_success() {
+                        response.json().await?
+                    } else {
+                        serde_json::Value::Null
+                    };
+                    ensure!(info["version"] == env!("CARGO_PKG_VERSION"),
                         "A different airoom-server version is running. Stop the remote SSH service after its tasks finish and reconnect");
+                    self.info = info;
                     return Ok(());
                 }
                 failures += 1;

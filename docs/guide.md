@@ -143,6 +143,8 @@ From a directory containing the extracted server, run `./airoom-server .` to ope
 
 With the desktop app installed, use **Settings → Remote Web Access** or run `airoom serve`. Both browser options use HTTP and server-sent events. Anyone with access to the authenticated session can operate the workspace, including its terminal.
 
+Scripts can call the same `/api/…` endpoints with `Authorization: Bearer <token>`. `GET /api/capabilities` reports the server version and what this caller may do. Errors return `{"error": "…", "code": "…"}`: `401 unauthorized`, `403 permission`, `404 not_found`, `400 invalid_input`, `413 payload_too_large` and `500 internal`. Importing host paths and managing remote access only work in the local desktop window.
+
 ## Feishu and Lark
 
 In global settings, add a bot. For a long connection, enable the bot capability and subscribe to `im.message.receive_v1` in the platform console. Select WebSocket mode and test the connection. You can configure multiple bots.
@@ -189,4 +191,4 @@ cargo build -p airoom --release
 
 Skip the final command for a server-only build. Run `./target/release/airoom .` or `./target/release/airoom-server .`. A Linux desktop build can use a matching Linux server beside it for a host of the same architecture. For a different target, supply the matching Linux binary named `airoom-server-linux-x86_64` or `airoom-server-linux-aarch64` next to the desktop executable.
 
-The [Rust core](../crates/airoom-core/) manages projects, agent scheduling and storage. The [desktop shell](../src-tauri/) and [headless server](../crates/airoom-server/) share the [React UI](../ui/src/). See the [release workflow](../.github/workflows/release.yml) for packaging.
+The [Rust core](../crates/airoom-core/) manages projects, agent scheduling and storage. The [desktop shell](../src-tauri/) and [headless server](../crates/airoom-server/) share the [React UI](../ui/src/). Every window uses one API routed by [`airoom_core::api`](../crates/airoom-core/src/api/): the local window calls it in process, SSH windows through the tunnel and browsers over HTTP. See the [release workflow](../.github/workflows/release.yml) for packaging.
