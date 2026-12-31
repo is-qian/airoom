@@ -47,6 +47,7 @@ export interface WorkspaceExtension {
   fullHeight?: boolean;
   scroll?: boolean;
   resident?: boolean;
+  sidebar?: boolean;
   roomScoped?: boolean;
   activity?: boolean;
   workIntervalMs?: number;
