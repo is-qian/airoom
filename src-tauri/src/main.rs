@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tokio_util::sync::CancellationToken;
 
+mod autostart;
 #[cfg(unix)]
 mod daemon_client;
 mod desktop_notify;
@@ -704,7 +705,7 @@ async fn init_backend(
     {
         LockAttempt::Acquired(lock) => {
             #[cfg(target_os = "linux")]
-            if daemon_client::is_systemd_server_enabled(global_dir).await {
+            if daemon_client::is_systemd_server_runnable(global_dir).await {
                 // Release lock before starting the systemd server unit so it
                 // can become the single backend owner cleanly.
                 drop(lock);
@@ -876,18 +877,72 @@ fn main() {
                 }
             }
 
-            if let (Ok(show_item), Ok(quit_item)) = (
+            let autostart_checked = tauri::async_runtime::block_on(autostart::is_enabled());
+            if let (
+                Ok(show_item),
+                Ok(sep_top),
+                Ok(autostart_item),
+                Ok(sep_bottom),
+                Ok(quit_item),
+            ) = (
                 MenuItem::with_id(app, "show", "打开 airoom / Show Window", true, None::<&str>),
+                PredefinedMenuItem::separator(app),
+                CheckMenuItem::with_id(
+                    app,
+                    "autostart",
+                    "开机自启 / Start on Boot",
+                    true,
+                    autostart_checked,
+                    None::<&str>,
+                ),
+                PredefinedMenuItem::separator(app),
                 MenuItem::with_id(app, "quit", "退出 / Quit", true, None::<&str>),
             ) {
-                if let Ok(tray_menu) = Menu::with_items(app, &[&show_item, &quit_item]) {
+                if let Ok(tray_menu) = Menu::with_items(
+                    app,
+                    &[&show_item, &sep_top, &autostart_item, &sep_bottom, &quit_item],
+                ) {
                     if let Some(tray_icon) = desktop_notify::render_tray_icon(0) {
+                        let autostart_item_for_events = autostart_item.clone();
+                        let autostart_lock = Arc::new(tokio::sync::Mutex::new(()));
                         let _ = TrayIconBuilder::with_id("main-tray")
                             .icon(tray_icon)
                             .tooltip("airoom")
                             .menu(&tray_menu)
-                            .on_menu_event(|app, event| match event.id.as_ref() {
+                            .on_menu_event(move |app, event| match event.id.as_ref() {
                                 "show" => focus_main_window(app),
+                                "autostart" => {
+                                    let item = autostart_item_for_events.clone();
+                                    let lock = Arc::clone(&autostart_lock);
+                                    tauri::async_runtime::spawn(async move {
+                                        let _guard = lock.lock().await;
+                                        let desired = match item.is_checked() {
+                                            Ok(v) => v,
+                                            Err(err) => {
+                                                eprintln!(
+                                                    "airoom: failed to read autostart menu state: {err}"
+                                                );
+                                                return;
+                                            }
+                                        };
+                                        let _ = item.set_enabled(false);
+                                        let result = autostart::set_enabled(desired).await;
+                                        let actual = autostart::is_enabled().await;
+                                        let _ = item.set_checked(actual);
+                                        let _ = item.set_enabled(true);
+                                        if let Err(err) = result {
+                                            eprintln!(
+                                                "airoom: failed to update autostart ({desired}): {err}"
+                                            );
+                                            desktop_notify::spawn_system_notification(
+                                                "airoom".into(),
+                                                format!(
+                                                    "更新开机自启设置失败 / Failed to update Start on Boot: {err}"
+                                                ),
+                                            );
+                                        }
+                                    });
+                                }
                                 "quit" => begin_full_quit(app.clone()),
                                 _ => {}
                             })

@@ -62,19 +62,22 @@ impl Worker {
         let (_, caps) = verified_manifest(dir, id, Source::read(dir)?.as_ref())?;
         let workspaces = Arc::new(Mutex::new(BTreeSet::new()));
         let active = workspaces.clone();
-        let mut child = Command::new(dir.join(format!(
+        let mut cmd = Command::new(dir.join(format!(
             "airoom-plugin-{id}{}",
             std::env::consts::EXE_SUFFIX
-        )))
-        .env(
+        )));
+        cmd.env(
             "AIROOM_WORKSPACE_EVENTS",
             if caps.events.is_empty() { "0" } else { "1" },
         )
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+        for var in crate::web::SYSTEMD_SERVICE_ENV_VARS {
+            cmd.env_remove(var);
+        }
+        let mut child = cmd.spawn()?;
         let input = child.stdin.take();
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let (tx, replies) = mpsc::sync_channel(1);

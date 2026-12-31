@@ -19,9 +19,12 @@ impl Drop for Server {
 }
 
 fn spawn_serve(home: &Path, token: &str) -> Server {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_airoom-server"));
+    for var in airoom_core::web::SYSTEMD_SERVICE_ENV_VARS {
+        cmd.env_remove(var);
+    }
     Server(
-        Command::new(env!("CARGO_BIN_EXE_airoom-server"))
-            .env("HOME", home)
+        cmd.env("HOME", home)
             .current_dir(home)
             .args(["--listen", "127.0.0.1:0", "--token", token])
             .stdout(Stdio::piped())
@@ -287,9 +290,12 @@ fn daemon_shutdown_api_exits_cleanly_with_zero_and_notifies_systemd() {
 
     // Launch with DISPLAY and WAYLAND_DISPLAY stripped to simulate a headless
     // or pre-login system, and attach a mock NOTIFY_SOCKET.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_airoom-server"));
+    for var in airoom_core::web::SYSTEMD_SERVICE_ENV_VARS {
+        cmd.env_remove(var);
+    }
     let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_airoom-server"))
-            .env("HOME", home.path())
+        cmd.env("HOME", home.path())
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             .env("NOTIFY_SOCKET", &notify_sock_path)

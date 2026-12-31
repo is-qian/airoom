@@ -14,6 +14,9 @@ pub async fn run_command(workspace_root: &Path, command: &str, timeout_secs: u64
         c
     };
     cmd.current_dir(workspace_root);
+    for var in crate::web::SYSTEMD_SERVICE_ENV_VARS {
+        cmd.env_remove(var);
+    }
 
     let output = tokio::time::timeout(Duration::from_secs(timeout_secs.max(1)), cmd.output())
         .await

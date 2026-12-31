@@ -50,13 +50,22 @@ pub enum LockAttempt {
 
 /// Exclusive advisory lock on `<global_dir>/run/daemon.lock`.
 pub struct DaemonLock {
-    _file: File,
+    file: File,
     global_dir: PathBuf,
 }
 
 impl DaemonLock {
     pub fn global_dir(&self) -> &Path {
         &self.global_dir
+    }
+}
+
+impl Drop for DaemonLock {
+    fn drop(&mut self) {
+        // Explicitly unlock before closing the fd so an in-flight fork/exec on
+        // another thread cannot briefly keep the flock held on the shared open
+        // file description.
+        let _ = self.file.unlock();
     }
 }
 
@@ -130,7 +139,7 @@ pub fn try_acquire_daemon_lock(
                 let _ = file.flush();
             }
             Ok(LockAttempt::Acquired(DaemonLock {
-                _file: file,
+                file,
                 global_dir: global_dir.to_path_buf(),
             }))
         }
@@ -170,7 +179,10 @@ pub fn inspect_daemon_lock(global_dir: &Path) -> Result<DaemonLockStatus> {
         Err(e) => return Err(e.into()),
     };
     match file.try_lock() {
-        Ok(()) => Ok(DaemonLockStatus::Free),
+        Ok(()) => {
+            let _ = file.unlock();
+            Ok(DaemonLockStatus::Free)
+        }
         Err(std::fs::TryLockError::WouldBlock) => {
             Ok(DaemonLockStatus::Held(read_daemon_info(&mut file)))
         }
@@ -212,16 +224,45 @@ fn parse_systemd_unit_from_cgroup(cgroup: &str) -> Option<String> {
     None
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn is_systemd_exec_process(exec_pid: Option<&str>, current_pid: u32) -> bool {
+    match exec_pid {
+        Some(raw) => raw.trim().parse::<u32>().ok() == Some(current_pid),
+        None => true,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn detect_systemd_unit_from(
+    invocation_id: Option<&str>,
+    exec_pid: Option<&str>,
+    current_pid: u32,
+    cgroup: &str,
+) -> Option<String> {
+    if invocation_id.is_none_or(|v| v.trim().is_empty()) {
+        return None;
+    }
+    if !is_systemd_exec_process(exec_pid, current_pid) {
+        return None;
+    }
+    parse_systemd_unit_from_cgroup(cgroup)
+}
+
 /// Detect whether the current process is directly managed by a Linux user
-/// `airoom*.service` systemd unit.
+/// `airoom*.service` systemd unit (and not a descendant such as a spawned
+/// agent, plugin, terminal, or test runner inheriting the unit's cgroup).
 pub fn detect_current_systemd_unit() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        if std::env::var_os("INVOCATION_ID").is_none_or(|v| v.is_empty()) {
-            return None;
-        }
+        let invocation_id = std::env::var("INVOCATION_ID").ok();
+        let exec_pid = std::env::var("SYSTEMD_EXEC_PID").ok();
         let raw = fs::read_to_string("/proc/self/cgroup").ok()?;
-        parse_systemd_unit_from_cgroup(&raw)
+        detect_systemd_unit_from(
+            invocation_id.as_deref(),
+            exec_pid.as_deref(),
+            std::process::id(),
+            &raw,
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -230,7 +271,8 @@ pub fn detect_current_systemd_unit() -> Option<String> {
 }
 
 /// Best-effort `sd_notify` implementation with zero external dependencies.
-/// Safe to call outside systemd (no-op when `NOTIFY_SOCKET` is unset).
+/// Safe to call outside systemd (no-op when `NOTIFY_SOCKET` is unset or when
+/// `SYSTEMD_EXEC_PID` belongs to a different parent process).
 pub fn notify_systemd(state: &str) {
     #[cfg(target_os = "linux")]
     {
@@ -238,6 +280,10 @@ pub fn notify_systemd(state: &str) {
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::net::{SocketAddr, UnixDatagram};
 
+        let exec_pid = std::env::var("SYSTEMD_EXEC_PID").ok();
+        if !is_systemd_exec_process(exec_pid.as_deref(), std::process::id()) {
+            return;
+        }
         let Some(raw) = std::env::var_os("NOTIFY_SOCKET") else {
             return;
         };
@@ -308,7 +354,15 @@ fn bind_private_socket(socket: &Path) -> Result<UnixListener> {
 
 struct OwnedLocks {
     _daemon: DaemonLock,
-    _ssh: Option<File>,
+    ssh: Option<File>,
+}
+
+impl Drop for OwnedLocks {
+    fn drop(&mut self) {
+        if let Some(ssh) = &self.ssh {
+            let _ = ssh.unlock();
+        }
+    }
 }
 
 /// Active local + SSH Unix socket servers tied to a single `AppRuntime`.
@@ -433,7 +487,7 @@ impl DaemonHost {
             ssh_socket,
             locks: Mutex::new(Some(OwnedLocks {
                 _daemon: lock,
-                _ssh: acquired_ssh_lock,
+                ssh: acquired_ssh_lock,
             })),
         })
     }
@@ -523,6 +577,41 @@ mod tests {
         );
         assert_eq!(
             parse_systemd_unit_from_cgroup("0::/system.slice/airoom-server.service\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn detect_systemd_unit_ignores_descendant_processes_with_different_exec_pid() {
+        let cgroup =
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/airoom-server.service\n";
+        assert_eq!(
+            detect_systemd_unit_from(Some("inv-1"), Some("4242"), 4242, cgroup),
+            Some("airoom-server.service".to_string())
+        );
+        // Descendant process (e.g. agent, terminal, or cargo test) running inside
+        // airoom-server.service's cgroup must NOT claim to be the systemd service.
+        assert_eq!(
+            detect_systemd_unit_from(Some("inv-1"), Some("4242"), 9999, cgroup),
+            None
+        );
+        // Empty or invalid SYSTEMD_EXEC_PID must also fail closed.
+        assert_eq!(
+            detect_systemd_unit_from(Some("inv-1"), Some(""), 4242, cgroup),
+            None
+        );
+        assert_eq!(
+            detect_systemd_unit_from(Some("inv-1"), Some("not-a-pid"), 4242, cgroup),
+            None
+        );
+        // Older systemd without SYSTEMD_EXEC_PID falls back to INVOCATION_ID + cgroup.
+        assert_eq!(
+            detect_systemd_unit_from(Some("inv-1"), None, 4242, cgroup),
+            Some("airoom-server.service".to_string())
+        );
+        // Missing INVOCATION_ID returns None.
+        assert_eq!(
+            detect_systemd_unit_from(None, Some("4242"), 4242, cgroup),
             None
         );
     }

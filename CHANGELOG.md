@@ -9,7 +9,7 @@
 ### 更新亮点 / Highlights
 - 本地窗口、SSH 窗口和浏览器改用同一套 API 路由，三种方式的行为和错误提示保持一致。
 - 新增单后端守护进程模式：Linux/macOS 上同一用户只运行一个 `AppRuntime` 实例（由 `~/.airoom/run/daemon.lock` 与 `daemon.sock` 协调）。若 `airoom-server` 已在后台运行，桌面端 `airoom` 会直接附着到该服务，`ssh-serve` 也会复用同一运行时，不再开启第二个端口或重复建立飞书连接。
-- 优化桌面状态栏与退出生命周期：点击主窗口关闭按钮默认最小化/隐藏到系统状态栏并保持后台服务运行；右键状态栏图标选择「退出」会完整关闭桌面窗口、附着的 `airoom-server` 守护进程/systemd 服务、飞书连接器和全部插件子进程。新增 `--tray` 与 `--attach-only` 启动参数及 `POST /api/daemon/shutdown`（仅本机可用），并支持 `sd_notify` 与 Linux `airoom-server.service` / `airoom-tray.service` 双单元联动（无桌面和开机未登录桌面时服务端正常自启，进入桌面后自动显示状态栏图标）。
+- 优化桌面状态栏与退出生命周期：点击主窗口关闭按钮默认最小化/隐藏到系统状态栏并保持后台服务运行；右键状态栏图标新增「开机自启 / Start on Boot」勾选项（Linux 上已安装 `airoom-server.service` 时联动 `systemd --user` 启停自启，否则使用系统登录自启），选择「退出」会完整关闭桌面窗口、附着的 `airoom-server` 守护进程/systemd 服务、飞书连接器和全部插件子进程。新增 `--tray` 与 `--attach-only` 启动参数及 `POST /api/daemon/shutdown`（仅本机可用），并支持 `sd_notify` 与 Linux `airoom-server.service` / `airoom-tray.service` 双单元联动（无桌面和开机未登录桌面时服务端正常自启，进入桌面后自动显示状态栏图标）。
 - HTTP 错误统一返回 `{"error", "code"}`。权限错误由 500 改为 403，请求体过大由 400 改为 413，依赖旧状态码的脚本需要调整。
 - 新增 `GET /api/capabilities`。界面按服务端能力显示远程访问、更新等功能。
 - SSH 窗口不能再调用本机命令。导入本机路径和远程访问设置只在本地窗口中可用。

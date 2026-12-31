@@ -956,6 +956,9 @@ async fn run_cli_subprocess(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for var in crate::web::SYSTEMD_SERVICE_ENV_VARS {
+        cmd.env_remove(var);
+    }
 
     for (k, v) in extra_env {
         cmd.env(k, v);

@@ -283,16 +283,22 @@ pub(crate) async fn shutdown_attached_daemon(client: &DaemonClient, global_dir: 
             .as_deref()
             .filter(|u| is_valid_airoom_systemd_unit(u))
         {
-            // When the desktop shell itself runs under a systemd unit (e.g.
-            // airoom-tray.service with PartOf= + After=airoom-server.service),
-            // use --no-block so stopping the server unit does not deadlock
-            // waiting for this tray process to exit first.
-            let no_block = detect_current_systemd_unit().is_some();
-            if stop_systemd_unit(unit, no_block).await {
-                if !no_block {
-                    wait_daemon_lock_free(global_dir, Duration::from_secs(3)).await;
+            // Verify the lock holder PID is actually the live MainPID of that
+            // systemd unit before calling `systemctl stop`. This prevents an
+            // isolated or test daemon running inside the unit's cgroup from
+            // ever stopping the real production service.
+            if systemd_unit_matches_pid(unit, info.pid).await {
+                // When the desktop shell itself runs under a systemd unit (e.g.
+                // airoom-tray.service with PartOf= + After=airoom-server.service),
+                // use --no-block so stopping the server unit does not deadlock
+                // waiting for this tray process to exit first.
+                let no_block = detect_current_systemd_unit().is_some();
+                if stop_systemd_unit(unit, no_block).await {
+                    if !no_block {
+                        wait_daemon_lock_free(global_dir, Duration::from_secs(3)).await;
+                    }
+                    return;
                 }
-                return;
             }
         }
     }
@@ -316,6 +322,24 @@ async fn wait_daemon_lock_free(global_dir: &Path, timeout: Duration) {
 }
 
 #[cfg(target_os = "linux")]
+async fn systemd_unit_matches_pid(unit: &str, expected_pid: u32) -> bool {
+    if expected_pid == 0 {
+        return false;
+    }
+    let mut cmd = tokio::process::Command::new("systemctl");
+    cmd.args(["--user", "show", "-p", "MainPID", "--value", "--", unit]);
+    let output = match tokio::time::timeout(Duration::from_secs(3), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => out,
+        _ => return false,
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<u32>()
+        .ok()
+        == Some(expected_pid)
+}
+
+#[cfg(target_os = "linux")]
 async fn stop_systemd_unit(unit: &str, no_block: bool) -> bool {
     let mut cmd = tokio::process::Command::new("systemctl");
     cmd.args(["--user", "stop"]);
@@ -334,24 +358,33 @@ async fn stop_systemd_unit(unit: &str, no_block: bool) -> bool {
     )
 }
 
-/// Check whether `airoom-server.service` is installed in the current HOME and
-/// enabled in `systemd --user`.
+/// Check whether `airoom-server.service` is installed for the current account
+/// and runnable (i.e. not masked) in `systemd --user`.
+///
+/// A `disabled` unit is still runnable when the user manually launches the
+/// desktop app: disabling boot auto-start only prevents automatic activation on
+/// boot, without switching manual launches to a different port/backend mode.
 #[cfg(target_os = "linux")]
-pub(crate) async fn is_systemd_server_enabled(global_dir: &Path) -> bool {
+pub(crate) async fn is_systemd_server_runnable(global_dir: &Path) -> bool {
     let Some(home) = global_dir.parent() else {
         return false;
     };
-    if !home
-        .join(".config/systemd/user/airoom-server.service")
-        .is_file()
-    {
+    let is_real_home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .is_some_and(|env_home| env_home == home);
+    let config_home = crate::autostart::xdg_config_home(home);
+    if !crate::autostart::is_systemd_unit_installed(
+        &config_home,
+        crate::autostart::SERVER_UNIT,
+        is_real_home,
+    ) {
         return false;
     }
-    let mut cmd = tokio::process::Command::new("systemctl");
-    cmd.args(["--user", "is-enabled", "--quiet", "airoom-server.service"]);
     matches!(
-        tokio::time::timeout(Duration::from_secs(3), cmd.status()).await,
-        Ok(Ok(st)) if st.success()
+        crate::autostart::query_systemd_unit_state(crate::autostart::SERVER_UNIT)
+            .await
+            .as_deref(),
+        Some(state) if crate::autostart::is_unit_state_runnable(state)
     )
 }
 
@@ -516,6 +549,33 @@ mod tests {
         let client = attach_existing_daemon(global.path(), Duration::from_secs(2))
             .await
             .unwrap();
+
+        // Even if the lock file records a valid systemd unit name (e.g. when a
+        // child/test process ran inside airoom-server.service's cgroup), shutdown
+        // must verify MainPID matches info.pid and fall back to HTTP shutdown
+        // instead of stopping the real user service.
+        #[cfg(target_os = "linux")]
+        {
+            let spoofed = serde_json::json!({
+                "pid": std::process::id(),
+                "binary": "airoom-server",
+                "version": env!("CARGO_PKG_VERSION"),
+                "mode": "serve",
+                "systemd_unit": "airoom-server.service",
+            });
+            std::fs::write(
+                daemon_lock_path(global.path()),
+                serde_json::to_vec(&spoofed).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                inspect_daemon_lock(global.path()).unwrap(),
+                DaemonLockStatus::Held(Some(info))
+                    if info.systemd_unit.as_deref() == Some("airoom-server.service")
+                        && info.pid == std::process::id()
+            ));
+        }
+
         shutdown_attached_daemon(&client, global.path()).await;
         stopper.await.unwrap();
         assert!(matches!(

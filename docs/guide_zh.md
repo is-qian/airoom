@@ -133,7 +133,7 @@ Linux 桌面压缩包里的安装脚本会创建启动图标，把 `airoom` 安�
 
 进入解压后的服务端目录，运行 `./airoom-server .` 打开当前目录。也可以把 `.` 换成项目目录。默认监听本机回环地址的 `8765` 端口。打开终端打印的网址，输入启动时显示的访问口令。需要从另一台机器访问时，可通过 SSH 转发端口。
 
-已安装桌面端时，也可以开启 **全局设置 → 网页远程访问**，或运行 `airoom serve`。在 Linux 和 macOS 上，同一账号同时只会运行一个后端实例（通过 `~/.airoom/run/daemon.sock` 协调）：若 `airoom-server` 已作为常驻服务运行，启动桌面端 `airoom` 会自动附着到该服务，不会再开第二个端口或重复建立飞书连接；远端 SSH 连接也会复用同一运行时。点击主窗口关闭按钮会隐藏到系统状态栏并保持后台服务在线；右键状态栏图标选择「退出」会完整停止桌面端、附着的后台守护进程、飞书连接和全部插件进程。Linux 上可搭配 [scripts/systemd/](../scripts/systemd/) 中的 `airoom-server.service` 与 `airoom-tray.service` 实现无桌面或未登录桌面时服务端开机自启，登录后自动驻留状态栏（`airoom --tray --attach-only`）。两种方式都通过 HTTP 和服务器推送事件更新界面。持有已认证会话的人可以操作工作区，包括使用终端。
+已安装桌面端时，也可以开启 **全局设置 → 网页远程访问**，或运行 `airoom serve`。在 Linux 和 macOS 上，同一账号同时只会运行一个后端实例（通过 `~/.airoom/run/daemon.sock` 协调）：若 `airoom-server` 已作为常驻服务运行，启动桌面端 `airoom` 会自动附着到该服务，不会再开第二个端口或重复建立飞书连接；远端 SSH 连接也会复用同一运行时。点击主窗口关闭按钮会隐藏到系统状态栏并保持后台服务在线；右键状态栏图标可勾选「开机自启」（已安装 `systemd --user` 单元时同步启停 `airoom-server.service` 与 `airoom-tray.service`，否则管理 XDG/系统自启项），选择「退出」会完整停止桌面端、附着的后台守护进程、飞书连接和全部插件进程。Linux 上可搭配 [scripts/systemd/](../scripts/systemd/) 中的 `airoom-server.service` 与 `airoom-tray.service` 实现无桌面或未登录桌面时服务端开机自启，登录后自动驻留状态栏（`airoom --tray --attach-only`）。两种方式都通过 HTTP 和服务器推送事件更新界面。持有已认证会话的人可以操作工作区，包括使用终端。
 
 脚本可以带上 `Authorization: Bearer <令牌>` 调用同一组 `/api/…` 接口。`GET /api/capabilities` 返回服务端版本和当前调用方可用的功能。出错时返回 `{"error": "…", "code": "…"}`：`401 unauthorized`、`403 permission`、`404 not_found`、`400 invalid_input`、`413 payload_too_large` 和 `500 internal`。导入本机路径和管理远程访问只能在本地桌面窗口中使用。
 

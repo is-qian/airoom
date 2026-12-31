@@ -19,6 +19,17 @@ use uuid::Uuid;
 
 pub type AssetLookup = Arc<dyn Fn(&str) -> Option<(String, Vec<u8>)> + Send + Sync>;
 
+/// Environment variables scoped to a systemd service's own main process.
+/// Strip these when spawning agents, plugins, or shell tools so child processes
+/// do not impersonate the parent `airoom-server.service` unit.
+pub const SYSTEMD_SERVICE_ENV_VARS: &[&str] = &[
+    "NOTIFY_SOCKET",
+    "INVOCATION_ID",
+    "SYSTEMD_EXEC_PID",
+    "WATCHDOG_PID",
+    "WATCHDOG_USEC",
+];
+
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 
 pub fn generate_remote_token() -> String {

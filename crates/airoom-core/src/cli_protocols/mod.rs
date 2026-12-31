@@ -228,6 +228,9 @@ pub(crate) async fn spawn_ndjson_cli(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for var in crate::web::SYSTEMD_SERVICE_ENV_VARS {
+        cmd.env_remove(var);
+    }
 
     if let Some(root) = managed_pkg_root {
         cmd.env("CODEX_MANAGED_PACKAGE_ROOT", root);
