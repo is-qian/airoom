@@ -4,7 +4,7 @@
 <main style="display:flex;height:650px"></main>
 <output>Running…</output>
 <script type="module">
-  import { createElement, StrictMode } from 'react';
+  import { createElement, StrictMode, useLayoutEffect } from 'react';
   import { flushSync } from 'react-dom';
   import { createRoot } from 'react-dom/client';
   import { client } from '../src/capabilities';
@@ -55,6 +55,12 @@
       const error = await loadFixture('obsolete', script, version).then(() => null, String);
       check(error?.includes('Panel API 2 required') && !globalThis.obsoletePanelRan, 'unsupported API executed');
     }
+    for (const field of ['sidebar', 'resident']) {
+      const script = `export function Panel() {}
+        export function workspaceExtension() { return { title: 'Demo', description: '', ${field}: 'false' }; }`;
+      const error = await loadFixture('demo', script, 2).then(() => null, String);
+      check(error?.includes('Invalid workspace extension'), 'accepted non-boolean ' + field);
+    }
     const loaded = {};
     for (const { id } of items) {
       loaded[id] = await fixture(id);
@@ -74,12 +80,17 @@
       flushSync(() => root.render(createElement(StrictMode, null, createElement(RightPanel, props))));
       await pause();
       check(!host.querySelector('[role=alert]'), id + ' ' + host.querySelector('[role=alert]')?.textContent);
-      if (id === 'desktop-pet' && loaded[id].workspaceExtension('en').sidebar === false) {
-        check(!host.querySelector('button[title="Desktop Pet"]'), 'pet still has a sidebar tab');
-        check(host.querySelector('[data-plugin="desktop-pet"]'), 'missing extension card');
+      const info = loaded[id].workspaceExtension('en');
+      if (info.sidebar === false) {
+        check(!host.querySelector(`[aria-keyshortcuts][title="${info.title}"]`), id + ' still has a sidebar tab');
+        const card = host.querySelector(`[data-plugin="${id}"]`);
+        check(card, 'missing extension card');
+        const bounds = card.getBoundingClientRect();
+        const viewport = card.parentElement.getBoundingClientRect();
+        check(bounds.top < viewport.bottom && bounds.bottom > viewport.top, id + ' card outside view');
         return;
       }
-      check(host.querySelector('[aria-keyshortcuts][aria-pressed=true]')?.title === loaded[id].workspaceExtension('en').title, id);
+      check(host.querySelector('[aria-keyshortcuts][aria-pressed=true]')?.title === info.title, id);
     }
     await show('serial');
     check(host.querySelector('select')?.value === 'SIM1', 'serial scan');
@@ -151,6 +162,38 @@
     delete loaded.terminal;
     await show('serial');
     check(!host.querySelector('button[title="Terminal"]'), 'disabled panel');
+    const mounted = new Map();
+    function addPanel(id, options) {
+      items.push({ id, generation: 'test', panelProtocol: 1 });
+      loaded[id] = {
+        workspaceExtension: () => ({ title: id, description: '', ...options }),
+        Panel({ active, session }) {
+          useLayoutEffect(() => {
+            mounted.set(id, { active, session });
+            return () => mounted.delete(id);
+          }, [active, session]);
+          return active ? createElement('span', { 'data-content': id }, id) : null;
+        },
+      };
+    }
+    addPanel('default-tab', {});
+    addPanel('explicit-tab', { sidebar: true });
+    addPanel('background', { sidebar: false, resident: true });
+    addPanel('on-demand', { sidebar: false });
+    await show('default-tab');
+    const background = mounted.get('background');
+    check(background?.active === false && !mounted.has('on-demand'), 'incorrect initial lifetime');
+    await show('on-demand');
+    for (const id of ['background', 'on-demand']) {
+      check(host.querySelector(`[data-plugin="${id}"] [data-content="${id}"]`), id + ' in wrong card');
+    }
+    check(!mounted.has('default-tab'), 'default panel stayed mounted');
+    await show('explicit-tab');
+    check(!mounted.has('on-demand') && !mounted.get('background').active, 'incorrect hidden lifetime');
+    check(mounted.get('background').session === background.session, 'resident session recreated');
+    delete loaded.background;
+    await show('default-tab');
+    check(!mounted.has('background'), 'disabled resident panel still mounted');
     root.unmount();
     output.textContent = 'PASS';
   } catch (error) {
