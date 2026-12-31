@@ -1,3 +1,6 @@
+import { parseOrder } from './listOrder.ts';
+export { moveItem as moveTab } from './listOrder.ts';
+
 export const MIN_PANEL_WIDTH = 240;
 export const MAX_PANEL_WIDTH = 700;
 
@@ -8,22 +11,6 @@ export function panelWidthLimit(windowWidth: number, sidebarWidth: number) {
 }
 
 export function parseTabOrder(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const ids = JSON.parse(raw);
-    return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === 'string')
-      .map(id => ['serial', 'terminal', 'hardware'].includes(id) ? 'extension:' + id : id))] : [];
-  } catch {
-    return [];
-  }
-}
-
-export function moveTab(order: string[], id: string, target: string): string[] {
-  const from = order.indexOf(id);
-  const to = order.indexOf(target);
-  if (from < 0 || to < 0 || from === to) return order;
-  const next = [...order];
-  next.splice(from, 1);
-  next.splice(to, 0, id);
-  return next;
+  return [...new Set(parseOrder(raw).map(id =>
+    ['serial', 'terminal', 'hardware'].includes(id) ? 'extension:' + id : id))];
 }

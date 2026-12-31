@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
 import type { Agent, AgentGroup, RoomAgentStats } from '../types';
+import { useListOrder } from './useListOrder';
 import { aggregateAgentStats, formatTokenCount } from './AgentInspectorModal';
 
 const agentDragType = 'application/x-airoom-agent';
@@ -267,6 +268,12 @@ export const AgentList: React.FC<AgentListProps> = ({
     );
   };
 
+  const orderedGroups = useListOrder(
+    `airoom_agent_groups_${workspaceId}`,
+    groups,
+    group => group.id,
+    ({ id }) => setCollapsed(current => ({ ...current, [id]: !current[id] })),
+  );
   const knownGroupIds = new Set(groups.map((group) => group.id));
   const ungrouped = agents.filter((agent) => !agent.group_id || !knownGroupIds.has(agent.group_id));
 
@@ -336,15 +343,15 @@ export const AgentList: React.FC<AgentListProps> = ({
           {agents.map(renderAgent)}
         </div>
       ) : (
-        <div className="space-y-2">
-          {groups.map((group) => {
+        <div data-order-list className="space-y-2">
+          {orderedGroups.map(({ item: group, handlers, rowClass, handleClass }) => {
             const members = agents.filter((agent) => agent.group_id === group.id);
             const isCollapsed = collapsed[group.id] ?? false;
             return (
               <section
                 key={group.id}
                 {...dropProps(group.id, members)}
-                className={`rounded-lg py-0.5 transition-colors ${
+                className={`rounded-lg py-0.5 transition-colors ${rowClass} ${
                   dropTarget?.groupId === group.id ? 'bg-blue-500/15 ring-1 ring-blue-500/50' : ''
                 }`}
               >
@@ -380,20 +387,16 @@ export const AgentList: React.FC<AgentListProps> = ({
                       <button
                         type="button"
                         aria-expanded={!isCollapsed}
-                        onClick={() =>
-                          setCollapsed((current) => ({
-                            ...current,
-                            [group.id]: !isCollapsed,
-                          }))
-                        }
-                        className="flex items-center gap-1.5 min-w-0 flex-1 text-left text-[11px] text-slate-300 hover:text-white py-1 cursor-pointer"
+                        {...handlers}
+                        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                        className={`flex items-center gap-1.5 min-w-0 flex-1 text-left text-[11px] text-slate-300 hover:text-white py-1 ${handleClass}`}
                       >
                         {isCollapsed ? (
                           <ChevronRight className="w-3 h-3 shrink-0" />
                         ) : (
                           <ChevronDown className="w-3 h-3 shrink-0" />
                         )}
-                        <Folder className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <Folder className="touch-none w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span className="truncate">{group.name}</span>
                         {isCollapsed && renderGroupUnread(members)}
                         <span className="text-slate-500 shrink-0">{members.length}</span>

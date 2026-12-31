@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { getT, type Lang } from '../i18n';
 import type { Agent, AgentGroup, Room, RoomAgentStats, SearchHit, WorkspaceInfo } from '../types';
+import { useListOrder } from './useListOrder';
 import { AgentList } from './AgentList';
 import { highlightMatches } from './MarkdownText';
 import { resolveWorkspaceColor } from './WorkspaceRail';
@@ -73,7 +74,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onAssignAgentToGroup,
 }) => {
   const t = getT(lang);
-  const groupRooms = rooms.filter((r) => r.kind === 'group');
+  const groupRooms = useListOrder(
+    `airoom_group_rooms_${workspace?.id}`,
+    rooms.filter(room => room.kind === 'group'),
+    room => room.id,
+    room => onSelectRoom(room.id),
+  );
   const wsColor = resolveWorkspaceColor(workspace);
 
   return (
@@ -175,8 +181,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <MessageSquarePlus className="w-3.5 h-3.5" />
               </button>
             </div>
-            <div className="space-y-0.5">
-              {groupRooms.map((room) => {
+            <div data-order-list className="space-y-0.5">
+              {groupRooms.map(({ item: room, handlers, rowClass, handleClass }) => {
                 const active = room.id === activeRoomId;
                 const unread = unreadByRoom[room.id] ?? 0;
                 const pendingCnt = pendingApprovalRoomIds[room.id] ?? 0;
@@ -184,8 +190,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     key={room.id}
                     type="button"
-                    onClick={() => onSelectRoom(room.id)}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                    {...handlers}
+                    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${rowClass} ${handleClass} ${
                       active
                         ? 'bg-blue-600/20 text-blue-300 font-medium border border-blue-500/30'
                         : unread > 0 || pendingCnt > 0
@@ -194,7 +201,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }`}
                   >
                     <span className="flex items-center gap-1.5 min-w-0 flex-1 text-left">
-                      <Hash className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                      <Hash className="touch-none w-3.5 h-3.5 shrink-0 text-slate-400" />
                       <span className="truncate">{room.name}</span>
                       {room.worktree_branch && (
                         <span

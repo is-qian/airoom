@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sidebar group order</title>
+<style>main, aside { height: 85vh }</style>
+<main></main>
+<output>Running…</output>
+<script type="module">
+  import { createElement } from 'react';
+  import { flushSync } from 'react-dom';
+  import { createRoot } from 'react-dom/client';
+  import { Sidebar } from '../src/components/Sidebar';
+  import '../src/index.css';
+
+  const root = createRoot(document.querySelector('main'));
+  const selected = [];
+  function render(id, rooms = ['a', 'b', 'c']) {
+    flushSync(() => root.render(createElement(Sidebar, {
+      lang: 'en', width: 260, workspace: { id, name: id },
+      rooms: [...rooms.map(id => ({ id, name: id, kind: 'group' })), { id: 'dm', kind: 'dm' }],
+      agents: [{ id: 'agent', name: 'Agent', group_id: 'dev', role: '', dm_room_id: 'dm' }],
+      agentGroups: [{ id: 'dev', name: 'Dev' }, { id: 'qa', name: 'QA' }],
+      searchQuery: '', unreadByRoom: { b: 4 }, agentStatuses: {}, roomAgentStats: [],
+      pendingApprovalRoomIds: {}, bmadPending: new Set(),
+      onSelectRoom: id => selected.push(id),
+    })));
+  }
+
+  function check(order) {
+    const actual = Array.from(document.querySelectorAll('[data-order-handle]'), el => el.dataset.orderHandle);
+    if (actual.join(' ') !== order || selected.length) throw Error('Unexpected order or selection: ' + actual);
+  }
+  function move(id, key) {
+    const button = document.querySelector(`[data-order-handle="${id}"]`);
+    flushSync(() => button.dispatchEvent(new KeyboardEvent('keydown', { key, altKey: true, bubbles: true })));
+  }
+
+  const first = 'sidebar-order-test-a';
+  const second = 'sidebar-order-test-b';
+  function clearOrder() {
+    for (const id of [first, second]) {
+      localStorage.removeItem('airoom_group_rooms_' + id);
+      localStorage.removeItem('airoom_agent_groups_' + id);
+    }
+  }
+  clearOrder();
+  render(first);
+  check('a b c dev qa');
+  move('b', 'ArrowUp');
+  move('dev', 'ArrowDown');
+  check('b a c qa dev');
+  render(second);
+  check('a b c dev qa');
+  render(first);
+  check('b a c qa dev');
+  render(first, ['a', 'b', 'd']);
+  check('b a d qa dev');
+  clearOrder();
+  render(second);
+  document.querySelector('output').textContent = 'PASS';
+</script>

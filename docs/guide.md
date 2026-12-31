@@ -46,6 +46,8 @@ Open a new folder and choose **General → BMAD → Feature**. Use the default M
 
 Hover over a group name in the employee list and click **＋** to add an employee directly to that group.
 
+In the left sidebar, drag a group chat or an employee group heading up or down and release at the blue line. You can also focus the name and press `Alt + ↑` or `Alt + ↓`. The current client saves each list's order separately for each project. Ungrouped employees stay at the bottom.
+
 Install and sign in to each CLI on the machine that will run the project. Open global settings to configure providers, then use the gear beside an agent to select its provider, model, skills and permissions. Choose a model available to your account. Reasoning levels vary by provider and model.
 
 | Provider | Connection | What to check |
