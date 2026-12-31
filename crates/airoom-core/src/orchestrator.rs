@@ -563,7 +563,7 @@ impl RoomOrchestrator {
                 }
                 bmad_runner::check_serial_access(agent, &provider.kind)?;
             }
-            if task.demo != matches!(provider.kind, ProviderKind::Mock) {
+            if task.demo_turn() != matches!(provider.kind, ProviderKind::Mock) {
                 return Err(crate::bmad::invalid("模型配置变化，请检查成员设置"));
             }
             Vec::new()
@@ -854,7 +854,7 @@ impl RoomOrchestrator {
                 created
             });
 
-            let completion_res = if let Some(task) = task.filter(|t| t.demo) {
+            let completion_res = if let Some(task) = task.filter(|t| t.demo_turn()) {
                 crate::llm::mock_bmad(task, delta_tx, &cancel).await
             } else {
                 complete_api_chat(

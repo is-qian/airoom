@@ -227,11 +227,137 @@ fn abandoned_checkpoint_recovers_without_replaying_model_or_stale_edits() {
     assert!(db.bmad_tasks(&room.id).unwrap().is_empty());
 }
 
+async fn read_request(
+    listener: &tokio::net::TcpListener,
+) -> (tokio::net::TcpStream, serde_json::Value) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut header = String::new();
+    let mut length = 0usize;
+    loop {
+        header.clear();
+        assert_ne!(reader.read_line(&mut header).await.unwrap(), 0);
+        if header == "\r\n" {
+            break;
+        }
+        if let Some(s) = header.to_lowercase().strip_prefix("content-length:") {
+            length = s.trim().parse().unwrap();
+        }
+    }
+    let mut bytes = vec![0; length];
+    reader.read_exact(&mut bytes).await.unwrap();
+    let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    (reader.into_inner(), request)
+}
+
+#[tokio::test]
+async fn mixed_team_resumes_with_only_the_assigned_steps_simulated() {
+    use airoom_core::models::ProviderKind;
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let store = ConfigStore::with_global_dir(temp.path().join("config")).unwrap();
+    let mut cfg = store.load_global_config().unwrap();
+    let provider = cfg.providers.iter_mut().find(|p| p.id == "openai").unwrap();
+    provider.base_url = format!("http://{}", listener.local_addr().unwrap());
+    for member in &mut cfg.agent_templates {
+        if matches!(member.name.as_str(), "Alice" | "Carol") {
+            member.provider_id = provider.id.clone();
+        }
+    }
+    store.save_global_config(&cfg).unwrap();
+    let server = tokio::spawn(async move {
+        for stage in ["Analyze", "Design", "Review"] {
+            let (mut stream, request) = read_request(&listener).await;
+            let text = request["messages"][1]["content"].as_str().unwrap();
+            assert!(text.contains(&format!(" · {stage}\n")));
+            if stage == "Review" {
+                assert!(text.contains("已模拟测试交接"));
+                assert!(text.contains("不可作为实际交付"));
+            }
+            let data = serde_json::json!({"choices":[{"delta":{"content":format!("{stage} API\n[BMAD_OK]")}}]});
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {data}\n\ndata: [DONE]\n\n");
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let runtime = AppRuntime::with_config_store(store.clone()).unwrap();
+    let snapshot = runtime.open_workspace(temp.path()).unwrap();
+    let ws = &snapshot.workspace.id;
+    let room = snapshot
+        .rooms
+        .iter()
+        .find(|r| r.kind == RoomKind::Group)
+        .unwrap();
+    let id = &room.id;
+    let mut input = spec("");
+    input.members = ["Alice", "Alice", "Amelia", "Bob", "Carol"]
+        .map(|name| {
+            snapshot
+                .agents
+                .iter()
+                .find(|a| a.name == name)
+                .unwrap()
+                .id
+                .clone()
+        })
+        .to_vec();
+    let draft = Task::new(id, input.clone());
+    runtime
+        .bmad_command(ws, id, command(&draft, Action::Create { spec: input }))
+        .unwrap();
+    let task = wait_for(&runtime, ws, id, Status::Ready).await;
+    runtime
+        .bmad_command(ws, id, command(&task, Action::Start))
+        .unwrap();
+    let task = wait_for(&runtime, ws, id, Status::Confirm).await;
+    assert!(task.demo);
+    assert_eq!(
+        serde_json::to_value(&task).unwrap()["demo_steps"],
+        serde_json::json!([2, 3])
+    );
+    drop(runtime);
+
+    let runtime = AppRuntime::with_config_store(store.clone()).unwrap();
+    let mut changed = cfg.clone();
+    changed
+        .providers
+        .iter_mut()
+        .find(|p| p.id == "openai")
+        .unwrap()
+        .kind = ProviderKind::Mock;
+    store.save_global_config(&changed).unwrap();
+    let confirm = || runtime.bmad_command(ws, id, command(&task, Action::Confirm));
+    assert!(confirm()
+        .unwrap_err()
+        .to_string()
+        .contains("模型模式已变更"));
+    store.save_global_config(&cfg).unwrap();
+    confirm().unwrap();
+    let task = wait_for(&runtime, ws, id, Status::Acceptance).await;
+    timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+    let data = serde_json::to_value(&task).unwrap();
+    let reports = data["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 5);
+    for (step, report) in reports.iter().enumerate() {
+        let text = report["content"].as_str().unwrap();
+        assert_eq!(text.starts_with("【BMAD 演示】"), matches!(step, 2 | 3));
+    }
+    assert!(runtime
+        .bmad_command(ws, id, command(&task, Action::Accept))
+        .is_err());
+}
+
 #[tokio::test]
 #[ignore = "requires AIROOM_TEST_PLUGIN_DIR with signed extensions"]
 async fn streamed_api_handoff_excludes_chat_and_silence_blocks_review() {
     use std::net::Ipv4Addr;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -261,23 +387,7 @@ async fn streamed_api_handoff_excludes_chat_and_silence_blocks_review() {
             "[PASS]",
         ];
         for (turn, answer) in answers.iter().enumerate() {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut header = String::new();
-            let mut length = 0usize;
-            loop {
-                header.clear();
-                assert_ne!(reader.read_line(&mut header).await.unwrap(), 0);
-                if header == "\r\n" {
-                    break;
-                }
-                if let Some(s) = header.to_lowercase().strip_prefix("content-length:") {
-                    length = s.trim().parse().unwrap();
-                }
-            }
-            let mut bytes = vec![0; length];
-            reader.read_exact(&mut bytes).await.unwrap();
-            let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let (mut stream, request) = read_request(&listener).await;
             let serial = request["tools"].as_array().is_some_and(|tools| {
                 tools
                     .iter()
@@ -323,9 +433,7 @@ async fn streamed_api_handoff_excludes_chat_and_silence_blocks_review() {
             }
             let data = serde_json::json!({"choices":[{"delta":{"content":answer}}]});
             let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {data}\n\ndata: [DONE]\n\n");
-            reader
-                .get_mut()
-                .write_all(response.as_bytes())
+            stream.write_all(response.as_bytes())
                 .await
                 .unwrap();
         }

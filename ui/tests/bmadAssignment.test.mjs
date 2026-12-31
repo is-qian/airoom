@@ -30,14 +30,14 @@ test('the tester takes priority over an architect with test design skills', () =
   assert.equal(initialSpec([team[1], team[2]], 'fix', '').members[0], '');
 });
 
-test('new tasks reject self-testing and mixed models, old tasks preserve review position', () => {
+test('new tasks reject self-testing, old tasks preserve review position', () => {
   const spec = { ...initialSpec(team, 'feature', 'goal'), criteria: ['check'] };
   assert.ok(assignment(spec, team).valid);
   spec.members[3] = spec.members[2];
   assert.ok(!assignment(spec, team).valid);
   spec.members.splice(3, 1);
   assert.deepEqual(taskStages(spec), ['analyze', 'design', 'build', 'review']);
-  assert.ok(!assignment(spec, team.map(a => a.id === 'Carol' ? { ...a, provider_id: 'mock' } : a)).valid);
+  assert.ok(assignment(spec, team.map(a => a.id === 'Carol' ? { ...a, provider_id: 'mock' } : a)).valid);
   assert.deepEqual(taskStages({ flow: 'fix', members: ['d', 'r'] }), ['build', 'review']);
 });
 
@@ -295,6 +295,41 @@ test('an explicit preview request survives group transfer and checks the chosen 
 });
 
 const duty = (stage, role, ...candidates) => ({ stage, role, task: '负责' + role, candidates });
+test('a real architect can work with mock specialists and suitable real candidates always win', async () => {
+  const { changeRole } = await import('../src/bmadAssignment.ts');
+  const group = team.map(a => a.id === 'Alice' ? a : { ...a, provider_id: 'mock' });
+  const form = { ...initialSpec(group, 'feature', 'goal'), criteria: ['check'] };
+  assert.deepEqual(form.members, ['Alice', 'Alice', 'Amelia', 'Bob', 'Carol']);
+  assert.ok(assignment(form, group).valid && assignment(form, group).mixed);
+  const real = [...group, agent('dev', 'Developer'), agent('analyst', '业务分析师'),
+    agent('layout', 'PCB', ['boards:route']), agent('pcb', 'PCB', ['layout'], 'mock')];
+  assert.equal(initialSpec(real, 'feature', 'goal').members[2], 'dev');
+  for (const [role, expected] of [['business', 'analyst'], [{ role: 'PCB' }, 'layout'],
+    [{ plugin: 'boards:layout', skills: ['layout', 'route'] }, 'layout']]) {
+    assert.equal(changeRole(form, real, real, undefined, role).members.at(-1), expected);
+  }
+});
+
+test('candidate matching preserves order within each model type and falls back only in the selected group', async () => {
+  const { fromBrief, transferTeam, rankedCandidates } = await import('../src/bmadAssignment.ts');
+  const group = [...team, agent('m1', 'Developer', [], 'mock'), agent('m2', 'Developer', [], 'mock')];
+  const ids = ['m2', 'Amelia', 'm1', 'Alice'];
+  const brief = { flow: 'fix', goal: 'goal', criteria: ['check'], team: [
+    duty('build', '开发', ...ids), duty('test', '测试', 'Amelia', 'm2'), duty('review', '审查', 'Carol'),
+  ] };
+  assert.deepEqual(rankedCandidates(ids, new Map(group.map(a => [a.id, a]))).map(a => a.id),
+    ['Amelia', 'Alice', 'm2', 'm1']);
+  const direct = fromBrief(brief, group, group);
+  assert.deepEqual(direct.members, ['Amelia', 'm2', 'Carol']);
+  assert.ok(assignment(direct, group).valid);
+  const smaller = group.filter(a => !['Amelia', 'Alice'].includes(a.id));
+  const fallback = transferTeam(direct, smaller, group);
+  assert.deepEqual(fallback.members, ['m2', '', 'Carol']);
+  assert.ok(!assignment(fallback, smaller).valid);
+  assert.deepEqual(transferTeam(fallback, group, group).members, direct.members);
+  assert.deepEqual(ids, ['m2', 'Amelia', 'm1', 'Alice']);
+});
+
 const planned = { flow: 'feature', goal: '板卡设计', criteria: ['验收'], team: [
   duty('analyze', '架构师', 'Alice'), duty('specialist', '原理图工程师', 'Iris', 'Mary'),
   duty('design', '硬件架构师', 'Ada', 'Alice'), duty('build', 'PCB 工程师', 'gone', 'Leo', 'Amelia'),

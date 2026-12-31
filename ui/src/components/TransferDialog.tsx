@@ -20,7 +20,7 @@ interface Props {
 }
 
 export function TransferDialog({ serialProviders, lang, workspaceId, rooms, agents, text, onCancel, onCreated, onCreateGroup }: Props) {
-  const { tr } = bmadLabels(lang);
+  const { tr, mixedWarning } = bmadLabels(lang);
   const dialog = useRef<HTMLDialogElement>(null);
   const groups = rooms.filter(r => r.kind === 'group');
   const [targetId, setTargetId] = useState('');
@@ -124,7 +124,7 @@ export function TransferDialog({ serialProviders, lang, workspaceId, rooms, agen
           <BmadFields waitingForGroup={!target} serialProviders={serialProviders} agents={agents} lang={lang} members={members} form={form} setEditing={edit} />
           {target && !members.length && <p className="text-amber-300">{tr('该群暂无可用成员。', 'No members available.')}</p>}
           {sameReviewer && <p className="text-amber-300">{tr('开发与审查由同一成员负责。', 'The developer also reviews this task.')}</p>}
-          {mixed ? <p className="text-amber-300">{tr('演示与真实模型不能混用。', 'Mock and real models cannot be mixed.')}</p>
+          {mixed ? <p className="text-amber-300">{mixedWarning}</p>
             : demo && <p className="text-amber-300">{tr('Mock 仅演示流程，不会实际开发或测试。', 'Mock demo only. No build or tests will run.')}</p>}
         </fieldset>}
       </div>

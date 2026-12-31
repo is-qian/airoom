@@ -21,9 +21,9 @@ The Linux installer in the desktop archive creates a launcher and installs `airo
 Open a new folder and choose **General → BMAD → Feature**. Use the default Mock team to learn the controls without a model account. The screenshots show sample data with CLI agents so you can see how roles map to providers.
 
 1. Set the goal to **Retry webhooks only on HTTP 429 or 5xx**. Give each expected outcome its own line. Try `Stop immediately on 404` and `Make at most three attempts on 503`.
-2. Check the assignments. The default team gives Alice analysis and design, Amelia implementation, Bob testing, and Carol review. Development and testing require different agents. All participants must use Mock or all must use real providers.
+2. Check the assignments. The default team gives Alice analysis and design, Amelia implementation, Bob testing, and Carol review. Development and testing require different agents. Standard tasks allow mixed teams. For each role, BMAD tries eligible group members with real providers first, then Mock candidates. It preserves the recommended order within each group.
 3. Select **Create task → Start**. Read the design and click **Approve & continue**. Open the task again to see the latest report and earlier handoffs. Sending a regular chat message to the room interrupts the task.
-4. At acceptance, record a result for every criterion, then **Save evidence**. Use **Finish demo** for Mock. For a real run, verify the results before choosing **Accept**, or explain what failed and return it to development. Mock does not run tests or change code.
+4. At acceptance, record a result for every criterion, then **Save evidence**. Choose **Finish demo** for an all-Mock team or **Finish with simulated steps** for a mixed team. Real agents run with their assigned permissions. Steps marked Mock only simulate handoffs. They cannot change code, run tests or provide acceptance evidence. For a fully real run, verify the results before choosing **Accept**, or explain what failed and return it to development.
 
 <details>
 <summary>Compare the task setup with the acceptance screen</summary>

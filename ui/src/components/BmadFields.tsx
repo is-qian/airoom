@@ -2,7 +2,7 @@ import { useTeamDrag } from './useTeamDrag';
 import { GripVertical, Plus, Trash2 } from 'lucide-react';
 import { useStageCatalog } from '../extensions';
 import { isPluginStage, maxPluginStages } from '../taskBrief';
-import { assignment, availableStages, changeRole, maxSpecialists, moveAssignment, restorePreview, serialAccess, serialOptOuts, serialStages, type SerialStage, isExtra, specialists, initialSpec, stages, taskStages } from '../bmadAssignment';
+import { assignment, rankedCandidates, realFirst, availableStages, changeRole, maxSpecialists, moveAssignment, restorePreview, serialAccess, serialOptOuts, serialStages, type SerialStage, isExtra, specialists, initialSpec, stages, taskStages } from '../bmadAssignment';
 import type { Agent, BmadFlow, BmadSpec, ExtraStage } from '../types';
 
 export const field = 'block w-full mt-1.5 rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm text-slate-100 focus:outline-none focus:border-sky-500';
@@ -15,7 +15,13 @@ export function bmadLabels(lang: string) {
     business: tr('业务分析', 'Business analysis'), product: tr('产品规划', 'Product plan'),
     ui_design: tr('界面设计', 'UI design'), breakdown: tr('任务拆分', 'Breakdown'),
     analyze: tr('需求分析', 'Analyze'), design: tr('方案设计', 'Design'), build: tr('开发实现', 'Build'), test: tr('测试验收', 'Test & verify'), review: tr('代码审查', 'Review') };
-  return { tr, flows, labels };
+  const mixedWarning = tr('真实员工按权限执行，Mock 仅模拟所负责的阶段。模拟报告不能作为验收证据。',
+    'Real agents run with their assigned permissions. Mock agents simulate only their own steps. Simulated reports are not acceptance evidence.');
+  return { tr, flows, labels, mixedWarning };
+}
+
+export function candidateLabel(agent: Agent) {
+  return agent.provider_id === 'mock' ? agent.name + ' (Mock)' : agent.name;
 }
 
 interface Props {
@@ -36,7 +42,8 @@ export function BmadFields({ children, waitingForGroup, serialProviders, lang, m
   const list = taskStages(form);
   const tester = list.indexOf('test');
   const developer = form.members[list.indexOf('build')];
-  const outside = agents.filter(a => !members.some(m => m.id === a.id));
+  const inside = realFirst(members);
+  const outside = realFirst(agents.filter(a => !members.some(m => m.id === a.id)));
   const byId = new Map(agents.map(a => [a.id, a]));
   const extras = form.extras ?? [];
   const source = members.find(a => a.id === form.members[list.indexOf('design')]);
@@ -113,7 +120,7 @@ export function BmadFields({ children, waitingForGroup, serialProviders, lang, m
         const preset = roleNames.includes(role);
         const id = form.members[i];
         const duty = form.duties?.[i];
-        const candidates = duty?.candidates?.flatMap(id => byId.get(id) ?? []);
+        const candidates = duty?.candidates && rankedCandidates(duty.candidates, byId);
         const name = typeof s === 'string' ? labels[s] : plugin
           ? definition ? tr(definition.titleZh, definition.title) : plugin : role || tr('专业人员', 'Specialist');
         const create = isExtra(s) && !agents.some(a => a.name === specialists[s].name);
@@ -157,7 +164,7 @@ export function BmadFields({ children, waitingForGroup, serialProviders, lang, m
             })}>
             {!available && <option value="">{tr('选择员工', 'Select member')}</option>}
             {create && isExtra(s) && <option value={'new:' + specialists[s].template}>{tr('新增', 'Create')} · {specialists[s].name}</option>}
-            {members.map(a => <option key={a.id} value={a.id}>{a.name} · {a.provider_id}</option>)}
+            {inside.map(a => <option key={a.id} value={a.id}>{a.name} · {a.provider_id}</option>)}
             {optional && outside.map(a => <option key={a.id} value={'invite:' + a.id}>{tr('加入本群', 'Invite')} · {a.name} · {a.provider_id}</option>)}
           </select>
           {optional && <button type="button" aria-label={tr('移除分工', 'Remove assignment') + ' · ' + name}
@@ -176,7 +183,7 @@ export function BmadFields({ children, waitingForGroup, serialProviders, lang, m
               specialist_roles: form.specialist_roles!.map((r, j) => j === s.specialist ? e.target.value : r) })} />}
           {duty && <div className="col-start-2 col-span-3 text-xs leading-5 text-slate-400 [overflow-wrap:anywhere]">
             <p>{duty.role} · {duty.task}</p>
-            {!!candidates?.length && <p>{tr('候选', 'Candidates')} · {candidates.map(a => a.name).join(' → ')}</p>}
+            {!!candidates?.length && <p>{tr('候选', 'Candidates')} · {candidates.map(candidateLabel).join(' → ')}</p>}
             {!available && <p role="alert" className="text-amber-300">{!candidates?.length
               ? tr('暂无候选。请在项目中添加相应员工并加入群聊，或手动选择员工。', 'No candidates. Add a project member to the group or select a member manually.')
               : waitingForGroup ? tr('选择群聊后按顺序匹配。', 'Select a group to match candidates.')

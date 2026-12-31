@@ -43,7 +43,7 @@ interface Props {
 }
 
 export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, room, members, agents, update, draft, toolbar, seed, clearSeed, waiting }: Props) {
-  const { tr, flows, labels } = bmadLabels(lang);
+  const { tr, flows, labels, mixedWarning } = bmadLabels(lang);
   const statuses = bmadStatuses(lang);
   const [tasks, setTasks] = useState<BmadTask[]>([]);
   const [open, setOpen] = useState(false);
@@ -221,7 +221,11 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
     device_evidence: tr('请补充已部署的固件版本、设备日志或现场观察结果。', 'Provide the deployed firmware version, device logs or observations.'),
     repeated: tr('验收问题已答复过。请补充变化的条件或新证据，避免重复测试。', 'This check already received a reply. Describe changed conditions or new evidence to avoid repeating it.'),
   }[followUp.wait];
-  const isDemo = form || task?.status === 'ready' ? demo : task?.demo;
+  const draftTeam = form || task?.status === 'ready';
+  const isDemo = draftTeam ? demo : task?.demo;
+  const isMixed = draftTeam ? mixed : !!task?.demo_steps?.length;
+  const simulated = (i: number) => draftTeam ? assigned[i]?.provider_id === 'mock'
+    : isDemo && (!task?.demo_steps?.length || task.demo_steps.includes(i));
   const showPanel = () => { setHistoryId(''); setOpen(true); };
   const newTask = tr('新建任务', 'New task');
   return <>
@@ -260,7 +264,7 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
               onChange={e => void browseHistory(e.target.value)}>
               {(group || active) && <option value="">{active ? tr('当前任务', 'Active task') : newTask}</option>}
               {[...recent.map(t => ({ id: t.id, status: t.status, demo: t.demo, goal: t.spec.goal })), ...earlier].map(t =>
-                <option key={t.id} value={t.id}>{t.demo && t.status === 'done' ? tr('演示已完成', 'Demo complete') : statuses[t.status]} · {t.goal.slice(0, 44)} · {t.id.slice(0, 6)}</option>)}
+                <option key={t.id} value={t.id}>{t.demo && t.status === 'done' ? tr('已完成（含演示）', 'Done (includes simulation)') : statuses[t.status]} · {t.goal.slice(0, 44)} · {t.id.slice(0, 6)}</option>)}
             </select>}
             {!editing && tasks.length >= 11 && older.more &&
               <button className={secondary} disabled={loadingHistory || busy} onClick={() => void browseHistory()}>
@@ -282,7 +286,7 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
                 <span>{flows[task.spec.flow]} · V{task.revision}
                   {task.spec.build_serial && tr(' · 开发串口已授权', ' · Development serial enabled')}
                   {task.spec.test_serial && tr(' · 测试串口已授权', ' · Serial test enabled')}</span>
-                <span className="ml-auto rounded-full bg-sky-400/10 px-3 py-1">{task.demo && done ? tr('演示已完成', 'Demo complete') : statuses[task.status]}</span>
+                <span className="ml-auto rounded-full bg-sky-400/10 px-3 py-1">{task.demo && done ? tr('已完成（含演示）', 'Done (includes simulation)') : statuses[task.status]}</span>
               </div>
               <h3 className="text-sm whitespace-pre-wrap leading-6 text-white">{task.spec.goal}</h3>
               {!!missingStages.length && !closed(task) && <p role="alert" className="text-amber-300">
@@ -296,7 +300,7 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
                     : <Circle size={14} className="text-slate-500" />}
                   <span>{legacy && s === 'build' ? tr('开发与测试', 'Build & test') : stepName(task.spec, s, labels, lang, catalog)}
                     {task.spec.duties?.[i] && <small className="block text-slate-400">{task.spec.duties[i]?.role} · {task.spec.duties[i]?.task}</small>}
-                  </span><span className="ml-auto text-slate-400">{name(task.spec.members[i])}</span>
+                  </span><span className="ml-auto text-slate-400">{name(task.spec.members[i])}{simulated(i) && <span className="text-amber-300"> · Mock</span>}</span>
                 </li>)}
               </ol>
               {group && !running && !closed(task) && !pending && list.includes('test') &&
@@ -363,8 +367,8 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
             {sameReviewer && <p className="leading-5 text-slate-400">{selected?.extension
               ? tr('关联任务需要由开发以外的成员审查。', 'Linked tasks need a reviewer other than the developer.')
               : tr('开发和审查由同一成员执行。需要独立审查时，请在群聊中选择另一位成员。', 'The developer also reviews this task. Select another group member for independent review.')}</p>}
-            {mixed ? <p className="text-amber-300">{tr('演示与真实模型不能混用，请调整分工。', 'Choose either all real models or all mock models.')}</p>
-              : selected?.extension ? <p className={isDemo ? 'text-amber-300' : 'text-slate-400'}>{tr('关联任务支持 API、Codex 和 Claude。开发、测试和审查人员需要文件读取权限。', 'Linked tasks support API, Codex and Claude. Build, test and review require file access.')}</p>
+            {selected?.extension ? <p className={isDemo ? 'text-amber-300' : 'text-slate-400'}>{tr('关联任务支持 API、Codex 和 Claude。开发、测试和审查人员需要文件读取权限。', 'Linked tasks support API, Codex and Claude. Build, test and review require file access.')}</p>
+              : isMixed ? <p className="text-amber-300">{mixedWarning}</p>
               : isDemo ? <p className="text-amber-300">{tr('Mock 演示仅模拟交接，不会修改文件或执行测试。要实际执行，请为参与成员配置真实模型。', 'Mock demo only. No files, tests or real verification.')}</p>
               : <p className="text-slate-400 leading-5">{tr('Codex 按阶段限制沙箱，其他 CLI 沿用自身配置。请核对命令权限。任务使用目标与交接记录，发送聊天消息会中断任务。', 'Codex uses stage-specific sandbox limits. Other CLIs use their own settings. Only task data and handoffs are passed. Chat interrupts the run.')}</p>}
             {!form && task && !closed(task) && !running && <button className="cursor-pointer text-rose-300" onClick={() => setDropping(true)}>{tr('终止任务', 'Stop task')}</button>}
@@ -392,13 +396,13 @@ export function BmadPanel({ providerKinds, serialProviders, lang, workspaceId, r
               </button> : <>
                 <button className={secondary} onClick={() => edit(task)}>{tr('修改需求与分工', 'Edit task')}</button>
                 {awaiting ? <>
-                  <button className={secondary} disabled={room.is_paused || mixed || !reason.trim() || followUp?.valid === false}
+                  <button className={secondary} disabled={room.is_paused || !reason.trim() || followUp?.valid === false}
                     onClick={() => act({ action: 'respond', approved: false, note: reason })}>{tr('要求修改', 'Request changes')}</button>
-                  <button className={primary} disabled={!linked || !!missingStages.length || !!task.extension_state?.pending || room.is_paused || mixed || followUp?.valid === false}
+                  <button className={primary} disabled={!linked || !!missingStages.length || !!task.extension_state?.pending || room.is_paused || followUp?.valid === false}
                     onClick={() => act({ action: 'respond', approved: true, note: reason })}>{followUp ? tr('补充并继续验收', 'Submit and resume testing') : tr('确认并继续执行', 'Confirm and continue')}</button>
                 </> : pending ? <button className={primary} disabled={!linked || !!records || !task.evidence.every(e => e.trim())} onClick={() => act({ action: 'accept' })}>
-                  {task.demo ? tr('完成演示', 'Finish demo') : tr('确认验收', 'Accept')}
-                </button> : task.status !== 'changes' && <button className={primary} disabled={!linked || !!missingStages.length || room.is_paused || mixed}
+                  {isMixed ? tr('完成任务（含演示）', 'Finish with simulated steps') : task.demo ? tr('完成演示', 'Finish demo') : tr('确认验收', 'Accept')}
+                </button> : task.status !== 'changes' && <button className={primary} disabled={!linked || !!missingStages.length || room.is_paused}
                   onClick={() => act({ action: task.status === 'confirm' ? 'confirm' : 'start' })}>
                   {task.status === 'confirm' ? tr('确认方案并继续', 'Approve & continue')
                     : task.status === 'ready' ? tr('开始执行', 'Start') : tr('重试当前阶段', 'Retry stage')}

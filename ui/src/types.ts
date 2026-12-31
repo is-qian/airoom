@@ -739,6 +739,7 @@ export interface BmadTask {
   step: number;
   status: 'ready' | 'running' | 'confirm' | 'awaiting_user' | 'paused' | 'blocked' | 'changes' | 'acceptance' | 'done' | 'dropped';
   demo: boolean;
+  demo_steps?: number[];
   evidence: string[];
   error: string;
   reports: { revision: number; stage: BmadStep; role?: string; author: string; content: string; decision?: boolean; test_wait?: BmadTestWait }[];

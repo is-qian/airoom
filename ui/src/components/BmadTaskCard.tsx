@@ -1,8 +1,8 @@
 import { ClipboardList } from 'lucide-react';
-import { specialists } from '../bmadAssignment';
+import { rankedCandidates, specialists } from '../bmadAssignment';
 import { useStageCatalog } from '../extensions';
 import { isPluginStage, roleStages, type TaskBrief } from '../taskBrief';
-import { bmadLabels, button } from './BmadFields';
+import { bmadLabels, button, candidateLabel } from './BmadFields';
 import { highlightMatches } from './MarkdownText';
 import type { Agent } from '../types';
 
@@ -18,7 +18,7 @@ interface Props {
 export function BmadTaskCard({ agents, lang, spec, dm, highlight, onOpen }: Props) {
   const { tr, flows, labels } = bmadLabels(lang);
   const catalog = useStageCatalog();
-  const names = new Map(agents.map(a => [a.id, a.name]));
+  const byId = new Map(agents.map(a => [a.id, a]));
   return <section className="my-2 rounded-xl border border-sky-500/30 bg-slate-950/50 p-3 space-y-2 text-sm leading-6 [overflow-wrap:anywhere]">
     <h4 className="flex items-center gap-2 font-semibold text-sky-300">
       <ClipboardList size={16} />{tr('BMAD 任务草稿', 'BMAD task draft')} · {flows[spec.flow]}
@@ -34,7 +34,7 @@ export function BmadTaskCard({ agents, lang, spec, dm, highlight, onOpen }: Prop
         const plugin = isPluginStage(stage) ? catalog[stage] : undefined;
         const label = stage === 'specialist' ? '' : isPluginStage(stage)
           ? plugin ? tr(plugin.titleZh, plugin.title) : stage + tr('（阶段不可用）', ' (unavailable)') : labels[stage];
-        const people = candidates.map(id => names.get(id)).filter(Boolean);
+        const people = rankedCandidates(candidates, byId).map(candidateLabel);
         return <div key={i}>
           <p><span className="text-sky-200">{i + 1}. {label && label + ' · '}{role}</span> · {task}</p>
           <p className={people.length ? 'text-slate-400' : 'text-amber-300'}>{people.length

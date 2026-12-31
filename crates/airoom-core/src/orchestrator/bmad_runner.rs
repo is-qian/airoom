@@ -191,7 +191,7 @@ impl RoomOrchestrator {
             return Err(invalid("会话已暂停，请先恢复会话"));
         }
         let cfg = self.config_store.load_global_config()?;
-        let mut mocks = 0;
+        let mut demo_steps = Vec::new();
         let stages = task.spec.stages();
         for (i, id) in task.spec.members.iter().enumerate() {
             let agent = self
@@ -210,16 +210,10 @@ impl RoomOrchestrator {
                 check_serial_access(&agent, &provider.kind)?;
             }
             if matches!(provider.kind, ProviderKind::Mock) {
-                mocks += 1;
+                demo_steps.push(i);
             }
         }
-        if mocks != 0 && mocks != task.spec.members.len() {
-            return Err(invalid("演示模型不能与真实模型混用，请修改分工或成员模型"));
-        }
-        if task.step > 0 && task.demo != (mocks != 0) {
-            return Err(invalid("模型模式已变更，请修改任务后重新开始"));
-        }
-        task.demo = mocks != 0;
+        task.bind_demo_steps(demo_steps)?;
         let lock = match guard {
             Some(lock) => lock,
             None => self

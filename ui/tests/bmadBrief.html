@@ -16,13 +16,13 @@
   const root = createRoot(host);
   const output = document.querySelector('output');
   const agents = ['Alice', 'Bob', 'Carol', 'Leo'].map((name, i) => ({
-    name, id: 'm' + i, role: name, provider_id: 'mock', skill_ids: [],
+    name, id: 'm' + i, role: name, provider_id: name === 'Leo' ? 'openai' : 'mock', skill_ids: [],
   }));
   const rooms = [['m1', 'm2'], ['m0', 'm1', 'm2'], agents.map(a => a.id)]
     .map((member_ids, i) => ({ id: String(i), name: 'Group ' + i, kind: 'group', member_ids }));
   const spec = { flow: 'fix', goal: '修正布局', criteria: ['确认间距'], team: [
     { stage: 'specialist', role: '结构工程师', task: '核对外壳', candidates: [] },
-    { stage: 'build', role: 'PCB 工程师', task: '调整间距', candidates: ['m3', 'm0'] },
+    { stage: 'build', role: 'PCB 工程师', task: '调整间距', candidates: ['m0', 'm3'] },
     { stage: 'test', role: '测试', task: '检查间距', candidates: ['m1'] },
     { stage: 'review', role: '审查', task: '核对结果', candidates: ['m2'] },
   ] };
@@ -36,7 +36,7 @@
   });
   try {
     flushSync(() => root.render(createElement(BmadTaskCard, { agents, spec, lang: 'zh', dm: true })));
-    check(host.textContent.includes('Leo → Alice') && host.textContent.includes('暂无候选'), 'Card order and vacancy');
+    check(host.textContent.includes('Leo → Alice (Mock)') && host.textContent.includes('暂无候选'), 'Card order and vacancy');
     flushSync(() => root.render(createElement(TransferDialog, {
       lang: 'zh', workspaceId: 'ws', agents, rooms, serialProviders: [], onCreated() {},
       text: '```bmad-task\n' + JSON.stringify(spec) + '\n```',
@@ -47,12 +47,12 @@
     select(group, '0');
     check(!build.value && host.textContent.includes('本群缺少可用候选'), 'Out of group');
     select(group, '1');
-    check(build.value === 'm0', 'Fallback candidate');
+    check(build.value === 'm0' && host.textContent.includes('Mock 仅演示流程'), 'Fallback candidate');
     select(group, '2');
     await new Promise(resolve => setTimeout(resolve, 80));
     check(build.value === 'm3' && save.disabled && host.textContent.includes('暂无候选'), 'Missing role blocks creation');
     select(host.querySelector('[aria-label^="结构工程师"]'), 'm0');
-    check(!save.disabled, 'Manual assignment');
+    check(!save.disabled && host.textContent.includes('模拟报告不能作为验收证据'), 'Mixed team assignment');
     flushSync(() => save.click());
     check(saved.id === '2' && saved.spec.members.join() === 'm0,m3,m1,m2', 'Confirmed members');
     check(saved.spec.duties[0].task === '核对外壳' && !JSON.stringify(saved).includes('candidates'), 'Confirmed duties only');

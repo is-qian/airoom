@@ -124,19 +124,25 @@ export function serialOptOuts(spec: BmadSpec) {
   };
 }
 
+export function realFirst(people: Agent[]) {
+  return [...people].sort((a, b) => Number(a.provider_id === 'mock') - Number(b.provider_id === 'mock'));
+}
+
+function preferred(people: Agent[], pick: (group: Agent[]) => Agent | undefined) {
+  return pick(people.filter(a => a.provider_id !== 'mock')) ?? pick(people.filter(a => a.provider_id === 'mock'));
+}
+
 export function initialSpec(members: Agent[], flow: BmadFlow, text: string): BmadSpec {
-  const real = members.filter(a => a.provider_id !== 'mock');
-  const people = real.length ? real : members;
   const ids: Partial<Record<BmadStage, string>> = {};
   const used = new Set<string>();
   // Reserve specialists before filling gaps in teams with older, unskilled templates.
   const order = stages[flow];
   for (const stage of order) {
-    const available = people.filter(a => !used.has(a.id));
-    const match = available.find(a => roles[stage].test(a.role) && a.skill_ids.includes(skills[stage]))
+    const match = preferred(members.filter(a => !used.has(a.id)), available =>
+      available.find(a => roles[stage].test(a.role) && a.skill_ids.includes(skills[stage]))
       ?? available.find(a => roles[stage].test(a.role))
       ?? available.find(a => a.skill_ids.includes(skills[stage]) &&
-        !(stage === 'test' && roles.design.test(a.role)));
+        !(stage === 'test' && roles.design.test(a.role))));
     if (match) {
       ids[stage] = match.id;
       if (stage === 'build' || stage === 'test' || stage === 'review') used.add(match.id);
@@ -144,9 +150,10 @@ export function initialSpec(members: Agent[], flow: BmadFlow, text: string): Bma
   }
   for (const stage of order) {
     if (ids[stage]) continue;
-    const eligible = people.filter(a => !(stage === 'test' && ids.build === a.id)
+    const eligible = members.filter(a => !(stage === 'test' && ids.build === a.id)
       && !(stage === 'build' && (roles.test.test(a.role) || roles.review.test(a.role))));
-    const match = eligible.find(a => !used.has(a.id)) ?? eligible.find(a => a.id !== ids.build) ?? eligible[0];
+    const match = preferred(eligible, group =>
+      group.find(a => !used.has(a.id)) ?? group.find(a => a.id !== ids.build) ?? group[0]);
     if (match) {
       ids[stage] = match.id;
       used.add(match.id);
@@ -214,7 +221,8 @@ export function moveAssignment(form: BmadSpec, from: number, to: number): BmadSp
 
 function extraMember(stage: ExtraStage, members: Agent[], agents: Agent[]) {
   const matches = (a: Agent) => a.skill_ids.includes(skills[stage]) || roles[stage].test(a.role);
-  const match = members.find(matches) ?? agents.find(matches) ?? agents.find(a => a.name === specialists[stage].name);
+  const match = realFirst(members).find(matches) ?? preferred(agents, group =>
+    group.find(matches) ?? group.find(a => a.name === specialists[stage].name));
   return !match ? 'new:' + specialists[stage].template
     : members.some(m => m.id === match.id) ? match.id : 'invite:' + match.id;
 }
@@ -241,30 +249,34 @@ export function changeRole(form: BmadSpec, members: Agent[], agents: Agent[],
     rows.splice(index, 0, { stage: next, member: extraMember(next, members, agents) });
   } else if (next && 'plugin' in next) {
     if (rows.some(row => row.stage === next.plugin) || rows.filter(r => isPluginStage(r.stage)).length >= maxPluginStages) return form;
-    const member = next.skills.map(skill => members.find(a => a.skill_ids.includes(skill) ||
-      a.skill_ids.includes(next.plugin.split(':')[0] + ':' + skill))).find(Boolean);
+    const member = preferred(members, group => next.skills.map(skill => group.find(a => a.skill_ids.includes(skill) ||
+      a.skill_ids.includes(next.plugin.split(':')[0] + ':' + skill))).find(Boolean));
     rows.splice(index, 0, { stage: next.plugin, member: member?.id ?? '' });
   } else if (next) {
     const match = (a: Agent) => !!next.role && a.role.trim() === next.role;
-    const local = members.find(match);
-    const other = agents.find(match);
+    const local = realFirst(members).find(match);
+    const other = realFirst(agents).find(match);
     const member = (removed?.stage === 'specialist' && removed.member) || local?.id || (other ? 'invite:' + other.id : '');
     rows.splice(index, 0, { stage: 'specialist', role: next.role, member });
   }
   return saveRows(form, rows);
 }
 
+export function rankedCandidates(ids: string[], byId: Map<string, Agent>) {
+  return realFirst(ids.flatMap(id => byId.get(id) ?? []));
+}
+
 function matchCandidates(rows: TeamRow[], members: Agent[]) {
-  const group = new Set(members.map(a => a.id));
+  const group = new Map(members.map(a => [a.id, a]));
   const specialists = new Map<string, Set<string>>();
   let developer = '';
   for (const row of rows) {
     const role = row.stage === 'specialist' ? row.role.trim().toLowerCase() : undefined;
     const taken = role && specialists.get(role);
     if (row.duty?.candidates) {
-      row.member = row.duty.candidates.find(id => group.has(id) &&
+      row.member = rankedCandidates(row.duty.candidates, group).find(({ id }) =>
         (!(row.stage === 'test' || row.stage === 'review') || id !== developer) &&
-        (!taken || !taken.has(id))) ?? '';
+        (!taken || !taken.has(id)))?.id ?? '';
     }
     if (row.stage === 'build') developer = row.member;
     if (role && row.member) {
@@ -345,7 +357,7 @@ export function assignment(spec: BmadSpec | undefined, members: Agent[], agents 
     return members.find(m => m.id === id);
   });
   const mocks = assigned.filter(a => a?.provider_id === 'mock').length;
-  const mixed = mocks > 0 && mocks !== assigned.length;
+  const mixed = mocks > 0 && assigned.some(a => a && a.provider_id !== 'mock');
   const developer = ids[list.indexOf('build')];
   const tester = ids[list.indexOf('test')];
   const reviewer = ids[list.indexOf('review')];
@@ -361,7 +373,7 @@ export function assignment(spec: BmadSpec | undefined, members: Agent[], agents 
   const tooLong = !!spec && exceedsBmadLimits({ goal: spec.goal, criteria });
   return {
     assigned, demo: mocks > 0, mixed, criteria, tooLong, duplicate, sameReviewer: !!developer && developer === reviewer,
-    latePreview, valid: !latePreview && !duplicate && !incomplete && !tooLong && !!spec?.goal.trim() && !!criteria.length && !mixed && !conflict
+    latePreview, valid: !latePreview && !duplicate && !incomplete && !tooLong && !!spec?.goal.trim() && !!criteria.length && !conflict
       && assigned.length === list.length && assigned.every(Boolean),
   };
 }
