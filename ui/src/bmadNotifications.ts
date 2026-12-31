@@ -1,4 +1,5 @@
 import type { BmadTask, BmadUpdate } from './types';
+import type { ProjectActivity } from './workspaceExtension';
 
 export function bmadStatuses(lang: string) {
   const tr = (zh: string, en: string) => lang.startsWith('zh') ? zh : en;
@@ -15,6 +16,18 @@ export function needsBmadAction(status: BmadTask['status']) {
 }
 
 export type BmadRooms = Record<string, Record<string, BmadUpdate>>;
+
+export function panelBmadActions(project: ProjectActivity | null, updates: BmadRooms, lang: string,
+  open: (update: BmadUpdate) => void) {
+  const tasks = project && updates[project.workspace.id];
+  if (!tasks) return [];
+  const labels = bmadStatuses(lang);
+  return project.rooms.flatMap(({ id, name, kind }) => {
+    const task = tasks[id];
+    if (kind !== 'group' || !task || !needsBmadAction(task.status)) return [];
+    return [{ roomId: id, roomName: name, label: labels[task.status], open: () => open(task) }];
+  });
+}
 
 function merge(rooms: BmadRooms, update: BmadUpdate): BmadRooms {
   const { workspace_id: ws, room_id: room } = update;

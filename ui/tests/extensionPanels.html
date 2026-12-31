@@ -10,6 +10,7 @@
   import { api } from '../src/api';
   import { RightPanel } from '../src/components/RightPanel';
   import { PanelEvents } from '../src/panelSessions';
+  import { panelBmadActions } from '../src/bmadNotifications';
   import { routePanelEvent } from '../src/panelServices';
   import { fixture, loadFixture } from './panelFixtures';
   import '../src/index.css';
@@ -71,6 +72,29 @@
     await show('terminal');
     check(calls.length && calls.every(([id, room]) => id === 'a' && room === 'room'), 'terminal scope');
     for (const id of ids.slice(2)) await show(id);
+    const groups = ['one', 'two', 'three'].map(id => ({ kind: 'group', id, name: 'Review', member_ids: [id] }));
+    activity.project = { ...project, rooms: groups, agents: groups.map(({ id }) =>
+      ({ id, name: id, role: 'Dev', dm_room_id: 'dm-' + id })),
+      agent_activity: groups.slice(0, 2).map(({ id }) => ({ room_id: id, agent_id: id, status: 'thinking' })) };
+    const opened = [];
+    const pending = { one: { room_id: 'one', status: 'confirm' }, three: { room_id: 'three', status: 'acceptance' } };
+    const office = async () => {
+      activity.bmadActions = panelBmadActions(activity.project, { a: pending }, 'en', task => opened.push(task.room_id));
+      await show('pixel-office');
+    };
+    await office();
+    const boards = host.querySelectorAll('.meetings');
+    check(!boards[0].querySelector('button.board') && boards[1].querySelector('button.board'), 'same-name groups');
+    boards[1].querySelector('button.board').click();
+    host.querySelectorAll('.bmad-inbox button')[1].click();
+    check(opened.join() === 'one,three', 'open active and off-floor tasks');
+    activity.project = { ...activity.project, agent_activity: [] };
+    await office();
+    check(host.querySelector('button.board'), 'silent meeting lost task');
+    pending.one.status = 'running';
+    pending.three.status = 'done';
+    await office();
+    check(!host.querySelector('button.board, .bmad-inbox'), 'resolved tasks still visible');
     const info = loaded.hardware.workspaceExtension('en');
     check(info.messageDecorations({ sender_kind: 'agent', content: 'board.kicad_pcb' })[0].target.file === 'board.kicad_pcb', 'decoration');
     await show('serial', 'b');

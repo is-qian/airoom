@@ -7,7 +7,7 @@ import {
   onRemoteAuthRequired,
   setRemoteToken,
 } from './api';
-import { BmadSync, bmadStatuses, needsBmadAction, withBmadBadges } from './bmadNotifications';
+import { BmadSync, bmadStatuses, needsBmadAction, panelBmadActions, withBmadBadges } from './bmadNotifications';
 import { addUnread, unreadTotals, type UnreadRooms } from './petNotices';
 import type { ProjectActivity } from './workspaceExtension';
 import { ActivitySync, WorkSync, applyActivityEvent, summarizeActivity, type ActiveWork } from './agentActivity';
@@ -935,6 +935,16 @@ export const App: React.FC = () => {
     return msgs;
   };
 
+  const openBmadTask = (task: BmadUpdate) => {
+    setBmadNotice(notice => notice?.task_id === task.task_id ? null : notice);
+    setOpenBmad(task);
+    if (task.workspace_id !== activeWorkspaceId) {
+      void loadWorkspace(task.workspace_id, task.room_id);
+    } else if (task.room_id !== activeRoomId) {
+      void handleSelectRoom(task.room_id).catch(e => reportError(String(e)));
+    }
+  };
+
   const handleSplitPane = async (paneId: string, direction: SplitDirection) => {
     const rooms = snapshot?.rooms ?? [];
     const curRoomId = findLeaf(chatLayout, paneId)?.roomId ?? activeRoomId;
@@ -1512,15 +1522,8 @@ export const App: React.FC = () => {
 
       {bmadNotice && bmadUpdates[bmadNotice.workspace_id]?.[bmadNotice.room_id]?.task_id === bmadNotice.task_id &&
         bmadUpdates[bmadNotice.workspace_id][bmadNotice.room_id].status === bmadNotice.status && (
-        <button type="button" onClick={() => {
-          setBmadNotice(null);
-          setOpenBmad(bmadNotice);
-          if (bmadNotice.workspace_id !== activeWorkspaceId) {
-            void loadWorkspace(bmadNotice.workspace_id, bmadNotice.room_id);
-          } else if (bmadNotice.room_id !== activeRoomId) {
-            void handleSelectRoom(bmadNotice.room_id);
-          }
-        }} className="fixed top-3 left-1/2 -translate-x-1/2 z-[90] max-w-sm rounded-xl border border-amber-400/50 bg-slate-900 px-4 py-2 text-sm text-amber-200 shadow-xl cursor-pointer hover:bg-slate-800">
+        <button type="button" onClick={() => openBmadTask(bmadNotice)}
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-[90] max-w-sm rounded-xl border border-amber-400/50 bg-slate-900 px-4 py-2 text-sm text-amber-200 shadow-xl cursor-pointer hover:bg-slate-800">
           <span role="status" className="block truncate">
             {workspaces.find(ws => ws.id === bmadNotice.workspace_id)?.name} · BMAD · {bmadStatuses(lang)[bmadNotice.status]} →
           </span>
@@ -1633,6 +1636,11 @@ export const App: React.FC = () => {
       <RightPanel
         extensions={extensions}
         activity={{ project, statuses: agentStatuses, work, tasks, unread: unreadByWsAndRoom, errors: errors.unread,
+          bmadActions: panelBmadActions(project, bmadUpdates, lang, task => {
+            if (task.workspace_id !== activeWsRef.current) return;
+            const current = bmadSync.rooms[task.workspace_id]?.[task.room_id];
+            if (current?.task_id === task.task_id && needsBmadAction(current.status)) openBmadTask(current);
+          }),
           openChat: id => {
             if (!snapshot || snapshot.workspace.id !== activeWsRef.current) return;
             const member = snapshot.agents.find(a => a.id === id);

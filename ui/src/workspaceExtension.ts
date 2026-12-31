@@ -76,6 +76,7 @@ export type PanelActivity = {
   unread: Record<string, Record<string, { chats: number; total: number; kind?: 'dm' | 'group' }>>;
   work: Record<string, { agent_activity: Turn[]; pending_ids: string[] }>;
   tasks: number;
+  bmadActions?: { roomId: string; roomName: string; label: string; open: () => void }[];
   errors: number;
   openChat: (id: string) => void;
 };

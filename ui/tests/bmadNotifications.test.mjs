@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BmadSync, bmadStatuses, needsBmadAction, withBmadBadges } from '../src/bmadNotifications.ts';
+import { BmadSync, bmadStatuses, needsBmadAction, panelBmadActions, withBmadBadges } from '../src/bmadNotifications.ts';
 
 const event = (status, version, ws = 'a', room = 'room') => ({
   workspace_id: ws, room_id: room, task_id: 'task', version, status,
@@ -54,4 +54,25 @@ test('snapshot restore is silent, cannot undo a live decision and clears removed
   assert.equal(sync.record(event('confirm', 2, 'b')), false);
   await sync.restore(async () => []);
   assert.deepEqual(withBmadBadges({}, sync.rooms), {});
+});
+
+test('panel actions target current project groups by ID and clear independently of chat reads', async () => {
+  const sync = new BmadSync();
+  const project = { workspace: { id: 'a' }, rooms: ['first', 'second', 'dm'].map(id =>
+    ({ id, name: 'Review', kind: id === 'dm' ? 'dm' : 'group' })) };
+  const opened = [];
+  const actions = (lang = 'zh-CN') => panelBmadActions(project, sync.rooms, lang, task => opened.push(task.room_id));
+  await sync.restore(async () => [
+    event('confirm', 1, 'a', 'first'), event('awaiting_user', 2, 'a', 'second'),
+    event('blocked', 1, 'b', 'first'), event('acceptance', 1, 'a', 'removed'), event('changes', 1, 'a', 'dm'),
+  ]);
+  assert.deepEqual(actions().map(a => [a.roomId, a.label]), [['first', '待确认方案'], ['second', '等待用户确认']]);
+  actions()[1].open();
+  assert.deepEqual(opened, ['second']);
+  assert.equal(actions('en').length, 2);
+  sync.record(event('running', 3, 'a', 'second'));
+  assert.deepEqual(actions('en').map(a => a.label), ['Confirm plan']);
+  sync.record(event('done', 4, 'a', 'first'));
+  assert.deepEqual(actions(), []);
+  assert.deepEqual(panelBmadActions(null, sync.rooms, 'en', () => {}), []);
 });
