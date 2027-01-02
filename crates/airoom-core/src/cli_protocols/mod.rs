@@ -67,6 +67,35 @@ pub struct CliTurnContext<'a> {
     pub messages: &'a [LlmMessage],
     pub event_tx: mpsc::Sender<CliEvent>,
     pub cancel: CancellationToken,
+    /// History/memory tools for chat turns (None for BMAD tasks).
+    pub memory: Option<crate::memory::MemoryService>,
+    /// Claude `autoMemoryDirectory`; set only when Claude should own `MEMORY.md`.
+    pub memory_dir: Option<PathBuf>,
+    /// Existing CLI session id to resume (`None` starts a fresh session).
+    pub resume_session_id: Option<&'a str>,
+    /// Whether this turn should persist a resumable CLI session.
+    pub persist_session: bool,
+}
+
+/// Memory MCP relay running for the lifetime of one CLI turn.
+pub(crate) struct MemoryRelayTask(tokio::task::JoinHandle<()>);
+
+impl Drop for MemoryRelayTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Starts serving right away, so CLIs that connect to MCP servers while the
+/// session is still being created never wait on us.
+pub(crate) fn spawn_memory_relay(
+    relay: Option<crate::memory::service::McpRelay>,
+    memory: Option<&crate::memory::MemoryService>,
+) -> Option<MemoryRelayTask> {
+    let (relay, memory) = (relay?, memory?.clone());
+    Some(MemoryRelayTask(tokio::spawn(async move {
+        let _ = relay.serve(&memory).await;
+    })))
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +106,18 @@ pub struct CliTurnResult {
     pub reasoning: String,
     pub usage: Option<TokenUsage>,
     pub stderr_log: String,
+    /// CLI-assigned session/thread id for reuse on subsequent turns.
+    pub session_id: Option<String>,
+    /// True when the CLI compacted its own context during this turn.
+    pub compacted: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum CliTurnOutcome {
+    Completed(CliTurnResult),
+    /// Resuming an existing session failed before producing any output; caller
+    /// should drop the cached session and retry with a full fresh context.
+    ResumeFailed(String),
 }
 
 pub(crate) fn make_trace_step(kind: &str, title: &str, detail: &str, status: &str) -> TraceStep {
@@ -139,7 +180,7 @@ pub(crate) fn default_cli_usage(
     }
 }
 
-pub async fn run_bidirectional_cli_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
+pub async fn run_bidirectional_cli_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnOutcome> {
     match ctx.provider.kind {
         ProviderKind::CodexCli => codex_app_server::run_turn(ctx).await,
         ProviderKind::AgyCli => agy_acp::run_turn(ctx).await,

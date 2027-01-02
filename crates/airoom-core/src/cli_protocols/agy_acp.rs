@@ -1,13 +1,15 @@
 use super::{
     ask_user_interaction, build_cli_prompt, collect_prompt_images, default_cli_usage,
     effective_cli_tokens, effective_model, send_trace_step, spawn_ndjson_cli,
-    update_reported_usage, write_ndjson, CliEvent, CliTurnContext, CliTurnResult,
+    update_reported_usage, write_ndjson, CliEvent, CliTurnContext, CliTurnOutcome, CliTurnResult,
 };
+use super::spawn_memory_relay;
 use crate::error::{AiRoomError, Result};
+use crate::memory::service::McpRelay;
 use crate::models::{PromptOption, TokenUsage, ToolCallRecord};
 use serde_json::{json, Value};
 
-pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
+pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnOutcome> {
     let raw_bin = if ctx.provider.base_url.trim().is_empty() {
         "agy"
     } else {
@@ -58,27 +60,72 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     )
     .await?;
 
-    let _init_res = wait_for_id(&mut proc.stdout_lines, 1, &ctx.cancel).await?;
+    let init_res = wait_for_id(&mut proc.stdout_lines, 1, &ctx.cancel).await?;
 
-    // 2. session/new
-    write_ndjson(
-        &mut proc.stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "session/new",
-            "params": {
-                "cwd": ctx.workspace_root.to_string_lossy(),
-                "mcpServers": []
-            }
-        }),
-    )
-    .await?;
+    // 2. session/load or session/new (memory tools are offered as an MCP server on chat turns)
+    let memory_relay = if ctx.memory.is_some() && ctx.bmad.is_none() {
+        McpRelay::bind().ok().flatten()
+    } else {
+        None
+    };
+    let mcp_servers: Vec<Value> = memory_relay.iter().map(McpRelay::acp_server).collect();
+    let _memory_task = spawn_memory_relay(memory_relay, ctx.memory.as_ref());
+    let sess_res = if let Some(resume_sid) = ctx.resume_session_id {
+        let can_load = init_res
+            .pointer("/agentCapabilities/loadSession")
+            .or_else(|| init_res.pointer("/agentCapabilities/load_session"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if !can_load {
+            let _ = proc.child.kill().await;
+            let _ = proc.stderr_task.await;
+            return Ok(CliTurnOutcome::ResumeFailed(
+                "Agy ACP server does not support session/load".into(),
+            ));
+        }
+        write_ndjson(
+            &mut proc.stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/load",
+                "params": {
+                    "sessionId": resume_sid,
+                    "cwd": ctx.workspace_root.to_string_lossy(),
+                    "mcpServers": mcp_servers
+                }
+            }),
+        )
+        .await?;
+        // wait_for_id_raw discards replayed historical session/update chunks until id=2 completes.
+        let val = wait_for_id_raw(&mut proc.stdout_lines, 2, &ctx.cancel).await?;
+        if let Some(err) = val.get("error") {
+            let _ = proc.child.kill().await;
+            let _ = proc.stderr_task.await;
+            return Ok(CliTurnOutcome::ResumeFailed(err.to_string()));
+        }
+        val.get("result").cloned().unwrap_or(Value::Null)
+    } else {
+        write_ndjson(
+            &mut proc.stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": {
+                    "cwd": ctx.workspace_root.to_string_lossy(),
+                    "mcpServers": mcp_servers
+                }
+            }),
+        )
+        .await?;
+        wait_for_id(&mut proc.stdout_lines, 2, &ctx.cancel).await?
+    };
 
-    let sess_res = wait_for_id(&mut proc.stdout_lines, 2, &ctx.cancel).await?;
     let session_id = sess_res
         .get("sessionId")
         .and_then(Value::as_str)
+        .or(ctx.resume_session_id)
         .ok_or_else(|| AiRoomError::Other(format!("Agy ACP missing sessionId: {sess_res}")))?
         .to_string();
 
@@ -182,6 +229,8 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let mut reasoning_buf = String::new();
     let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
     let mut reported_usage: Option<TokenUsage> = None;
+    let mut last_used_context: Option<u64> = None;
+    let mut reported_window: Option<u64> = None;
 
     loop {
         let next_line = tokio::select! {
@@ -218,23 +267,14 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 return Err(AiRoomError::Other(format!("Agy ACP prompt error: {err}")));
             }
             if let Some(u) = msg.pointer("/result/usage").filter(|v| v.is_object()) {
-                let input_t = u
-                    .get("inputTokens")
-                    .or_else(|| u.get("input_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let output_t = u
-                    .get("outputTokens")
-                    .or_else(|| u.get("output_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                if input_t > 0 || output_t > 0 {
-                    update_reported_usage(
-                        &ctx,
-                        &mut reported_usage,
-                        default_cli_usage(&ctx.provider.kind, &model, input_t, output_t, 0, None),
-                    )
-                    .await;
+                if let Some(usage) = agy_usage(
+                    u,
+                    &ctx.provider.kind,
+                    &model,
+                    last_used_context,
+                    reported_window,
+                ) {
+                    update_reported_usage(&ctx, &mut reported_usage, usage).await;
                 }
             }
             break;
@@ -365,32 +405,47 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     }
                     let _ = ctx.event_tx.send(CliEvent::Tool(rec.clone())).await;
                 }
+                "usage_update" => {
+                    if let Some(used) = update.get("used").and_then(Value::as_u64).filter(|&u| u > 0) {
+                        last_used_context = Some(used);
+                    }
+                    if let Some(size) = update.get("size").and_then(Value::as_u64).filter(|&s| s > 0) {
+                        reported_window = Some(size);
+                    }
+                    if let Some(u) = update
+                        .pointer("/_meta/antigravity/turnUsage")
+                        .or_else(|| update.get("usage"))
+                        .filter(|v| v.is_object())
+                    {
+                        if let Some(usage) = agy_usage(
+                            u,
+                            &ctx.provider.kind,
+                            &model,
+                            last_used_context,
+                            reported_window,
+                        ) {
+                            update_reported_usage(&ctx, &mut reported_usage, usage).await;
+                        }
+                    } else if let Some(used) = last_used_context {
+                        if let Some(mut existing) = reported_usage.clone() {
+                            existing.last_context_tokens = Some(used);
+                            if let Some(w) = reported_window {
+                                existing.context_window = w;
+                            }
+                            update_reported_usage(&ctx, &mut reported_usage, existing).await;
+                        }
+                    }
+                }
                 _ => {
                     if let Some(u) = update.get("usage").filter(|v| v.is_object()) {
-                        let input_t = u
-                            .get("inputTokens")
-                            .or_else(|| u.get("input_tokens"))
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        let output_t = u
-                            .get("outputTokens")
-                            .or_else(|| u.get("output_tokens"))
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        if input_t > 0 || output_t > 0 {
-                            update_reported_usage(
-                                &ctx,
-                                &mut reported_usage,
-                                default_cli_usage(
-                                    &ctx.provider.kind,
-                                    &model,
-                                    input_t,
-                                    output_t,
-                                    0,
-                                    None,
-                                ),
-                            )
-                            .await;
+                        if let Some(usage) = agy_usage(
+                            u,
+                            &ctx.provider.kind,
+                            &model,
+                            last_used_context,
+                            reported_window,
+                        ) {
+                            update_reported_usage(&ctx, &mut reported_usage, usage).await;
                         }
                     }
                 }
@@ -407,17 +462,64 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         )));
     }
 
-    Ok(CliTurnResult {
+    Ok(CliTurnOutcome::Completed(CliTurnResult {
         content: full_content,
         tool_calls,
         cli_command,
         reasoning: reasoning_buf,
         usage: reported_usage,
         stderr_log: stderr_text,
-    })
+        session_id: Some(session_id),
+        compacted: false,
+    }))
+}
+
+fn agy_usage(
+    u: &Value,
+    kind: &crate::models::ProviderKind,
+    model: &str,
+    last_used_context: Option<u64>,
+    reported_window: Option<u64>,
+) -> Option<TokenUsage> {
+    let get = |a: &str, b: &str| {
+        u.get(a)
+            .or_else(|| u.get(b))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    let raw_in = get("inputTokens", "input_tokens");
+    let cached_read = get("cachedReadTokens", "cached_read_tokens");
+    let cached_write = get("cachedWriteTokens", "cached_write_tokens");
+    let input_t = raw_in + cached_read + cached_write;
+    let output_t = get("outputTokens", "output_tokens");
+    if input_t == 0 && output_t == 0 {
+        return None;
+    }
+    let mut usage = default_cli_usage(kind, model, input_t, output_t, cached_read, reported_window);
+    usage.last_context_tokens = last_used_context;
+    Some(usage)
 }
 
 async fn handle_acp_permission(ctx: &CliTurnContext<'_>, params: &Value) -> Value {
+    // airoom's own read-only history/memory MCP tools need no human approval.
+    let raw = params.pointer("/toolCall/rawInput");
+    let memory_tool = ctx.memory.is_some()
+        && raw.and_then(|r| r.get("ServerName")).and_then(Value::as_str)
+            == Some(crate::memory::service::MCP_SERVER_NAME)
+        && raw
+            .and_then(|r| r.get("ToolName"))
+            .and_then(Value::as_str)
+            .is_some_and(crate::memory::MemoryService::is_tool);
+    if memory_tool {
+        if let Some(id) = params["options"].as_array().and_then(|opts| {
+            opts.iter()
+                .find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with("allow_once")))
+                .or_else(|| opts.iter().find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with("allow"))))
+                .and_then(|o| o["optionId"].as_str())
+        }) {
+            return json!({"outcome": {"outcome": "selected", "optionId": id}});
+        }
+    }
     let title = params
         .pointer("/toolCall/title")
         .and_then(Value::as_str)

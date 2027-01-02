@@ -762,6 +762,7 @@ async fn init_backend(
 }
 
 fn main() {
+    airoom_core::memory::bridge::run_mcp_bridge_if_requested();
     #[cfg(unix)]
     ssh::run_askpass_if_requested();
     let args = CliArgs::parse();

@@ -1,7 +1,7 @@
 use super::{
     ask_user_interaction, build_cli_prompt, collect_prompt_images, default_cli_usage,
     effective_cli_tokens, effective_model, send_trace_step, spawn_ndjson_cli,
-    update_reported_usage, write_ndjson, CliEvent, CliTurnContext, CliTurnResult,
+    update_reported_usage, write_ndjson, CliEvent, CliTurnContext, CliTurnOutcome, CliTurnResult,
 };
 use crate::bmad::Stage;
 use crate::error::{AiRoomError, Result};
@@ -67,25 +67,77 @@ pub(crate) async fn start_server(
     Ok((proc, cli_command))
 }
 
-fn codex_usage(event: &Value, model: &str, previous: Option<&TokenUsage>) -> Option<TokenUsage> {
+fn extract_codex_totals(event: &Value) -> Option<(u64, u64, u64)> {
+    let total = event.get("total").filter(|v| v.is_object())?;
+    let count = |key: &str, alias: &str| {
+        total
+            .get(key)
+            .or_else(|| total.get(alias))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    let input = count("inputTokens", "input_tokens");
+    let output = count("outputTokens", "output_tokens");
+    let cached = count("cachedInputTokens", "cached_input_tokens");
+    (input > 0 || output > 0).then_some((input, output, cached))
+}
+
+fn codex_usage(
+    event: &Value,
+    model: &str,
+    previous: Option<&TokenUsage>,
+    baseline: Option<(u64, u64, u64)>,
+    is_resumed: bool,
+) -> Option<TokenUsage> {
     let count = |v: &Value, key: &str, alias: &str| {
         v.get(key).or_else(|| v.get(alias)).and_then(Value::as_u64)
     };
-    // Each turn starts its own ephemeral thread. Only the last request occupies the context.
+    // `total` is thread-cumulative on resumed threads, whereas `last` is the
+    // final API request (current context occupancy).
     let last = event.get("last").filter(|v| v.is_object());
-    let total = event
-        .get("total")
-        .filter(|v| v.is_object())
-        .or(last)
-        .unwrap_or(event);
-    let input = count(total, "inputTokens", "input_tokens").unwrap_or(0);
-    let output = count(total, "outputTokens", "output_tokens").unwrap_or(0);
+    let total = event.get("total").filter(|v| v.is_object());
+    let (input, output, cached) = if is_resumed {
+        if let (Some(tot), Some((base_in, base_out, base_cached))) = (total, baseline) {
+            (
+                count(tot, "inputTokens", "input_tokens")
+                    .unwrap_or(0)
+                    .saturating_sub(base_in),
+                count(tot, "outputTokens", "output_tokens")
+                    .unwrap_or(0)
+                    .saturating_sub(base_out),
+                count(tot, "cachedInputTokens", "cached_input_tokens")
+                    .unwrap_or(0)
+                    .saturating_sub(base_cached),
+            )
+        } else if let Some(l) = last {
+            (
+                count(l, "inputTokens", "input_tokens").unwrap_or(0),
+                count(l, "outputTokens", "output_tokens").unwrap_or(0),
+                count(l, "cachedInputTokens", "cached_input_tokens").unwrap_or(0),
+            )
+        } else {
+            let src = total.unwrap_or(event);
+            (
+                count(src, "inputTokens", "input_tokens").unwrap_or(0),
+                count(src, "outputTokens", "output_tokens").unwrap_or(0),
+                count(src, "cachedInputTokens", "cached_input_tokens")
+                    .or_else(|| previous.map(|p| p.cached_input_tokens))
+                    .unwrap_or(0),
+            )
+        }
+    } else {
+        let src = total.or(last).unwrap_or(event);
+        (
+            count(src, "inputTokens", "input_tokens").unwrap_or(0),
+            count(src, "outputTokens", "output_tokens").unwrap_or(0),
+            count(src, "cachedInputTokens", "cached_input_tokens")
+                .or_else(|| previous.map(|p| p.cached_input_tokens))
+                .unwrap_or(0),
+        )
+    };
     if input == 0 && output == 0 {
         return None;
     }
-    let cached = count(total, "cachedInputTokens", "cached_input_tokens")
-        .or_else(|| previous.map(|p| p.cached_input_tokens))
-        .unwrap_or(0);
     let window = count(event, "modelContextWindow", "contextWindow")
         .or_else(|| previous.map(|p| p.context_window));
     let mut usage = default_cli_usage(
@@ -102,7 +154,7 @@ fn codex_usage(event: &Value, model: &str, previous: Option<&TokenUsage>) -> Opt
     Some(usage)
 }
 
-pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
+pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnOutcome> {
     let raw_bin = if ctx.provider.base_url.trim().is_empty() {
         "codex"
     } else {
@@ -120,20 +172,6 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let (mut proc, cli_command) =
         start_server(raw_bin, &custom_tokens, ctx.workspace_root, &ctx.cancel).await?;
 
-    // 3. thread/start
-    let sys_prompt = ctx
-        .messages
-        .first()
-        .filter(|m| m.role == "system")
-        .and_then(|m| m.content.as_deref())
-        .unwrap_or("");
-
-    let mut thread_params = json!({
-        "cwd": ctx.workspace_root.to_string_lossy(),
-        "approvalPolicy": approval_policy,
-        "sandbox": sandbox_mode,
-        "ephemeral": true
-    });
     let mut turn_tools = serial_tool_specs(ctx.bmad.as_ref());
     if let Some(query) = ctx.bmad.as_ref().and_then(|t| t.extension.as_ref()) {
         if let Some(tool) = query
@@ -149,36 +187,97 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
             let f=&tool["function"];
             turn_tools.push(json!({"type":"function","name":f["name"],"description":f["description"],"inputSchema":f["parameters"]}));
         }
-    }
-    if !turn_tools.is_empty() {
-        thread_params["dynamicTools"] = Value::Array(turn_tools.clone());
-    }
-    if !model.is_empty() {
-        thread_params["model"] = Value::String(model.clone());
-    }
-    if !sys_prompt.is_empty() {
-        thread_params["developerInstructions"] = Value::String(sys_prompt.to_string());
+        if ctx.memory.is_some() {
+            for (name, description, schema) in crate::memory::MemoryService::tool_specs() {
+                turn_tools.push(json!({"type":"function","name":name,"description":description,"inputSchema":schema}));
+            }
+        }
     }
 
-    write_ndjson(
-        &mut proc.stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "thread/start",
-            "params": thread_params
-        }),
-    )
-    .await?;
-
-    let thread_res = wait_for_response(&mut proc.stdout_lines, 2, &ctx.cancel).await?;
-    let thread_id = thread_res
-        .pointer("/thread/id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            AiRoomError::Other(format!("Codex app-server missing thread.id: {thread_res}"))
-        })?
-        .to_string();
+    // 3. thread/resume or thread/start
+    let is_resumed = ctx.resume_session_id.is_some();
+    let mut baseline_total: Option<(u64, u64, u64)> = None;
+    let thread_id = if let Some(resume_tid) = ctx.resume_session_id {
+        let mut resume_params = json!({
+            "threadId": resume_tid,
+            "cwd": ctx.workspace_root.to_string_lossy(),
+            "approvalPolicy": approval_policy,
+            "sandbox": sandbox_mode,
+            "excludeTurns": true
+        });
+        if !model.is_empty() {
+            resume_params["model"] = Value::String(model.clone());
+        }
+        write_ndjson(
+            &mut proc.stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "thread/resume",
+                "params": resume_params
+            }),
+        )
+        .await?;
+        match wait_for_response_capturing(
+            &mut proc.stdout_lines,
+            2,
+            &ctx.cancel,
+            &mut baseline_total,
+        )
+        .await?
+        {
+            Ok(thread_res) => thread_res
+                .pointer("/thread/id")
+                .and_then(Value::as_str)
+                .unwrap_or(resume_tid)
+                .to_string(),
+            Err(rpc_err) => {
+                let _ = proc.child.kill().await;
+                let _ = proc.stderr_task.await;
+                return Ok(CliTurnOutcome::ResumeFailed(rpc_err.to_string()));
+            }
+        }
+    } else {
+        let sys_prompt = ctx
+            .messages
+            .first()
+            .filter(|m| m.role == "system")
+            .and_then(|m| m.content.as_deref())
+            .unwrap_or("");
+        let mut thread_params = json!({
+            "cwd": ctx.workspace_root.to_string_lossy(),
+            "approvalPolicy": approval_policy,
+            "sandbox": sandbox_mode,
+            "ephemeral": !ctx.persist_session
+        });
+        if !turn_tools.is_empty() {
+            thread_params["dynamicTools"] = Value::Array(turn_tools.clone());
+        }
+        if !model.is_empty() {
+            thread_params["model"] = Value::String(model.clone());
+        }
+        if !sys_prompt.is_empty() {
+            thread_params["developerInstructions"] = Value::String(sys_prompt.to_string());
+        }
+        write_ndjson(
+            &mut proc.stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "thread/start",
+                "params": thread_params
+            }),
+        )
+        .await?;
+        let thread_res = wait_for_response(&mut proc.stdout_lines, 2, &ctx.cancel).await?;
+        thread_res
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AiRoomError::Other(format!("Codex app-server missing thread.id: {thread_res}"))
+            })?
+            .to_string()
+    };
 
     // 4. turn/start
     let history_msgs: Vec<_> = ctx
@@ -225,7 +324,21 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     )
     .await?;
 
-    let turn_res = wait_for_response(&mut proc.stdout_lines, 3, &ctx.cancel).await?;
+    let turn_res = match wait_for_response_capturing(
+        &mut proc.stdout_lines,
+        3,
+        &ctx.cancel,
+        &mut baseline_total,
+    )
+    .await?
+    {
+        Ok(res) => res,
+        Err(err) => {
+            return Err(AiRoomError::Other(format!(
+                "Codex app-server RPC error: {err}"
+            )))
+        }
+    };
     let turn_id = turn_res
         .pointer("/turn/id")
         .and_then(Value::as_str)
@@ -237,6 +350,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
     let mut reported_usage: Option<TokenUsage> = None;
     let mut turn_error: Option<String> = None;
+    let mut compacted = false;
     let mut commands = CommandApprovals {
         thread: &thread_id,
         turn: &turn_id,
@@ -310,7 +424,16 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         && params["namespace"].is_null()
                         && args.is_object()
                         && turn_tools.iter().any(|spec| spec["name"] == name);
-                    let (status, text) = if allowed
+                    let memory_call = ctx
+                        .memory
+                        .as_ref()
+                        .filter(|_| allowed && ctx.bmad.is_none() && crate::memory::MemoryService::is_tool(name));
+                    let (status, text) = if let Some(memory) = memory_call {
+                        match memory.call(name, args) {
+                            Ok(text) => ("completed", text),
+                            Err(error) => ("error", error.to_string()),
+                        }
+                    } else if allowed
                         && name.strip_suffix("_query").is_some_and(|id| ctx.chat_plugins.iter().any(|p|p==id))
                         && ctx.bmad.is_none()
                     {
@@ -339,7 +462,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                         }
                     };
                     let rec = ToolCallRecord {
-                        id: format!("codex:{}:{req_id}", name.strip_suffix("_query").unwrap_or("serial")),
+                        id: format!("codex:{}:{req_id}", if memory_call.is_some() { "memory" } else { name.strip_suffix("_query").unwrap_or("serial") }),
                         name: name.into(),
                         arguments: args.clone(),
                         result: Some(text.clone()),
@@ -529,6 +652,7 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 }
             }
             "thread/compacted" => {
+                compacted = true;
                 let _ = ctx
                     .event_tx
                     .send(CliEvent::ContextCompacted {
@@ -539,7 +663,14 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
             }
             "thread/tokenUsage/updated" => {
                 let u = params.get("tokenUsage").unwrap_or(&params);
-                if let Some(usage) = codex_usage(u, &model, None) {
+                let event_turn = params.get("turnId").and_then(Value::as_str);
+                if is_resumed && event_turn.is_some_and(|t| !turn_id.is_empty() && t != turn_id) {
+                    if let Some(tot) = extract_codex_totals(u) {
+                        baseline_total = Some(tot);
+                    }
+                } else if let Some(usage) =
+                    codex_usage(u, &model, reported_usage.as_ref(), baseline_total, is_resumed)
+                {
                     update_reported_usage(&ctx, &mut reported_usage, usage).await;
                 }
             }
@@ -615,7 +746,9 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     turn_error = None;
                 }
                 if let Some(u) = params.pointer("/turn/usage").filter(|v| v.is_object()) {
-                    if let Some(usage) = codex_usage(u, &model, reported_usage.as_ref()) {
+                    if let Some(usage) =
+                        codex_usage(u, &model, reported_usage.as_ref(), baseline_total, is_resumed)
+                    {
                         update_reported_usage(&ctx, &mut reported_usage, usage).await;
                     }
                 }
@@ -640,14 +773,16 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         )));
     }
 
-    Ok(CliTurnResult {
+    Ok(CliTurnOutcome::Completed(CliTurnResult {
         content: full_content,
         tool_calls,
         cli_command,
         reasoning: reasoning_buf,
         usage: reported_usage,
         stderr_log: stderr_text,
-    })
+        session_id: Some(thread_id),
+        compacted,
+    }))
 }
 
 async fn handle_codex_user_input(ctx: &CliTurnContext<'_>, params: &Value) -> Value {
@@ -919,6 +1054,21 @@ pub(crate) async fn wait_for_response(
     expected_id: i64,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<Value> {
+    let mut ignored = None;
+    match wait_for_response_capturing(lines, expected_id, cancel, &mut ignored).await? {
+        Ok(res) => Ok(res),
+        Err(err) => Err(AiRoomError::Other(format!(
+            "Codex app-server RPC error: {err}"
+        ))),
+    }
+}
+
+async fn wait_for_response_capturing(
+    lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    expected_id: i64,
+    cancel: &tokio_util::sync::CancellationToken,
+    baseline_total: &mut Option<(u64, u64, u64)>,
+) -> Result<std::result::Result<Value, Value>> {
     loop {
         let line = tokio::select! {
             _ = cancel.cancelled() => return Err(AiRoomError::Other("Codex app-server canceled".into())),
@@ -932,13 +1082,22 @@ pub(crate) async fn wait_for_response(
         let Ok(val) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        if val.get("id").and_then(Value::as_i64) == Some(expected_id) {
-            if let Some(err) = val.get("error") {
-                return Err(AiRoomError::Other(format!(
-                    "Codex app-server RPC error: {err}"
-                )));
+        if val.get("method").and_then(Value::as_str) == Some("thread/tokenUsage/updated") {
+            let u = val
+                .pointer("/params/tokenUsage")
+                .or_else(|| val.get("params"))
+                .unwrap_or(&Value::Null);
+            if let Some(tot) = extract_codex_totals(u) {
+                *baseline_total = Some(tot);
             }
-            return Ok(val.get("result").cloned().unwrap_or(Value::Null));
+            continue;
+        }
+        if val.get("id").and_then(Value::as_i64) == Some(expected_id) && val.get("method").is_none()
+        {
+            if let Some(err) = val.get("error") {
+                return Ok(Err(err.clone()));
+            }
+            return Ok(Ok(val.get("result").cloned().unwrap_or(Value::Null)));
         }
     }
 }

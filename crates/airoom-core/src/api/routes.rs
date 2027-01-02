@@ -425,6 +425,20 @@ pub(super) async fn route(ctx: &ApiContext, req: &ApiRequest<'_>) -> Result<(u16
             Ok((200, serde_json::to_value(runtime.api_usage(ws_id, since)?)?))
         }
         ("GET", [a, b, ws_id, d, agent_id, f])
+            if a == "api" && b == "workspaces" && d == "agents" && f == "memory" =>
+        {
+            let q = query.get("query").map(String::as_str).unwrap_or("");
+            let limit = query.get("limit").and_then(|s| s.parse().ok()).unwrap_or(50);
+            Ok((200, runtime.agent_memory(ws_id, agent_id, q, limit)?))
+        }
+        ("GET", [a, b, ws_id, d, agent_id, f, g])
+            if a == "api" && b == "workspaces" && d == "agents" && f == "memory" && g == "file" =>
+        {
+            let path = query.get("path").map(String::as_str).unwrap_or("");
+            let content = runtime.agent_memory_file(ws_id, agent_id, path)?;
+            Ok((200, json!({ "path": path, "content": content })))
+        }
+        ("GET", [a, b, ws_id, d, agent_id, f])
             if a == "api" && b == "workspaces" && d == "agents" && f == "traces" =>
         {
             let room_id = query.get("room_id").filter(|s| !s.is_empty()).map(String::as_str);

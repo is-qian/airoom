@@ -1453,6 +1453,42 @@ impl AppRuntime {
             .resolve_interaction(approval_id, approved, selected_option)
     }
 
+    fn agent_memory_store(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+    ) -> Result<crate::memory::MemoryStore> {
+        let ws = self.get_or_load_workspace(workspace_id)?;
+        if ws.db.get_agent(agent_id)?.is_none() {
+            return Err(AiRoomError::NotFound(format!("Agent {agent_id}")));
+        }
+        Ok(crate::memory::MemoryStore::for_workspace(std::path::Path::new(&ws.info.path)))
+    }
+
+    /// Lists (empty query) or searches one agent's memory files in a project.
+    pub fn agent_memory(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<serde_json::Value> {
+        let store = self.agent_memory_store(workspace_id, agent_id)?;
+        let limit = limit.clamp(1, 200);
+        let terms: Vec<String> = query.split_whitespace().map(str::to_string).collect();
+        let dir = store.agent_dir(agent_id)?;
+        let entries = if terms.is_empty() {
+            serde_json::to_value(store.list(agent_id, limit)?)?
+        } else {
+            serde_json::to_value(store.search(agent_id, &terms, limit)?)?
+        };
+        Ok(serde_json::json!({ "dir": dir, "entries": entries }))
+    }
+
+    pub fn agent_memory_file(&self, workspace_id: &str, agent_id: &str, path: &str) -> Result<String> {
+        self.agent_memory_store(workspace_id, agent_id)?.read(agent_id, path)
+    }
+
     pub fn search_room_messages(
         &self,
         workspace_id: &str,

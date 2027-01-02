@@ -10,6 +10,7 @@
 - 本地窗口、SSH 窗口和浏览器改用同一套 API 路由，三种方式的行为和错误提示保持一致。
 - 新增单后端守护进程模式：Linux/macOS 上同一用户只运行一个 `AppRuntime` 实例（由 `~/.airoom/run/daemon.lock` 与 `daemon.sock` 协调）。若 `airoom-server` 已在后台运行，桌面端 `airoom` 会直接附着到该服务，`ssh-serve` 也会复用同一运行时，不再开启第二个端口或重复建立飞书连接。
 - 优化桌面状态栏与退出生命周期：点击主窗口关闭按钮默认最小化/隐藏到系统状态栏并保持后台服务运行；右键状态栏图标新增「开机自启 / Start on Boot」勾选项（Linux 上已安装 `airoom-server.service` 时联动 `systemd --user` 启停自启，否则使用系统登录自启），选择「退出」会完整关闭桌面窗口、附着的 `airoom-server` 守护进程/systemd 服务、飞书连接器和全部插件子进程。新增 `--tray` 与 `--attach-only` 启动参数及 `POST /api/daemon/shutdown`（仅本机可用），并支持 `sd_notify` 与 Linux `airoom-server.service` / `airoom-tray.service` 双单元联动（无桌面和开机未登录桌面时服务端正常自启，进入桌面后自动显示状态栏图标）。
+- 员工长期记忆与分段会话复用：每个员工在每个项目里有独立的记忆目录 `.airoom/memory/<员工id>/`（`MEMORY.md` 索引、`notes/`、按群自动生成的 `episodes/` 经历记录，均带消息 id，已加入 `.airoom/.gitignore`）。聊天上下文改为按 token 预算截取，最新一条消息始终完整发送，过长的旧消息只保留首尾并注明 `#id`。员工可调用 `history_search` / `history_read` / `history_conversations` 查原始聊天记录，用 `memory_search` / `memory_read` / `memory_remember` 管理自己的记忆；API 员工走函数调用，Codex 走动态工具，Claude 和 Agy 走本机 MCP。Claude 员工的自动记忆目录指向各自的员工目录，不再与同项目其他员工共用。消息全文索引改为 trigram 分词，中文和代码标识符可检索，旧数据库首次打开时自动重建。新增 `GET /api/workspaces/{id}/agents/{id}/memory` 与 `.../memory/file`。CLI 员工（Claude / Codex / Agy）按「员工 × 会话」复用长期会话并只发送增量消息（记录在 `agent_sessions`），当上下文达到 80%、空闲满 6 小时、或模型/提示词/服务商/工作区变更时自动切段并将旧段落写入 `episodes/`，会话恢复失败时自动回退为全新会话并注入记忆。
 - HTTP 错误统一返回 `{"error", "code"}`。权限错误由 500 改为 403，请求体过大由 400 改为 413，依赖旧状态码的脚本需要调整。
 - 新增 `GET /api/capabilities`。界面按服务端能力显示远程访问、更新等功能。
 - SSH 窗口不能再调用本机命令。导入本机路径和远程访问设置只在本地窗口中可用。

@@ -11,8 +11,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+pub mod history;
 mod legacy;
 pub mod records;
+pub mod sessions;
 
 struct SeedLocaleCopy {
     prefixes: &'static [&'static str],
@@ -278,7 +280,15 @@ impl WorkspaceDb {
                 room_id UNINDEXED,
                 sender_name,
                 content,
-                tokenize='unicode61'
+                tokenize='trigram'
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_cursors (
+                agent_id TEXT NOT NULL,
+                room_id TEXT NOT NULL,
+                last_message_id TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (agent_id, room_id)
             );
 
             CREATE TABLE IF NOT EXISTS approvals (
@@ -352,6 +362,8 @@ impl WorkspaceDb {
             ",
         )?;
 
+        history::migrate_fts_to_trigram(&mut conn)?;
+        sessions::install(&mut conn)?;
         legacy::import_records(&mut conn)?;
         let _ = conn.execute(
             "ALTER TABLE agents ADD COLUMN extra_cli_args TEXT NOT NULL DEFAULT ''",
@@ -968,8 +980,12 @@ impl WorkspaceDb {
                     |r| r.get(0),
                 )
                 .optional()?;
+            conn.execute("DELETE FROM agent_sessions WHERE agent_id = ?1", params![agent_id])?;
+            conn.execute("DELETE FROM memory_cursors WHERE agent_id = ?1", params![agent_id])?;
             conn.execute("DELETE FROM agents WHERE id = ?1", params![agent_id])?;
             if let Some(ref room_id) = dm {
+                conn.execute("DELETE FROM agent_sessions WHERE room_id = ?1", params![room_id])?;
+                conn.execute("DELETE FROM memory_cursors WHERE room_id = ?1", params![room_id])?;
                 conn.execute("DELETE FROM rooms WHERE id = ?1", params![room_id])?;
             }
             dm
@@ -1344,6 +1360,8 @@ impl WorkspaceDb {
     pub fn delete_room(&self, room_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM messages_fts WHERE room_id = ?1", params![room_id])?;
+        conn.execute("DELETE FROM agent_sessions WHERE room_id = ?1", params![room_id])?;
+        conn.execute("DELETE FROM memory_cursors WHERE room_id = ?1", params![room_id])?;
         conn.execute(
             "DELETE FROM rooms WHERE id = ?1 AND kind = 'group'",
             params![room_id],
@@ -1513,10 +1531,12 @@ impl WorkspaceDb {
                AND (?3 IS NULL OR (m.created_at, m.rowid) < (
                    SELECT created_at, rowid FROM messages WHERE room_id = ?1 AND id = ?3
                ))
+               AND (?5 IS NULL OR m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?5))
                AND instr(lower(m.content), lower(?2))
              ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?4",
         )?;
-        let rows = stmt.query_map(params![room_id, query, before, limit.min(100)], |row| {
+        let fts = history::fts_prefilter(&[query.to_owned()], Some("content"));
+        let rows = stmt.query_map(params![room_id, query, before, limit.min(100), fts], |row| {
             Ok(SearchHit {
                 workspace_id: workspace_id.to_owned(),
                 workspace_name: workspace_name.to_owned(),
@@ -1547,10 +1567,12 @@ impl WorkspaceDb {
         let mut stmt = conn.prepare(
             "SELECT m.id, m.room_id, r.name, m.sender_name, m.content, m.created_at
              FROM messages m JOIN rooms r ON r.id = m.room_id
-             WHERE instr(lower(m.content), lower(?1)) OR instr(lower(m.sender_name), lower(?1))
+             WHERE (?3 IS NULL OR m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?3))
+               AND (instr(lower(m.content), lower(?1)) OR instr(lower(m.sender_name), lower(?1)))
              ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![trimmed, limit], |row| {
+        let fts = history::fts_prefilter(&[trimmed.to_owned()], None);
+        let rows = stmt.query_map(params![trimmed, limit, fts], |row| {
             Ok(SearchHit {
                 workspace_id: workspace_id.to_owned(),
                 workspace_name: workspace_name.to_owned(),
@@ -1750,6 +1772,20 @@ impl WorkspaceDb {
             ],
         )?;
         Ok(changed > 0)
+    }
+
+    pub fn update_agent_trace_context(
+        &self,
+        trace_id: &str,
+        context_messages: &[ContextMessageSnapshot],
+    ) -> Result<()> {
+        let context_json = serde_json::to_string(context_messages)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE agent_traces SET context_json = ?2 WHERE id = ?1",
+            params![trace_id, context_json],
+        )?;
+        Ok(())
     }
 
     pub fn list_agent_traces(

@@ -14,6 +14,7 @@ pub mod git;
 pub mod plugins;
 pub mod llm;
 pub mod media;
+pub mod memory;
 mod model_catalog;
 pub mod models;
 pub mod orchestrator;

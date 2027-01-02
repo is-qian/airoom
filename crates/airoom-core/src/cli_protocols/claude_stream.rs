@@ -1,8 +1,11 @@
 use super::scoped_mcp::Relay;
+use super::spawn_memory_relay;
+use crate::memory::service::{McpRelay, MCP_SERVER_NAME};
+use crate::memory::MemoryService;
 use super::{
     ask_user_interaction, build_cli_prompt, collect_prompt_images, default_cli_usage,
     effective_cli_tokens, effective_model, send_trace_step, spawn_ndjson_cli,
-    update_reported_usage, write_ndjson, CliEvent, CliTurnContext, CliTurnResult,
+    update_reported_usage, write_ndjson, CliEvent, CliTurnContext, CliTurnOutcome, CliTurnResult,
 };
 use crate::error::{AiRoomError, Result};
 use crate::models::{PromptOption, TokenUsage, ToolCallRecord};
@@ -73,7 +76,26 @@ pub fn build_claude_stream_args_with_effort(
     args
 }
 
-pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
+/// Whether Claude should own the agent's `MEMORY.md` via `autoMemoryDirectory`
+/// (skipped when the user already passes their own `--settings`).
+pub(crate) fn uses_native_memory(provider: &crate::models::ProviderConfig, extra_cli_args: &str) -> bool {
+    !effective_cli_tokens(provider, extra_cli_args)
+        .iter()
+        .any(|t| t == "--settings" || t.starts_with("--settings="))
+}
+
+/// False when user-supplied CLI flags already control Claude's session lifecycle.
+pub(crate) fn allows_session_reuse(provider: &crate::models::ProviderConfig, extra_cli_args: &str) -> bool {
+    !effective_cli_tokens(provider, extra_cli_args).iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "--resume" | "-r" | "--continue" | "-c" | "--session-id" | "--no-session-persistence"
+        ) || t.starts_with("--resume=")
+            || t.starts_with("--session-id=")
+    })
+}
+
+pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnOutcome> {
     let raw_bin = if ctx.provider.base_url.trim().is_empty() {
         "claude"
     } else {
@@ -92,14 +114,20 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         if linked { "" } else { ctx.extra_cli_args },
         ctx.reasoning_effort,
     );
+    if let Some(sid) = ctx.resume_session_id {
+        args.splice(1..1, ["--resume".into(), sid.to_string()]);
+    }
     let cli_command = format!("{raw_bin} {}", args.join(" "));
     let relay = Relay::configure(&ctx, &mut args)?;
-    if !ctx.chat_plugins.is_empty()
-        && ctx.bmad.is_none()
-        && !args
-            .iter()
-            .any(|a| a.starts_with("--mcp-config") || a == "--strict-mcp-config")
-    {
+    let user_mcp = args
+        .iter()
+        .any(|a| a.starts_with("--mcp-config") || a == "--strict-mcp-config");
+    let memory_relay = if ctx.memory.is_some() && ctx.bmad.is_none() && !user_mcp {
+        McpRelay::bind().ok().flatten()
+    } else {
+        None
+    };
+    if (!ctx.chat_plugins.is_empty() || memory_relay.is_some()) && ctx.bmad.is_none() && !user_mcp {
         let mut config = json!({"mcpServers":{}});
         for id in &ctx.chat_plugins {
             if let Some(bin) = ctx.plugins.mcp_helper(id).filter(|_|ctx.workspace_root.is_absolute()) {
@@ -107,10 +135,21 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 config["mcpServers"][name] = json!({"type":"stdio","command":bin,"args":[ctx.workspace_root]});
             }
         }
+        if let Some(relay) = &memory_relay {
+            config["mcpServers"][MCP_SERVER_NAME] = relay.claude_server();
+        }
         if config["mcpServers"].as_object().is_some_and(|m| !m.is_empty()) {
             args.splice(1..1, ["--mcp-config".into(), config.to_string()]);
         }
     }
+    if let Some(dir) = ctx.memory_dir.as_ref().filter(|_| ctx.bmad.is_none()) {
+        if !args.iter().any(|a| a == "--settings" || a.starts_with("--settings=")) {
+            let settings = json!({"autoMemoryDirectory": dir}).to_string();
+            args.splice(1..1, ["--settings".into(), settings]);
+        }
+    }
+    let memory_enabled = memory_relay.is_some();
+    let _memory_task = spawn_memory_relay(memory_relay, ctx.memory.as_ref());
     let mut proc = spawn_ndjson_cli(raw_bin, &args, ctx.workspace_root, false).await?;
 
     let prompt = build_cli_prompt(ctx.messages);
@@ -150,6 +189,10 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let mut verified = Vec::new();
     let mut serve = Box::pin(Relay::serve(relay.as_ref(), &ctx, &mut verified));
     let mut reported_usage: Option<TokenUsage> = None;
+    let mut captured_session_id: Option<String> = None;
+    let mut last_call_context_tokens: Option<u64> = None;
+    let mut compacted = false;
+    let mut resume_error: Option<String> = None;
     let is_error;
 
     loop {
@@ -163,12 +206,20 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 result?;
                 return Err(AiRoomError::Other("Task MCP stopped".into()));
             }
+
             line = proc.stdout_lines.next_line() => line?,
         };
 
         let Some(raw) = next_line else {
             let _ = proc.child.kill().await;
             let stderr = proc.stderr_task.await.unwrap_or_default();
+            if ctx.resume_session_id.is_some()
+                && streamed_text.is_empty()
+                && tool_calls.is_empty()
+                && is_resume_error_text(&stderr)
+            {
+                return Ok(CliTurnOutcome::ResumeFailed(stderr.trim().to_string()));
+            }
             return Err(AiRoomError::Other(format!(
                 "Claude CLI closed before completing the turn: {}",
                 stderr.trim()
@@ -177,10 +228,42 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
+        if let Some(sid) = msg
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            captured_session_id = Some(sid.to_string());
+        }
 
         let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
         match msg_type {
+            "system" => {
+                if msg.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
+                    compacted = true;
+                    let pre = msg
+                        .pointer("/compact_metadata/pre_tokens")
+                        .and_then(Value::as_u64);
+                    let post = msg
+                        .pointer("/compact_metadata/post_tokens")
+                        .and_then(Value::as_u64);
+                    if let Some(p) = post.filter(|&p| p > 0) {
+                        last_call_context_tokens = Some(p);
+                    }
+                    let detail = match (pre, post) {
+                        (Some(a), Some(b)) => format!("Claude compacted context ({a} -> {b} tokens)"),
+                        _ => "Claude compacted this session before continuing the turn".into(),
+                    };
+                    let _ = ctx
+                        .event_tx
+                        .send(CliEvent::ContextCompacted { detail })
+                        .await;
+                }
+            }
             "stream_event" => {
+                if let Some(inp) = claude_call_context_tokens(msg.pointer("/event/message/usage")) {
+                    last_call_context_tokens = Some(inp);
+                }
                 if let Some(txt) = msg.pointer("/event/delta/text").and_then(Value::as_str) {
                     if !txt.is_empty() {
                         streamed_text.push_str(txt);
@@ -199,6 +282,9 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 }
             }
             "assistant" => {
+                if let Some(inp) = claude_call_context_tokens(msg.pointer("/message/usage")) {
+                    last_call_context_tokens = Some(inp);
+                }
                 if let Some(arr) = msg.pointer("/message/content").and_then(Value::as_array) {
                     if streamed_text.is_empty() {
                         let txt = arr
@@ -313,7 +399,13 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                     )
                     .await;
 
-                    let response_payload = if linked && tool_name != "AskUserQuestion" {
+                    let memory_tool = tool_name
+                        .strip_prefix(&format!("mcp__{MCP_SERVER_NAME}__"))
+                        .is_some_and(MemoryService::is_tool);
+                    let response_payload = if memory_tool && memory_enabled && !linked {
+                        send_trace_step(&ctx, trace_key, "approval", tool_name, "Memory tool (auto-allowed)", "completed").await;
+                        json!({"behavior":"allow","updatedInput":input})
+                    } else if linked && tool_name != "AskUserQuestion" {
                         let allowed = relay.is_some() && ctx.bmad.as_ref().and_then(|t|t.extension.as_ref())
                             .and_then(|q|q.task.binding().ok()).is_some_and(|(link,_)|
                                 tool_name == format!("mcp__airoom__{}_query",link.plugin));
@@ -399,6 +491,13 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                 if let Some(res) = msg.get("result").and_then(Value::as_str) {
                     final_result_text = res.trim().to_string();
                 }
+                if is_error
+                    && ctx.resume_session_id.is_some()
+                    && streamed_text.is_empty()
+                    && tool_calls.is_empty()
+                {
+                    resume_error = claude_resume_failure_reason(&msg, &final_result_text);
+                }
                 if let Some(u) = msg.get("usage").filter(|v| v.is_object()) {
                     let input_t = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
                     let output_t = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
@@ -425,10 +524,21 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
                             cached_t,
                             cw,
                         );
-                        usage.cost_usd = msg
-                            .get("total_cost_usd")
-                            .and_then(Value::as_f64)
-                            .filter(|c| *c >= 0.0);
+                        usage.last_context_tokens = last_call_context_tokens;
+                        let turn_cost = msg
+                            .get("model_usage_since_last_result")
+                            .and_then(Value::as_object)
+                            .map(|m| {
+                                m.values()
+                                    .filter_map(|v| v.get("costUSD").and_then(Value::as_f64))
+                                    .filter(|c| *c >= 0.0)
+                                    .sum::<f64>()
+                            });
+                        usage.cost_usd = turn_cost.or_else(|| {
+                            msg.get("total_cost_usd")
+                                .and_then(Value::as_f64)
+                                .filter(|c| *c >= 0.0)
+                        });
                         update_reported_usage(&ctx, &mut reported_usage, usage).await;
                     }
                 }
@@ -451,6 +561,26 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
     let _ = proc.child.kill().await;
     let stderr_text = proc.stderr_task.await.unwrap_or_default();
 
+    if is_error {
+        if let Some(reason) = resume_error.or_else(|| {
+            (ctx.resume_session_id.is_some()
+                && streamed_text.is_empty()
+                && tool_calls.is_empty()
+                && is_resume_error_text(&stderr_text))
+            .then(|| stderr_text.trim().to_string())
+        }) {
+            return Ok(CliTurnOutcome::ResumeFailed(reason));
+        }
+        let detail = if !final_result_text.is_empty() {
+            final_result_text.as_str()
+        } else if !streamed_text.is_empty() {
+            streamed_text.as_str()
+        } else {
+            stderr_text.trim()
+        };
+        return Err(AiRoomError::Other(format!("Claude CLI 执行失败: {detail}")));
+    }
+
     let final_reply = if !final_result_text.is_empty() {
         if streamed_text.is_empty() && final_result_text != "[PASS]" {
             let _ = ctx
@@ -463,25 +593,62 @@ pub(crate) async fn run_turn(ctx: CliTurnContext<'_>) -> Result<CliTurnResult> {
         streamed_text
     };
 
-    if is_error {
-        return Err(AiRoomError::Other(format!(
-            "Claude CLI 执行失败: {}",
-            if final_reply.is_empty() {
-                stderr_text.trim()
-            } else {
-                &final_reply
-            }
-        )));
-    }
-
-    Ok(CliTurnResult {
+    Ok(CliTurnOutcome::Completed(CliTurnResult {
         content: final_reply,
         tool_calls,
         cli_command,
         reasoning: reasoning_buf,
         usage: reported_usage,
         stderr_log: stderr_text,
-    })
+        session_id: captured_session_id.or_else(|| ctx.resume_session_id.map(str::to_string)),
+        compacted,
+    }))
+}
+
+fn claude_call_context_tokens(usage: Option<&Value>) -> Option<u64> {
+    let u = usage.filter(|v| v.is_object())?;
+    let total = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
+        + u.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0)
+        + u.get("cache_creation_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+    (total > 0).then_some(total)
+}
+
+fn is_resume_error_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("no conversation found")
+        || lower.contains("session not found")
+        || lower.contains("invalid session")
+        || lower.contains("failed to resume")
+        || lower.contains("could not resume")
+        || lower.contains("resume_target_not_found")
+}
+
+fn claude_resume_failure_reason(msg: &Value, result_text: &str) -> Option<String> {
+    let startup = msg
+        .get("startup_failure_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let errors: Vec<&str> = msg
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let joined = errors.join("; ");
+    if startup.contains("resume")
+        || startup.contains("session")
+        || is_resume_error_text(&joined)
+        || is_resume_error_text(result_text)
+    {
+        let detail = if !joined.is_empty() {
+            joined
+        } else if !result_text.is_empty() {
+            result_text.to_string()
+        } else {
+            startup.to_string()
+        };
+        return Some(detail);
+    }
+    None
 }
 
 fn claude_tool_result_text(content: Option<&Value>) -> String {

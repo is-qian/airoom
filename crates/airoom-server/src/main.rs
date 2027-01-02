@@ -32,6 +32,7 @@ fn embedded_asset_lookup() -> AssetLookup {
 }
 
 fn main() {
+    airoom_core::memory::bridge::run_mcp_bridge_if_requested();
     let args = ServerCli::parse();
     let serve = match args.command {
         #[cfg(unix)]
