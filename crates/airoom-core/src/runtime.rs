@@ -904,6 +904,9 @@ impl AppRuntime {
             self.plugins.clone(),
             self.event_tx.clone(),
         ));
+        if tokio::runtime::Handle::try_current().is_ok() {
+            orchestrator.start_idle_consolidation();
+        }
         let rt = Arc::new(WorkspaceRuntime {
             info: info.clone(),
             db,
@@ -1453,19 +1456,22 @@ impl AppRuntime {
             .resolve_interaction(approval_id, approved, selected_option)
     }
 
-    fn agent_memory_store(
+    fn agent_memory_context(
         &self,
         workspace_id: &str,
         agent_id: &str,
-    ) -> Result<crate::memory::MemoryStore> {
+    ) -> Result<(Arc<WorkspaceRuntime>, Agent, crate::memory::MemoryStore)> {
         let ws = self.get_or_load_workspace(workspace_id)?;
-        if ws.db.get_agent(agent_id)?.is_none() {
-            return Err(AiRoomError::NotFound(format!("Agent {agent_id}")));
-        }
-        Ok(crate::memory::MemoryStore::for_workspace(std::path::Path::new(&ws.info.path)))
+        let agent = ws
+            .db
+            .get_agent(agent_id)?
+            .ok_or_else(|| AiRoomError::NotFound(format!("Agent {agent_id}")))?;
+        let store = crate::memory::MemoryStore::for_workspace(std::path::Path::new(&ws.info.path));
+        Ok((ws, agent, store))
     }
 
-    /// Lists (empty query) or searches one agent's memory files in a project.
+    /// Lists (empty query) or searches one agent's memory files in a project,
+    /// along with pending episode paths, active CLI sessions, and consolidation history.
     pub fn agent_memory(
         &self,
         workspace_id: &str,
@@ -1473,20 +1479,153 @@ impl AppRuntime {
         query: &str,
         limit: usize,
     ) -> Result<serde_json::Value> {
-        let store = self.agent_memory_store(workspace_id, agent_id)?;
+        let (ws, agent, store) = self.agent_memory_context(workspace_id, agent_id)?;
         let limit = limit.clamp(1, 200);
         let terms: Vec<String> = query.split_whitespace().map(str::to_string).collect();
         let dir = store.agent_dir(agent_id)?;
+        let consolidated_set = ws.db.consolidated_episode_paths(agent_id)?;
         let entries = if terms.is_empty() {
-            serde_json::to_value(store.list(agent_id, limit)?)?
+            let list = store.list(agent_id, limit)?;
+            serde_json::Value::Array(
+                list.into_iter()
+                    .map(|e| {
+                        let is_ep = e.category == "episode";
+                        let consolidated = is_ep && consolidated_set.contains(&e.path);
+                        let mut v = serde_json::to_value(&e).unwrap_or_default();
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("consolidated".into(), serde_json::Value::Bool(consolidated));
+                        }
+                        v
+                    })
+                    .collect(),
+            )
         } else {
-            serde_json::to_value(store.search(agent_id, &terms, limit)?)?
+            let hits = store.search(agent_id, &terms, limit)?;
+            serde_json::Value::Array(
+                hits.into_iter()
+                    .map(|h| {
+                        let is_ep = h.category == "episode";
+                        let consolidated = is_ep && consolidated_set.contains(&h.path);
+                        let mut v = serde_json::to_value(&h).unwrap_or_default();
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("consolidated".into(), serde_json::Value::Bool(consolidated));
+                        }
+                        v
+                    })
+                    .collect(),
+            )
         };
-        Ok(serde_json::json!({ "dir": dir, "entries": entries }))
+        let pending_episodes: Vec<String> =
+            crate::memory::consolidate::pending_episodes(&ws.db, &store, agent_id)?
+                .into_iter()
+                .map(|p| p.path)
+                .collect();
+        let rooms = ws.db.list_rooms().unwrap_or_default();
+        let sessions: Vec<serde_json::Value> = ws
+            .db
+            .list_agent_sessions(agent_id)?
+            .into_iter()
+            .map(|s| {
+                let room_name = rooms
+                    .iter()
+                    .find(|r| r.id == s.room_id)
+                    .map(|r| r.name.clone())
+                    .unwrap_or_else(|| s.room_id.clone());
+                let mut v = serde_json::to_value(&s).unwrap_or_default();
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("room_name".into(), serde_json::Value::String(room_name));
+                }
+                v
+            })
+            .collect();
+        let consolidations = ws.db.list_consolidations(agent_id, 20)?;
+        let global_cfg = self.config_store.load_global_config()?;
+        let agent_provider = global_cfg
+            .providers
+            .iter()
+            .find(|p| p.id == agent.provider_id);
+        let fallback_api = global_cfg.providers.iter().find(|p| {
+            matches!(p.kind, ProviderKind::OpenAiCompatible) && !p.base_url.trim().is_empty()
+        });
+        let llm_available = crate::memory::consolidate::pick_llm_provider(
+            agent_provider,
+            fallback_api,
+            crate::memory::consolidate::ConsolidateMode::Llm,
+        )
+        .is_some();
+        Ok(serde_json::json!({
+            "dir": dir,
+            "index_chars": store.index_char_count(agent_id),
+            "index_budget": crate::memory::store::INDEX_BUDGET_CHARS,
+            "entries": entries,
+            "pending_episodes": pending_episodes,
+            "sessions": sessions,
+            "consolidations": consolidations,
+            "llm_available": llm_available,
+        }))
     }
 
     pub fn agent_memory_file(&self, workspace_id: &str, agent_id: &str, path: &str) -> Result<String> {
-        self.agent_memory_store(workspace_id, agent_id)?.read(agent_id, path)
+        let (_, _, store) = self.agent_memory_context(workspace_id, agent_id)?;
+        store.read(agent_id, path)
+    }
+
+    pub fn write_agent_memory_file(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+        path: &str,
+        content: &str,
+    ) -> Result<usize> {
+        let (_, _, store) = self.agent_memory_context(workspace_id, agent_id)?;
+        store.write_file(agent_id, path, content)
+    }
+
+    pub fn delete_agent_memory_file(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+        path: &str,
+    ) -> Result<()> {
+        let (_, _, store) = self.agent_memory_context(workspace_id, agent_id)?;
+        store.delete_file(agent_id, path)
+    }
+
+    pub fn create_agent_memory_note(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+        title: &str,
+        content: &str,
+        kind: &str,
+        sources: &[String],
+    ) -> Result<String> {
+        let (_, _, store) = self.agent_memory_context(workspace_id, agent_id)?;
+        let kind = match kind.trim() {
+            "decision" | "fact" | "preference" | "lesson" | "todo" => kind.trim(),
+            _ => "fact",
+        };
+        store.remember(agent_id, title, content, kind, sources)
+    }
+
+    pub async fn consolidate_agent_memory(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+        mode: crate::memory::consolidate::ConsolidateMode,
+    ) -> Result<crate::memory::consolidate::ConsolidationReport> {
+        let ws = self.get_or_load_workspace(workspace_id)?;
+        ws.orchestrator.consolidate_agent_memory(agent_id, mode).await
+    }
+
+    pub fn reset_agent_memory_sessions(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+        room_id: Option<&str>,
+    ) -> Result<(usize, Vec<String>)> {
+        let ws = self.get_or_load_workspace(workspace_id)?;
+        ws.orchestrator.reset_agent_sessions(agent_id, room_id)
     }
 
     pub fn search_room_messages(

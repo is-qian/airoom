@@ -20,6 +20,7 @@ const TOOL_NAMES: &[&str] = &[
     "memory_search",
     "memory_read",
     "memory_remember",
+    "memory_forget",
 ];
 const READ_TOTAL_CHARS: usize = 16_000;
 const READ_NEIGHBOUR_CHARS: usize = 3_000;
@@ -157,15 +158,24 @@ impl MemoryService {
             ),
             (
                 "memory_remember",
-                "Save a durable memory for yourself in this project (decision, fact, preference, lesson, todo). Keep it short and cite the message ids it comes from. It is indexed in your MEMORY.md.",
+                "Save a durable memory for yourself in this project (decision, fact, preference, lesson, todo). Keep it short and cite the message ids it comes from. It is indexed in your MEMORY.md. Set supersedes to an old notes/*.md path if replacing an earlier conclusion.",
                 schema(
                     json!({
                         "title": {"type": "string", "description": "One-line gist, <= 60 chars"},
                         "content": {"type": "string", "description": "Details, <= 2000 chars"},
                         "kind": {"type": "string", "enum": ["decision", "fact", "preference", "lesson", "todo"]},
-                        "source_message_ids": {"type": "array", "items": {"type": "string"}}
+                        "source_message_ids": {"type": "array", "items": {"type": "string"}},
+                        "supersedes": {"type": "string", "description": "Optional old notes/*.md path superseded by this memory"}
                     }),
                     &["title", "content"],
+                ),
+            ),
+            (
+                "memory_forget",
+                "Delete an obsolete note under notes/*.md and remove its entry from MEMORY.md. Cannot delete episodes.",
+                schema(
+                    json!({"path": {"type": "string", "description": "Relative path under notes/, e.g. notes/20270101-old.md"}}),
+                    &["path"],
                 ),
             ),
         ]
@@ -232,6 +242,7 @@ impl MemoryService {
                 Ok(format!("{READ_ONLY_BANNER}\n{}", clip(&text, READ_TOTAL_CHARS)))
             }
             "memory_remember" => self.memory_remember(args),
+            "memory_forget" => self.memory_forget(args),
             _ => Err(AiRoomError::InvalidInput(format!("Unknown tool: {name}"))),
         }
     }
@@ -384,7 +395,8 @@ impl MemoryService {
                 return Ok("你在这个项目里还没有记忆文件。".into());
             }
             for e in entries {
-                out.push(format!("- {} · {} — {}", e.path, e.title, e.summary));
+                let tag = if e.superseded_by.is_some() { " [已取代]" } else { "" };
+                out.push(format!("- {}{tag} · {} — {}", e.path, e.title, e.summary));
             }
         } else {
             let hits = self.store.search(&self.agent.id, &words, limit)?;
@@ -392,7 +404,8 @@ impl MemoryService {
                 return Ok("记忆里没有匹配项。可以再用 history_search 直接查聊天原文。".into());
             }
             for h in hits {
-                out.push(format!("- {} · {} — {}", h.path, h.title, h.snippet));
+                let tag = if h.superseded_by.is_some() { " [已取代]" } else { "" };
+                out.push(format!("- {}{tag} · {} — {}", h.path, h.title, h.snippet));
             }
         }
         out.push("用 memory_read(path) 看全文；记忆只是线索，结论请用 history_read 回查原文。".into());
@@ -424,10 +437,30 @@ impl MemoryService {
                     .collect()
             })
             .unwrap_or_default();
-        let path = self
-            .store
-            .remember(&self.agent.id, title, content, kind, &sources)?;
+        let supersedes = str_arg(args, "supersedes").filter(|p| p.starts_with("notes/"));
+        let path = self.store.remember_with_options(
+            &self.agent.id,
+            title,
+            content,
+            kind,
+            &sources,
+            supersedes,
+            &[],
+            None,
+        )?;
         Ok(format!("已记住：{path}（已加入 MEMORY.md 索引）"))
+    }
+
+    fn memory_forget(&self, args: &Value) -> Result<String> {
+        let path = str_arg(args, "path")
+            .ok_or_else(|| AiRoomError::InvalidInput("Missing 'path'".into()))?;
+        if !path.starts_with("notes/") {
+            return Err(AiRoomError::Permission(
+                "memory_forget can only remove notes under notes/".into(),
+            ));
+        }
+        self.store.delete_file(&self.agent.id, path)?;
+        Ok(format!("已删除记忆：{path}（并从 MEMORY.md 移除索引）"))
     }
 }
 

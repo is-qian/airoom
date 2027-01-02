@@ -940,3 +940,249 @@ for raw in sys.stdin:
         assert!(db.agent_session(&agent.id, &agent.dm_room_id).unwrap().is_none());
     }
 }
+
+mod memory_panel_api {
+    use airoom_core::api::{dispatch, ApiContext, ApiRequest, Origin};
+    use airoom_core::config::ConfigStore;
+    use airoom_core::db::sessions::AgentSession;
+    use airoom_core::db::WorkspaceDb;
+    use airoom_core::memory::{MemoryService, MemoryStore};
+    use airoom_core::models::{GlobalConfig, Message, SenderKind};
+    use airoom_core::runtime::AppRuntime;
+    use chrono::Utc;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    async fn call(
+        rt: &Arc<AppRuntime>,
+        method: &str,
+        target: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let ctx = ApiContext {
+            runtime: Arc::clone(rt),
+            startup_workspace_id: None,
+            remote_access: None,
+            origin: Origin::Local,
+        };
+        let raw = body.map(|v| v.to_string()).unwrap_or_default();
+        let res = dispatch(&ctx, ApiRequest::from_target(method, target, raw.as_bytes())).await;
+        (res.status, res.body)
+    }
+
+    #[tokio::test]
+    async fn memory_http_crud_consolidation_and_session_reset_work_end_to_end() {
+        let global = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let store_cfg = ConfigStore::with_global_dir(global.path().to_path_buf()).unwrap();
+        let rt = Arc::new(AppRuntime::with_config_store(store_cfg).unwrap());
+        let snap = rt.open_workspace(project.path()).unwrap();
+        let agent = &snap.agents[0];
+        let base = format!(
+            "/api/workspaces/{}/agents/{}/memory",
+            snap.workspace.id, agent.id
+        );
+
+        // 1. Create a note via POST /notes and verify GET /memory & GET /memory/file.
+        let (st, created) = call(
+            &rt,
+            "POST",
+            &format!("{base}/notes"),
+            Some(json!({
+                "title": "串口重连策略",
+                "content": "确定使用 30 秒上限的指数退避（来源 #aa11bb22）。",
+                "kind": "decision",
+                "source_message_ids": ["#aa11bb22"]
+            })),
+        )
+        .await;
+        assert_eq!(st, 200, "{created}");
+        let note_path = created["path"].as_str().unwrap().to_string();
+        assert!(note_path.starts_with("notes/"));
+
+        let (st, ov) = call(&rt, "GET", &base, None).await;
+        assert_eq!(st, 200, "{ov}");
+        assert!(ov["index_chars"].as_u64().unwrap() > 0);
+        assert_eq!(ov["index_budget"].as_u64(), Some(4000));
+        assert!(ov["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == note_path && e["category"] == "note"));
+
+        // 2. Edit via PUT /memory/file and reject path traversal.
+        let (st, _) = call(
+            &rt,
+            "PUT",
+            &format!("{base}/file"),
+            Some(json!({ "path": "../escape.md", "content": "nope" })),
+        )
+        .await;
+        assert_eq!(st, 400);
+
+        let (st, _) = call(
+            &rt,
+            "PUT",
+            &format!("{base}/file"),
+            Some(json!({
+                "path": &note_path,
+                "content": "---\nname: 串口重连策略 v2\ntype: decision\n---\n\n改为 45 秒上限。\n"
+            })),
+        )
+        .await;
+        assert_eq!(st, 200);
+        let (st, read_back) = call(
+            &rt,
+            "GET",
+            &format!("{base}/file?path={note_path}"),
+            None,
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(read_back["content"].as_str().unwrap().contains("45 秒上限"));
+
+        // 3. Seed an episode + active CLI session, then consolidate and reset session.
+        let mem_store = MemoryStore::for_workspace(project.path());
+        let ep_path = mem_store
+            .write_episode(
+                &agent.id,
+                &agent.dm_room_id,
+                "私聊",
+                "2027-01-01T10:00:00Z",
+                "---\nroom: 私聊\nroom_id: dm\nmessages: 2\n---\n\n- 01-01 10:00 Human Supervisor #cc33dd44：确定开启空闲记忆整理\n",
+            )
+            .unwrap();
+        let db = WorkspaceDb::open(
+            &project.path().join(".airoom/chat.db"),
+            &GlobalConfig::default().agent_templates,
+            4,
+            "zh",
+        )
+        .unwrap();
+        for (idx, txt) in ["第一条消息", "第二条决定：日志默认保留 7 天"].iter().enumerate() {
+            db.insert_message(&Message {
+                id: format!("msg-reset-{idx}"),
+                room_id: agent.dm_room_id.clone(),
+                sender_kind: SenderKind::User,
+                sender_id: None,
+                sender_name: "You".into(),
+                content: (*txt).into(),
+                tool_calls: vec![],
+                attachments: vec![],
+                reply_to_id: None,
+                created_at: format!("2027-01-02T01:0{idx}:00Z"),
+            })
+            .unwrap();
+        }
+        db.save_agent_session(&AgentSession {
+            agent_id: agent.id.clone(),
+            room_id: agent.dm_room_id.clone(),
+            provider_kind: "claude_cli".into(),
+            session_id: "sid-abc".into(),
+            fingerprint: "fp-1".into(),
+            last_message_id: Some("msg-reset-1".into()),
+            last_reply_id: None,
+            context_tokens: 40_000,
+            context_window: 200_000,
+            started_at: Utc::now().to_rfc3339(),
+            last_used_at: Utc::now().to_rfc3339(),
+            turns: 3,
+        })
+        .unwrap();
+
+        let (st, ov2) = call(&rt, "GET", &base, None).await;
+        assert_eq!(st, 200);
+        assert!(ov2["pending_episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == &ep_path));
+        assert_eq!(ov2["sessions"].as_array().unwrap().len(), 1);
+
+        // Run rule consolidation via HTTP.
+        let (st, rep) = call(
+            &rt,
+            "POST",
+            &format!("{base}/consolidate"),
+            Some(json!({ "mode": "rule" })),
+        )
+        .await;
+        assert_eq!(st, 200, "{rep}");
+        assert_eq!(rep["ran"], true);
+        assert_eq!(rep["mode"], "rule");
+        assert_eq!(rep["episodes_processed"].as_array().unwrap().len(), 1);
+
+        // Second consolidation is idempotent.
+        let (st, rep2) = call(&rt, "POST", &format!("{base}/consolidate"), None).await;
+        assert_eq!(st, 200);
+        assert_eq!(rep2["ran"], false);
+
+        // Reset session flushes a segment episode and removes the cached session row.
+        let (st, reset) = call(
+            &rt,
+            "DELETE",
+            &format!("{base}/sessions?room_id={}", agent.dm_room_id),
+            None,
+        )
+        .await;
+        assert_eq!(st, 200, "{reset}");
+        assert_eq!(reset["cleared"], 1);
+        assert_eq!(reset["flushed_episodes"].as_array().unwrap().len(), 1);
+        assert!(db.list_agent_sessions(&agent.id).unwrap().is_empty());
+
+        // Delete the manually created note and confirm removal from MEMORY.md.
+        let (st, _) = call(
+            &rt,
+            "DELETE",
+            &format!("{base}/file?path={note_path}"),
+            None,
+        )
+        .await;
+        assert_eq!(st, 200);
+        let (st, _) = call(
+            &rt,
+            "GET",
+            &format!("{base}/file?path={note_path}"),
+            None,
+        )
+        .await;
+        assert_eq!(st, 404);
+
+        // Verify agent tools: supersedes + memory_forget (and episode deletion refused).
+        let svc = MemoryService::new(db.clone(), mem_store.clone(), agent.clone());
+        let r1 = svc
+            .call(
+                "memory_remember",
+                &json!({"title": "旧方案", "content": "用轮询", "kind": "decision"}),
+            )
+            .unwrap();
+        let old_note = r1
+            .strip_prefix("已记住：")
+            .unwrap()
+            .split('（')
+            .next()
+            .unwrap()
+            .to_string();
+        let _ = svc
+            .call(
+                "memory_remember",
+                &json!({
+                    "title": "新方案",
+                    "content": "改用事件驱动",
+                    "kind": "decision",
+                    "supersedes": old_note
+                }),
+            )
+            .unwrap();
+        assert!(mem_store
+            .read(&agent.id, &old_note)
+            .unwrap()
+            .contains("superseded_by:"));
+        assert!(svc
+            .call("memory_forget", &json!({"path": ep_path}))
+            .is_err());
+        svc.call("memory_forget", &json!({"path": old_note}))
+            .unwrap();
+        assert!(mem_store.read(&agent.id, &old_note).is_err());
+    }
+}

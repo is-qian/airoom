@@ -45,6 +45,9 @@ pub struct RoomOrchestrator {
     trace_cancels: Arc<DashMap<String, (String, String, CancellationToken)>>,
     pending_interactions: Arc<DashMap<String, oneshot::Sender<InteractionDecision>>>,
     session_locks: Arc<DashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>,
+    consolidation_locks: Arc<DashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    consolidation_cancel: CancellationToken,
+    consolidation_started: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl RoomOrchestrator {
@@ -68,6 +71,9 @@ impl RoomOrchestrator {
             trace_cancels: Arc::new(DashMap::new()),
             pending_interactions: Arc::new(DashMap::new()),
             session_locks: Arc::new(DashMap::new()),
+            consolidation_locks: Arc::new(DashMap::new()),
+            consolidation_cancel: CancellationToken::new(),
+            consolidation_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -136,6 +142,7 @@ impl RoomOrchestrator {
     }
 
     pub fn cancel_all(&self) {
+        self.consolidation_cancel.cancel();
         let bmad_ids: Vec<String> = self
             .bmad_cancels
             .iter()
@@ -581,6 +588,141 @@ impl RoomOrchestrator {
                 agent.id, room.id
             );
         }
+    }
+
+    /// Starts the per-workspace background idle memory consolidation loop once.
+    pub fn start_idle_consolidation(self: &Arc<Self>) {
+        if self
+            .consolidation_started
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+                memory::consolidate::CONSOLIDATE_POLL_SECS,
+            ));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    _ = this.consolidation_cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        this.run_idle_consolidation_sweep().await;
+                    }
+                }
+            }
+        });
+    }
+
+    async fn run_idle_consolidation_sweep(&self) {
+        let Ok(agents) = self.db.list_agents() else {
+            return;
+        };
+        let store = MemoryStore::for_workspace(&self.workspace_root);
+        let now = Utc::now();
+        for agent in agents {
+            if self.consolidation_cancel.is_cancelled() {
+                break;
+            }
+            let busy = self
+                .trace_cancels
+                .iter()
+                .any(|entry| entry.value().1 == agent.id);
+            if busy {
+                continue;
+            }
+            let eligible = memory::consolidate::is_idle_eligible(&self.db, &store, &agent.id, now)
+                .unwrap_or(false);
+            if !eligible {
+                continue;
+            }
+            if let Err(err) = self
+                .consolidate_agent_memory(&agent.id, memory::consolidate::ConsolidateMode::Auto)
+                .await
+            {
+                eprintln!(
+                    "[airoom] idle memory consolidation for agent {} failed: {err}",
+                    agent.id
+                );
+            }
+        }
+    }
+
+    /// Consolidates pending episodes for one agent into notes and `MEMORY.md`.
+    pub async fn consolidate_agent_memory(
+        &self,
+        agent_id: &str,
+        mode: memory::consolidate::ConsolidateMode,
+    ) -> Result<memory::consolidate::ConsolidationReport> {
+        let agent = self
+            .db
+            .get_agent(agent_id)?
+            .ok_or_else(|| crate::error::AiRoomError::NotFound(format!("Agent {agent_id}")))?;
+        let lock = self
+            .consolidation_locks
+            .entry(agent_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone();
+        let _guard = lock.lock().await;
+        let global_cfg = self.config_store.load_global_config()?;
+        let agent_provider = global_cfg
+            .providers
+            .iter()
+            .find(|p| p.id == agent.provider_id);
+        let fallback_api = global_cfg.providers.iter().find(|p| {
+            matches!(p.kind, ProviderKind::OpenAiCompatible) && !p.base_url.trim().is_empty()
+        });
+        let store = MemoryStore::for_workspace(&self.workspace_root);
+        let cancel = self.consolidation_cancel.child_token();
+        memory::consolidate::consolidate_agent(
+            &self.db,
+            &store,
+            &agent,
+            agent_provider,
+            fallback_api,
+            mode,
+            &cancel,
+        )
+        .await
+    }
+
+    /// Flushes pending episodes for targeted CLI sessions and deletes their cached rows.
+    pub fn reset_agent_sessions(
+        &self,
+        agent_id: &str,
+        room_id: Option<&str>,
+    ) -> Result<(usize, Vec<String>)> {
+        let agent = self
+            .db
+            .get_agent(agent_id)?
+            .ok_or_else(|| crate::error::AiRoomError::NotFound(format!("Agent {agent_id}")))?;
+        let store = MemoryStore::for_workspace(&self.workspace_root);
+        let sessions = self.db.list_agent_sessions(agent_id)?;
+        let targets: Vec<_> = match room_id {
+            Some(rid) => sessions.into_iter().filter(|s| s.room_id == rid).collect(),
+            None => sessions,
+        };
+        let mut flushed = Vec::new();
+        for s in &targets {
+            if let Ok(Some(room)) = self.db.get_room(&s.room_id) {
+                let mut end_ids: Vec<&str> = Vec::new();
+                if let Some(id) = s.last_message_id.as_deref() {
+                    end_ids.push(id);
+                }
+                if let Some(id) = s.last_reply_id.as_deref() {
+                    end_ids.push(id);
+                }
+                if let Ok(Some(path)) =
+                    memory::episode::flush_segment_episode(&self.db, &store, &room, &agent, &end_ids)
+                {
+                    flushed.push(path);
+                }
+            }
+            self.db.delete_agent_session(agent_id, &s.room_id)?;
+        }
+        Ok((targets.len(), flushed))
     }
 
     fn chat_plugins(

@@ -592,6 +592,68 @@ export interface RoomAgentStats {
   updated_at: string;
 }
 
+export interface AgentMemoryEntry {
+  path: string;
+  category: 'index' | 'note' | 'episode' | 'other' | string;
+  title: string;
+  summary?: string;
+  snippet?: string;
+  kind?: string | null;
+  sources?: string[];
+  superseded_by?: string | null;
+  size_bytes?: number;
+  modified_at: string;
+  consolidated?: boolean;
+}
+
+export interface AgentMemorySession {
+  agent_id: string;
+  room_id: string;
+  room_name?: string;
+  provider_kind: string;
+  session_id: string;
+  fingerprint: string;
+  last_message_id?: string | null;
+  last_reply_id?: string | null;
+  context_tokens: number;
+  context_window: number;
+  started_at: string;
+  last_used_at: string;
+  turns: number;
+}
+
+export interface MemoryConsolidationRecord {
+  id: string;
+  agent_id: string;
+  mode: string;
+  episodes: string[];
+  notes: string[];
+  summary: string;
+  created_at: string;
+}
+
+export interface AgentMemoryOverview {
+  dir: string;
+  index_chars: number;
+  index_budget: number;
+  entries: AgentMemoryEntry[];
+  pending_episodes: string[];
+  sessions: AgentMemorySession[];
+  consolidations: MemoryConsolidationRecord[];
+  llm_available: boolean;
+}
+
+export interface MemoryConsolidationReport {
+  ran: boolean;
+  mode: string;
+  episodes_processed: string[];
+  notes_written: string[];
+  obsolete_marked: string[];
+  summary: string;
+  fallback_reason?: string | null;
+  consolidation_id?: string | null;
+}
+
 export interface TerminalStatus {
   workspace_id: string;
   running: boolean;

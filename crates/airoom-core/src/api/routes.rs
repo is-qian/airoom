@@ -438,6 +438,90 @@ pub(super) async fn route(ctx: &ApiContext, req: &ApiRequest<'_>) -> Result<(u16
             let content = runtime.agent_memory_file(ws_id, agent_id, path)?;
             Ok((200, json!({ "path": path, "content": content })))
         }
+        ("PUT", [a, b, ws_id, d, agent_id, f, g])
+            if a == "api" && b == "workspaces" && d == "agents" && f == "memory" && g == "file" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                path: String,
+                content: String,
+            }
+            let req: Body = parse_json_body(body)?;
+            let bytes =
+                runtime.write_agent_memory_file(ws_id, agent_id, &req.path, &req.content)?;
+            Ok((200, json!({ "path": req.path, "bytes": bytes })))
+        }
+        ("DELETE", [a, b, ws_id, d, agent_id, f, g])
+            if a == "api" && b == "workspaces" && d == "agents" && f == "memory" && g == "file" =>
+        {
+            let path = query.get("path").map(String::as_str).unwrap_or("");
+            runtime.delete_agent_memory_file(ws_id, agent_id, path)?;
+            Ok((200, json!({ "ok": true, "path": path })))
+        }
+        ("POST", [a, b, ws_id, d, agent_id, f, g])
+            if a == "api" && b == "workspaces" && d == "agents" && f == "memory" && g == "notes" =>
+        {
+            #[derive(Deserialize)]
+            struct Body {
+                title: String,
+                content: String,
+                #[serde(default)]
+                kind: String,
+                #[serde(default)]
+                source_message_ids: Vec<String>,
+            }
+            let req: Body = parse_json_body(body)?;
+            let path = runtime.create_agent_memory_note(
+                ws_id,
+                agent_id,
+                &req.title,
+                &req.content,
+                &req.kind,
+                &req.source_message_ids,
+            )?;
+            Ok((200, json!({ "path": path })))
+        }
+        ("POST", [a, b, ws_id, d, agent_id, f, g])
+            if a == "api"
+                && b == "workspaces"
+                && d == "agents"
+                && f == "memory"
+                && g == "consolidate" =>
+        {
+            #[derive(Deserialize, Default)]
+            struct Body {
+                #[serde(default)]
+                mode: Option<String>,
+            }
+            let req: Body = if body.is_empty() {
+                Body::default()
+            } else {
+                parse_json_body(body)?
+            };
+            let mode = crate::memory::consolidate::ConsolidateMode::parse(req.mode.as_deref())?;
+            let report = runtime
+                .consolidate_agent_memory(ws_id, agent_id, mode)
+                .await?;
+            Ok((200, serde_json::to_value(report)?))
+        }
+        ("DELETE", [a, b, ws_id, d, agent_id, f, g])
+            if a == "api"
+                && b == "workspaces"
+                && d == "agents"
+                && f == "memory"
+                && g == "sessions" =>
+        {
+            let room_id = query
+                .get("room_id")
+                .filter(|s| !s.is_empty())
+                .map(String::as_str);
+            let (cleared, flushed_episodes) =
+                runtime.reset_agent_memory_sessions(ws_id, agent_id, room_id)?;
+            Ok((
+                200,
+                json!({ "cleared": cleared, "flushed_episodes": flushed_episodes }),
+            ))
+        }
         ("GET", [a, b, ws_id, d, agent_id, f])
             if a == "api" && b == "workspaces" && d == "agents" && f == "traces" =>
         {

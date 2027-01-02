@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+pub mod consolidations;
 pub mod history;
 mod legacy;
 pub mod records;
@@ -364,6 +365,7 @@ impl WorkspaceDb {
 
         history::migrate_fts_to_trigram(&mut conn)?;
         sessions::install(&mut conn)?;
+        consolidations::install(&mut conn)?;
         legacy::import_records(&mut conn)?;
         let _ = conn.execute(
             "ALTER TABLE agents ADD COLUMN extra_cli_args TEXT NOT NULL DEFAULT ''",
@@ -982,6 +984,7 @@ impl WorkspaceDb {
                 .optional()?;
             conn.execute("DELETE FROM agent_sessions WHERE agent_id = ?1", params![agent_id])?;
             conn.execute("DELETE FROM memory_cursors WHERE agent_id = ?1", params![agent_id])?;
+            conn.execute("DELETE FROM memory_consolidations WHERE agent_id = ?1", params![agent_id])?;
             conn.execute("DELETE FROM agents WHERE id = ?1", params![agent_id])?;
             if let Some(ref room_id) = dm {
                 conn.execute("DELETE FROM agent_sessions WHERE room_id = ?1", params![room_id])?;

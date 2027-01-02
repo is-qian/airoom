@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -47,6 +48,7 @@ interface AgentListProps {
   onSelectRoom: (roomId: string) => void;
   onOpenAddAgent: (group?: AgentGroup) => void;
   onEditAgent: (agent: Agent) => void;
+  onOpenMemory?: (agent: Agent) => void;
   onCreateGroup: (name: string) => Promise<void>;
   onRenameGroup: (groupId: string, name: string) => Promise<void>;
   onDeleteGroup: (groupId: string) => Promise<void>;
@@ -66,6 +68,7 @@ export const AgentList: React.FC<AgentListProps> = ({
   onSelectRoom,
   onOpenAddAgent,
   onEditAgent,
+  onOpenMemory,
   onCreateGroup,
   onRenameGroup,
   onDeleteGroup,
@@ -256,6 +259,17 @@ export const AgentList: React.FC<AgentListProps> = ({
             </span>
           )}
         </button>
+        {onOpenMemory && (
+          <button
+            type="button"
+            onClick={() => onOpenMemory(agent)}
+            title={t.memoryTitle(agent.name)}
+            aria-label={t.memoryTitle(agent.name)}
+            className="opacity-0 group-hover/agent:opacity-100 text-slate-400 hover:text-violet-300 p-1 rounded hover:bg-slate-700/60 transition-opacity cursor-pointer"
+          >
+            <Brain className="w-3.5 h-3.5" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onEditAgent(agent)}

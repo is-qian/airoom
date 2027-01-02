@@ -28,6 +28,7 @@ import {
   AgentInspectorModal,
   aggregateAgentStats,
 } from './components/AgentInspectorModal';
+import { AgentMemoryModal } from './components/AgentMemoryModal';
 import { ChatArea } from './components/ChatArea';
 import { AgentModal, GroupModal, RemoteDirModal, SettingsModal } from './components/Modals';
 import { MAX_PANEL_WIDTH, MIN_PANEL_WIDTH, panelWidthLimit } from './rightPanelLayout';
@@ -297,6 +298,7 @@ export const App: React.FC = () => {
 
   // Modals
   const [agentModal, setAgentModal] = useState<{ agent: Agent | null; group?: AgentGroup } | null>(null);
+  const [memoryAgent, setMemoryAgent] = useState<Agent | null>(null);
   const [editingGroup, setEditingGroup] = useState<Room | null | undefined>(undefined); // undefined=closed, null=new
   const [showSettings, setShowSettings] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
@@ -1490,6 +1492,7 @@ export const App: React.FC = () => {
         onInspectAgent={(agent, focusMsgId) =>
           setInspecting({ agent, focusMessageId: focusMsgId ?? null })
         }
+        onOpenMemory={(agent) => setMemoryAgent(agent)}
         onOpenPanel={(id, target) => {
           if (!activeWorkspaceId || !paneRoomId) return;
           setFocusedPaneId(node.paneId);
@@ -1606,6 +1609,7 @@ export const App: React.FC = () => {
         onOpenCreateGroup={() => setEditingGroup(null)}
         onOpenAddAgent={(group) => setAgentModal({ agent: null, group })}
         onEditAgent={(agent) => setAgentModal({ agent })}
+        onOpenMemory={(agent) => setMemoryAgent(agent)}
         onCreateAgentGroup={handleCreateAgentGroup}
         onRenameAgentGroup={handleRenameAgentGroup}
         onDeleteAgentGroup={handleDeleteAgentGroup}
@@ -1800,7 +1804,20 @@ export const App: React.FC = () => {
             inspecting.agent.id,
             inspecting.agent.dm_room_id,
           )}
+          onOpenMemory={(agent) => {
+            setInspecting(null);
+            setMemoryAgent(agent);
+          }}
           onClose={() => setInspecting(null)}
+        />
+      )}
+
+      {memoryAgent && activeWorkspaceId && (
+        <AgentMemoryModal
+          lang={lang}
+          workspaceId={activeWorkspaceId}
+          agent={memoryAgent}
+          onClose={() => setMemoryAgent(null)}
         />
       )}
       </div>

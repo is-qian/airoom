@@ -4,6 +4,7 @@ import {
   ArrowDown,
   AtSign,
   Blocks,
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -142,6 +143,7 @@ interface ChatAreaProps {
   ) => void;
   onSelectDmAgent: (agent: Agent) => void;
   onInspectAgent: (agent: Agent, focusMessageId?: string | null) => void;
+  onOpenMemory?: (agent: Agent) => void;
   onOpenPanel?: (id: string, target: unknown) => void;
   onOpenGitChanges?: () => void;
 }
@@ -184,6 +186,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onResolveApproval,
   onSelectDmAgent,
   onInspectAgent,
+  onOpenMemory,
   onOpenPanel,
   onOpenGitChanges,
 }) => {
@@ -705,20 +708,33 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               {room.kind === 'group' ? t.aiCount(roomMembers.length) : t.dmTag}
             </span>
             {room.kind === 'dm' && dmAgent && (
-              <button
-                type="button"
-                onClick={() => onInspectAgent(dmAgent)}
-                title={t.clickToInspectDm(dmAgent.name)}
-                className="text-[11px] px-2 py-0.5 rounded bg-slate-950 border border-slate-700/80 hover:border-blue-500/60 text-slate-300 hover:text-blue-200 font-mono shrink-0 cursor-pointer transition-colors"
-              >
-                {dmStats
-                  ? `${dmStats.is_estimated ? '~' : ''}ctx ${formatTokenCount(dmStats.last_context_tokens)}/${formatTokenCount(dmStats.context_window)} (${
-                      dmStats.context_window > 0
-                        ? ((dmStats.last_context_tokens / dmStats.context_window) * 100).toFixed(1)
-                        : '0.0'
-                    }%) · ${formatTokenCount(dmStats.total_tokens_consumed)} tok`
-                  : t.inspectorTabTrace}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => onInspectAgent(dmAgent)}
+                  title={t.clickToInspectDm(dmAgent.name)}
+                  className="text-[11px] px-2 py-0.5 rounded bg-slate-950 border border-slate-700/80 hover:border-blue-500/60 text-slate-300 hover:text-blue-200 font-mono shrink-0 cursor-pointer transition-colors"
+                >
+                  {dmStats
+                    ? `${dmStats.is_estimated ? '~' : ''}ctx ${formatTokenCount(dmStats.last_context_tokens)}/${formatTokenCount(dmStats.context_window)} (${
+                        dmStats.context_window > 0
+                          ? ((dmStats.last_context_tokens / dmStats.context_window) * 100).toFixed(1)
+                          : '0.0'
+                      }%) · ${formatTokenCount(dmStats.total_tokens_consumed)} tok`
+                    : t.inspectorTabTrace}
+                </button>
+                {onOpenMemory && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenMemory(dmAgent)}
+                    title={t.memoryTitle(dmAgent.name)}
+                    className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-slate-950 border border-slate-700/80 hover:border-violet-500/60 text-slate-300 hover:text-violet-200 shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Brain className="w-3 h-3 text-violet-400" />
+                    <span>{t.memoryOpenBtn}</span>
+                  </button>
+                )}
+              </>
             )}
             {room.worktree_branch && (
               <button

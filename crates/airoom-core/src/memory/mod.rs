@@ -6,6 +6,7 @@
 //! Agents use the history/memory tools to follow those pointers on demand.
 
 pub mod bridge;
+pub mod consolidate;
 pub mod episode;
 pub mod service;
 pub mod session;

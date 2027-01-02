@@ -6,8 +6,10 @@ import { setRemoteToken, transport, type RequestOptions } from './transport';
 import type {
   Agent,
   AgentGroup,
+  AgentMemoryOverview,
   AgentTemplate,
   AgentTurnTrace,
+  MemoryConsolidationReport,
   AccountQuota,
   ApiUsageRow,
   AppUpdateInfo,
@@ -240,6 +242,40 @@ export const api = {
   clearAgentTraces: (workspaceId: string, agentId: string, traceId: string | null = null) =>
     del<{ deleted: number }>(`${ws(workspaceId)}/agents/${enc(agentId)}/traces${qs({ trace_id: traceId })}`)
       .then((res) => res.deleted),
+
+  getAgentMemory: (workspaceId: string, agentId: string, query = '', limit = 100) =>
+    get<AgentMemoryOverview>(`${ws(workspaceId)}/agents/${enc(agentId)}/memory${qs({ query, limit })}`),
+  readAgentMemoryFile: (workspaceId: string, agentId: string, path: string) =>
+    get<{ path: string; content: string }>(
+      `${ws(workspaceId)}/agents/${enc(agentId)}/memory/file${qs({ path })}`,
+    ),
+  writeAgentMemoryFile: (workspaceId: string, agentId: string, path: string, content: string) =>
+    put<{ path: string; bytes: number }>(`${ws(workspaceId)}/agents/${enc(agentId)}/memory/file`, {
+      path,
+      content,
+    }),
+  deleteAgentMemoryFile: (workspaceId: string, agentId: string, path: string) =>
+    del<{ ok: boolean; path: string }>(
+      `${ws(workspaceId)}/agents/${enc(agentId)}/memory/file${qs({ path })}`,
+    ),
+  createAgentMemoryNote: (
+    workspaceId: string,
+    agentId: string,
+    input: { title: string; content: string; kind?: string; source_message_ids?: string[] },
+  ) => post<{ path: string }>(`${ws(workspaceId)}/agents/${enc(agentId)}/memory/notes`, input),
+  consolidateAgentMemory: (
+    workspaceId: string,
+    agentId: string,
+    mode: 'auto' | 'rule' | 'llm' = 'auto',
+  ) =>
+    post<MemoryConsolidationReport>(
+      `${ws(workspaceId)}/agents/${enc(agentId)}/memory/consolidate`,
+      { mode },
+    ),
+  resetAgentMemorySessions: (workspaceId: string, agentId: string, roomId?: string | null) =>
+    del<{ cleared: number; flushed_episodes: string[] }>(
+      `${ws(workspaceId)}/agents/${enc(agentId)}/memory/sessions${qs({ room_id: roomId ?? undefined })}`,
+    ),
 
   listSerialPorts: () => get<SerialPortInfo[]>('/api/serial/ports'),
   serialMonitorSupported: () => get<boolean>('/api/serial/monitor_supported'),

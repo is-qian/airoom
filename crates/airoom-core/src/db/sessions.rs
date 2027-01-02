@@ -4,6 +4,7 @@
 use super::WorkspaceDb;
 use crate::error::Result;
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 
 pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS agent_sessions (
@@ -27,7 +28,7 @@ pub(crate) fn install(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct AgentSession {
     pub agent_id: String,
     pub room_id: String,
@@ -105,6 +106,34 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    pub fn list_agent_sessions(&self, agent_id: &str) -> Result<Vec<AgentSession>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT agent_id, room_id, provider_kind, session_id, fingerprint, last_message_id,
+                    last_reply_id, context_tokens, context_window, started_at, last_used_at, turns
+             FROM agent_sessions
+             WHERE agent_id = ?1
+             ORDER BY last_used_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![agent_id], |row| {
+            Ok(AgentSession {
+                agent_id: row.get(0)?,
+                room_id: row.get(1)?,
+                provider_kind: row.get(2)?,
+                session_id: row.get(3)?,
+                fingerprint: row.get(4)?,
+                last_message_id: row.get(5)?,
+                last_reply_id: row.get(6)?,
+                context_tokens: row.get::<_, i64>(7)?.max(0) as u64,
+                context_window: row.get::<_, i64>(8)?.max(0) as u64,
+                started_at: row.get(9)?,
+                last_used_at: row.get(10)?,
+                turns: row.get(11)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
     pub fn delete_agent_session(&self, agent_id: &str, room_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -112,5 +141,14 @@ impl WorkspaceDb {
             params![agent_id, room_id],
         )?;
         Ok(())
+    }
+
+    pub fn delete_all_agent_sessions(&self, agent_id: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "DELETE FROM agent_sessions WHERE agent_id = ?1",
+            params![agent_id],
+        )?;
+        Ok(n)
     }
 }

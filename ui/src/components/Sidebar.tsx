@@ -38,6 +38,7 @@ interface SidebarProps {
   onOpenCreateGroup: () => void;
   onOpenAddAgent: (group?: AgentGroup) => void;
   onEditAgent: (agent: Agent) => void;
+  onOpenMemory?: (agent: Agent) => void;
   onCreateAgentGroup: (name: string) => Promise<void>;
   onRenameAgentGroup: (groupId: string, name: string) => Promise<void>;
   onDeleteAgentGroup: (groupId: string) => Promise<void>;
@@ -68,6 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenCreateGroup,
   onOpenAddAgent,
   onEditAgent,
+  onOpenMemory,
   onCreateAgentGroup,
   onRenameAgentGroup,
   onDeleteAgentGroup,
@@ -247,6 +249,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onSelectRoom={onSelectRoom}
             onOpenAddAgent={onOpenAddAgent}
             onEditAgent={onEditAgent}
+            onOpenMemory={onOpenMemory}
             onCreateGroup={onCreateAgentGroup}
             onRenameGroup={onRenameAgentGroup}
             onDeleteGroup={onDeleteAgentGroup}

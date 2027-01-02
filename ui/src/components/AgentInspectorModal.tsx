@@ -92,6 +92,7 @@ interface AgentInspectorModalProps {
   currentRoomId: string | null;
   focusMessageId?: string | null;
   roomStats?: RoomAgentStats | null;
+  onOpenMemory?: (agent: Agent) => void;
   onClose: () => void;
 }
 
@@ -103,6 +104,7 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
   currentRoomId,
   focusMessageId,
   roomStats,
+  onOpenMemory,
   onClose,
 }) => {
   const t = getT(lang);
@@ -265,6 +267,17 @@ export const AgentInspectorModal: React.FC<AgentInspectorModalProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenMemory && (
+              <button
+                type="button"
+                onClick={() => onOpenMemory(agent)}
+                title={t.memoryTitle(agent.name)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/40 text-xs text-violet-200 cursor-pointer transition-colors"
+              >
+                <Brain className="w-3.5 h-3.5" />
+                <span>{t.memoryOpenBtn}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void loadTraces(false)}
